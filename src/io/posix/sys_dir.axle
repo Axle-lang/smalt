@@ -1,0 +1,72 @@
+// sys_dir — the platform seam that lists a directory, on Linux.
+//
+// THE CONTRACT: `folders(path)` answers the names (not the paths) of the folders directly under `path`,
+// without `.` and `..`; a path that is not a readable folder answers an empty list.
+//
+// `readdir` says what an entry is in `d_type`, which saves a `stat` per entry, but a file system may
+// answer `DT_UNKNOWN`; only those entries are asked again. The names are UTF-8 bytes, decoded here.
+
+use std::collections::ArrayList;
+use std::io::path::Path;
+use std::text::StringBuilder;
+
+use crate::kernel::raw::Raw;
+use crate::sys::posix_dir::{
+    opendir, readdir, closedir, DIRENT_TYPE, DIRENT_NAME, DIRENT_NAME_BYTES, DT_DIR, DT_UNKNOWN
+};
+
+/** Directory listing. */
+pub(crate) class SysDir {
+    /** The names of the folders directly under `path`. */
+    pub(crate) static fn folders(path : string) : ArrayList<string> {
+        let found : ArrayList<string> = new ArrayList<string>();
+        let dir : ptr = opendir(path);
+        if (Raw::isNil(dir)) {
+            return found;
+        }
+        let mut entry : ptr = readdir(dir);
+        while (!Raw::isNil(entry)) {
+            let name : string = SysDir::nameOf(entry);
+            if (name != "." && name != "..") {
+                let kind : i32 = Raw::u8At(entry, DIRENT_TYPE);
+                let unknown : bool = kind == DT_UNKNOWN;
+                if (kind == DT_DIR || (unknown && Path::from("${path}/${name}").isDirectory())) {
+                    found.add(name);
+                }
+            }
+            entry = readdir(dir);
+        }
+        closedir(dir);
+        return found;
+    }
+
+    /** The text of the NUL-terminated UTF-8 `d_name` of the record at `entry`. */
+    fn nameOf(entry : ptr) : string {
+        let text : StringBuilder = new StringBuilder();
+        let mut i : i64 = 0;
+        while (i < DIRENT_NAME_BYTES) {
+            let lead : i32 = Raw::u8At(entry, DIRENT_NAME + i);
+            if (lead == 0) {
+                break;
+            }
+            let mut size : i64 = 1;
+            let mut point : i32 = lead;
+            if (lead >= 0xF0) {
+                size = 4;
+                point = lead & 0x07;
+            } else if (lead >= 0xE0) {
+                size = 3;
+                point = lead & 0x0F;
+            } else if (lead >= 0xC0) {
+                size = 2;
+                point = lead & 0x1F;
+            }
+            for (k of 1..size) {
+                point = (point << 6) | (Raw::u8At(entry, DIRENT_NAME + i + k) & 0x3F);
+            }
+            text.appendChar(point);
+            i += size;
+        }
+        return text.toString();
+    }
+}

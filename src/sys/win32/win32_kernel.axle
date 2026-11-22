@@ -66,4 +66,16 @@ extern "C" from "kernel32" {
 
     /** `SIZE_T GlobalSize(HGLOBAL)`. */
     fn GlobalSize(block : ptr) : i64;
+
+    /**
+     * `HANDLE FindFirstFileW(LPCWSTR pattern, LPWIN32_FIND_DATAW)` — the first entry matching `pattern`,
+     * written into the record; `INVALID_HANDLE_VALUE` (-1) when there is none or the folder cannot be read.
+     */
+    fn FindFirstFileW(pattern : ptr, data : ptr) : ptr;
+
+    /** `BOOL FindNextFileW(HANDLE, LPWIN32_FIND_DATAW)` — 0 once the entries are exhausted. */
+    fn FindNextFileW(find : ptr, data : ptr) : i32;
+
+    /** `BOOL FindClose(HANDLE)`. */
+    fn FindClose(find : ptr) : i32;
 }

@@ -1,0 +1,31 @@
+// posix_dir — the libc imports that list a directory, declared once for both Linux ports.
+//
+// Declarations only. `struct dirent` is described by offsets rather than declared: the record ends in a
+// name whose length the C library chooses, and the two fields read here sit at the same place in every
+// glibc and musl build for x86-64.
+
+extern "C" from "c" {
+    /** `DIR *opendir(const char *path)` — null when the path is not a directory that can be read. */
+    fn opendir(path : string) : ptr;
+
+    /** `struct dirent *readdir(DIR *)` — null at the end; the record is valid until the next call. */
+    fn readdir(dir : ptr) : ptr;
+
+    /** `int closedir(DIR *)`. */
+    fn closedir(dir : ptr) : i32;
+}
+
+/** The offset of `d_type` in `struct dirent`. */
+pub(crate) const DIRENT_TYPE : i64 = 18;
+
+/** The offset of `d_name`, the NUL-terminated name, in `struct dirent`. */
+pub(crate) const DIRENT_NAME : i64 = 19;
+
+/** The longest name `d_name` holds, its terminator included. */
+pub(crate) const DIRENT_NAME_BYTES : i64 = 256;
+
+/** `DT_DIR` — the entry is a directory. */
+pub(crate) const DT_DIR : i32 = 4;
+
+/** `DT_UNKNOWN` — the file system does not say, and the entry has to be asked. */
+pub(crate) const DT_UNKNOWN : i32 = 0;
