@@ -5,16 +5,14 @@
 // moves it — and because the two matrices are cached rather than rebuilt
 // per draw call.
 //
-// The convention is `mat`'s: right-handed, looking down -Z, +Y up.
+// The convention is calx's `Mat4d`: right-handed, looking down -Z, +Y up.
 // Yaw turns about +Y, pitch about the camera's own right axis, and pitch
 // is clamped just short of vertical: at exactly vertical the view
 // direction becomes parallel to the up axis and `lookAt` has no basis to
 // build from.
 
 use std::numeric::math;
-
-use crate::math::mat::Mat4;
-use crate::math::vec::Vec3;
+use calx::{Mat4d, Vec3d};
 
 /** A perspective viewer. */
 pub class Camera {
@@ -30,7 +28,7 @@ pub class Camera {
     /** Pitch limit, just under a right angle, in radians. */
     pub(file) static PITCH_LIMIT : f64 = 1.5533430343;
 
-    position : Vec3 = Vec3::zero();
+    position : Vec3d = Vec3d::zero();
     yaw      : f64 = 0.0;
     pitch    : f64 = 0.0;
     fov      : f64 = Camera::DEFAULT_FOV;
@@ -39,17 +37,17 @@ pub class Camera {
     aspect   : f64 = 1.0;
 
     /** Where the camera is. */
-    pub fn eye(self) : Vec3 {
+    pub fn eye(self) : Vec3d {
         return self.position;
     }
 
     /** Place the camera. */
-    pub fn moveTo(mut self, p : Vec3) : void {
+    pub fn moveTo(mut self, p : Vec3d) : void {
         self.position = p;
     }
 
     /** Shift the camera by `d`, in world space. */
-    pub fn translate(mut self, d : Vec3) : void {
+    pub fn translate(mut self, d : Vec3d) : void {
         self.position = self.position.plus(d);
     }
 
@@ -100,34 +98,42 @@ pub class Camera {
     }
 
     /** The unit vector the camera is looking along. */
-    pub fn forward(self) : Vec3 {
+    pub fn forward(self) : Vec3d {
         let cp = self.pitch.cos();
-        return Vec3::make(cp * self.yaw.sin(), self.pitch.sin(), -cp * self.yaw.cos());
+        return Vec3d::make(cp * self.yaw.sin(), self.pitch.sin(), -cp * self.yaw.cos());
     }
 
     /** The unit vector to the camera's right, level with the horizon. */
-    pub fn right(self) : Vec3 {
-        return Vec3::make(self.yaw.cos(), 0.0, self.yaw.sin());
+    pub fn right(self) : Vec3d {
+        return Vec3d::make(self.yaw.cos(), 0.0, self.yaw.sin());
     }
 
     /** The view matrix — world space into camera space. */
-    pub fn view(self) : Mat4 {
+    pub fn view(self) : Mat4d {
         let eye = self.eye();
-        return Mat4::lookAt(eye, eye.plus(self.forward()), Vec3::unitY());
+        let m = Mat4d::lookAtChecked(eye, eye.plus(self.forward()), Vec3d::unitY());
+        if (m == null) {
+            return Mat4d::identity();
+        }
+        return m;
     }
 
     /** The projection matrix — camera space into clip space. */
-    pub fn projection(self) : Mat4 {
-        return Mat4::perspective(self.fov, self.aspect, self.near, self.far);
+    pub fn projection(self) : Mat4d {
+        let m = Mat4d::perspectiveChecked(self.fov, self.aspect, self.near, self.far);
+        if (m == null) {
+            return Mat4d::identity();
+        }
+        return m;
     }
 
     /** Projection times view — what a draw call multiplies the model by. */
-    pub fn viewProjection(self) : Mat4 {
-        return self.projection().mul(self.view());
+    pub fn viewProjection(self) : Mat4d {
+        return self.projection().times(self.view());
     }
 
     /** Point the camera at `target` from where it is. */
-    pub fn lookAt(mut self, target : Vec3) : void {
+    pub fn lookAt(mut self, target : Vec3d) : void {
         let d = target.minus(self.eye());
         let flat = (d.x * d.x + d.z * d.z).sqrt();
         self.yaw = math::atan2(d.x, -d.z);

@@ -55,8 +55,8 @@
 use std::numeric::math;
 
 use crate::kernel::mem::Mem;
-use crate::math::geom::Rect;
 use crate::render::color::Color;
+use crate::render::rect::Rect;
 
 /** Coverage denominator of the anti-aliased primitives — four levels, 0..3. */
 const FRAME_COVERAGE : i32 = 3;

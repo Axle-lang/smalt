@@ -36,9 +36,9 @@
 // a box that looks like a character the font *does* have.
 
 use crate::kernel::mem::Mem;
-use crate::math::geom::Rect;
-use crate::render::glyphs;
 use crate::render::frame::Frame;
+use crate::render::glyphs;
+use crate::render::rect::Rect;
 
 /** Pixels one glyph-row word carries — see `render::glyphs`. */
 const TEXT_WORD_PIXELS : i32 = 14;

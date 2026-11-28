@@ -31,7 +31,7 @@ concurrency:
 env:
   # The compiler these sources need. The installers serve whatever is current, so the jobs check instead of
   # assuming: an older `axle` fails with one clear line rather than a hundred confusing ones.
-  AXLE_MIN: '0.22.0'
+  AXLE_MIN: '0.23.0'
 
 jobs:
   seam:
@@ -77,6 +77,8 @@ jobs:
           "axle $got satisfies >= $env:AXLE_MIN"
 
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       # The table of seams per port, with a tick for each: the answer to "what did it resolve".
       - name: The ports this build resolves
@@ -135,6 +137,8 @@ jobs:
           echo "axle $got satisfies >= $AXLE_MIN"
 
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: The ports this build resolves
         run: axle ports
@@ -186,6 +190,8 @@ jobs:
           echo "axle $got satisfies >= $AXLE_MIN"
 
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       # The probe names smalt with `features = ["wayland"]` on its dependency edge, which is the only place
       # a dependency's feature can be asked for. This assertion is what makes the job about Wayland rather

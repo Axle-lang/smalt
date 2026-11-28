@@ -1,0 +1,46 @@
+// rect — an axis-aligned rectangle in whole pixels.
+//
+// What a 2D overlay clips against and what a damage region is made of. It is
+// integer pixels, not geometry: the maths (vectors, matrices, boxes, frustums)
+// is calx's, and this is the one shape a framebuffer owns.
+
+/** An axis-aligned rectangle, in pixels. */
+pub struct Rect {
+    /** Left edge. */
+    pub x : i32;
+
+    /** Top edge. */
+    pub y : i32;
+
+    /** Width; a rectangle with a non-positive extent is empty. */
+    pub w : i32;
+
+    /** Height. */
+    pub h : i32;
+
+    /** A rectangle from its corner and extent. */
+    pub static fn make(x : i32, y : i32, w : i32, h : i32) : Rect {
+        return Rect { x: x, y: y, w: w, h: h };
+    }
+
+    /** Whether the rectangle encloses any pixel at all. */
+    pub fn isEmpty(self) : bool {
+        return self.w <= 0 || self.h <= 0;
+    }
+
+    /** Whether (`px`, `py`) is inside. */
+    pub fn contains(self, px : i32, py : i32) : bool {
+        return px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h;
+    }
+
+    /** Whether this rectangle overlaps `o`. */
+    pub fn overlaps(self, o : Rect) : bool {
+        if (self.isEmpty() || o.isEmpty()) {
+            return false;
+        }
+        if (self.x + self.w <= o.x || o.x + o.w <= self.x) {
+            return false;
+        }
+        return !(self.y + self.h <= o.y || o.y + o.h <= self.y);
+    }
+}

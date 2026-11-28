@@ -13,8 +13,8 @@
 // on screen and to test the pipeline, not an asset system.
 
 use std::numeric::math;
+use calx::{Vec2d, Vec3d};
 
-use crate::math::vec::{Vec2, Vec3};
 use crate::render::vertex::Vertex;
 
 /** Indexed triangle geometry. */
@@ -101,37 +101,37 @@ pub class Primitives {
     pub static fn ground(size : f64, tiles : f64) : Mesh {
         let mut m = new Mesh(4, 6);
         let half = size * 0.5;
-        let up = Vec3::unitY();
-        m.setVertex(0, Vertex::make(Vec3::make(-half, 0.0, -half), up, Vec2::make(0.0, 0.0)));
-        m.setVertex(1, Vertex::make(Vec3::make(half, 0.0, -half), up, Vec2::make(tiles, 0.0)));
-        m.setVertex(2, Vertex::make(Vec3::make(half, 0.0, half), up, Vec2::make(tiles, tiles)));
-        m.setVertex(3, Vertex::make(Vec3::make(-half, 0.0, half), up, Vec2::make(0.0, tiles)));
+        let up = Vec3d::unitY();
+        m.setVertex(0, Vertex::make(Vec3d::make(-half, 0.0, -half), up, Vec2d::make(0.0, 0.0)));
+        m.setVertex(1, Vertex::make(Vec3d::make(half, 0.0, -half), up, Vec2d::make(tiles, 0.0)));
+        m.setVertex(2, Vertex::make(Vec3d::make(half, 0.0, half), up, Vec2d::make(tiles, tiles)));
+        m.setVertex(3, Vertex::make(Vec3d::make(-half, 0.0, half), up, Vec2d::make(0.0, tiles)));
         m.setTriangle(0, 0, 2, 1);
         m.setTriangle(1, 0, 3, 2);
         return m;
     }
 
     /** The outward normal of cube face `i`. */
-    pub(file) static fn faceNormal(i : i32) : Vec3 {
+    pub(file) static fn faceNormal(i : i32) : Vec3d {
         return match i {
-            0 => Vec3::make(1.0, 0.0, 0.0),
-            1 => Vec3::make(-1.0, 0.0, 0.0),
-            2 => Vec3::make(0.0, 1.0, 0.0),
-            3 => Vec3::make(0.0, -1.0, 0.0),
-            4 => Vec3::make(0.0, 0.0, 1.0),
-            _ => Vec3::make(0.0, 0.0, -1.0),
+            0 => Vec3d::make(1.0, 0.0, 0.0),
+            1 => Vec3d::make(-1.0, 0.0, 0.0),
+            2 => Vec3d::make(0.0, 1.0, 0.0),
+            3 => Vec3d::make(0.0, -1.0, 0.0),
+            4 => Vec3d::make(0.0, 0.0, 1.0),
+            _ => Vec3d::make(0.0, 0.0, -1.0),
         };
     }
 
     /** The in-plane axis that runs to the right of cube face `i`. */
-    pub(file) static fn faceRight(i : i32) : Vec3 {
+    pub(file) static fn faceRight(i : i32) : Vec3d {
         return match i {
-            0 => Vec3::make(0.0, 0.0, -1.0),
-            1 => Vec3::make(0.0, 0.0, 1.0),
-            2 => Vec3::make(1.0, 0.0, 0.0),
-            3 => Vec3::make(1.0, 0.0, 0.0),
-            4 => Vec3::make(1.0, 0.0, 0.0),
-            _ => Vec3::make(-1.0, 0.0, 0.0),
+            0 => Vec3d::make(0.0, 0.0, -1.0),
+            1 => Vec3d::make(0.0, 0.0, 1.0),
+            2 => Vec3d::make(1.0, 0.0, 0.0),
+            3 => Vec3d::make(1.0, 0.0, 0.0),
+            4 => Vec3d::make(1.0, 0.0, 0.0),
+            _ => Vec3d::make(-1.0, 0.0, 0.0),
         };
     }
 
@@ -159,10 +159,10 @@ pub class Primitives {
             let c = centre.plus(right.scaled(h)).plus(up.scaled(h));
             let d = centre.minus(right.scaled(h)).plus(up.scaled(h));
 
-            m.setVertex(base, Vertex::make(a, normal, Vec2::make(0.0, 1.0)));
-            m.setVertex(base + 1, Vertex::make(b, normal, Vec2::make(1.0, 1.0)));
-            m.setVertex(base + 2, Vertex::make(c, normal, Vec2::make(1.0, 0.0)));
-            m.setVertex(base + 3, Vertex::make(d, normal, Vec2::make(0.0, 0.0)));
+            m.setVertex(base, Vertex::make(a, normal, Vec2d::make(0.0, 1.0)));
+            m.setVertex(base + 1, Vertex::make(b, normal, Vec2d::make(1.0, 1.0)));
+            m.setVertex(base + 2, Vertex::make(c, normal, Vec2d::make(1.0, 0.0)));
+            m.setVertex(base + 3, Vertex::make(d, normal, Vec2d::make(0.0, 0.0)));
 
             m.setTriangle(face * 2, base, base + 1, base + 2);
             m.setTriangle(face * 2 + 1, base, base + 2, base + 3);
@@ -189,8 +189,8 @@ pub class Primitives {
             let cp = phi.cos();
             for (seg of 0..=segs) {
                 let theta = 2.0 * pi * (seg as f64) / (segs as f64);
-                let normal = Vec3::make(sp * theta.cos(), cp, sp * theta.sin());
-                let uv = Vec2::make((seg as f64) / (segs as f64), (row as f64) / (rows as f64));
+                let normal = Vec3d::make(sp * theta.cos(), cp, sp * theta.sin());
+                let uv = Vec2d::make((seg as f64) / (segs as f64), (row as f64) / (rows as f64));
                 m.setVertex(row * (segs + 1) + seg, Vertex::make(normal.scaled(r), normal, uv));
             }
         }

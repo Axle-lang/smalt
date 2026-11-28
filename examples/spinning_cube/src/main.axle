@@ -7,10 +7,10 @@
 // Controls: WASD to move, Space and Shift for up and down, Tab to
 // capture the mouse and look around, Escape to quit.
 
+use calx::{Mat4d, Vec3d};
 use smalt::{
     Platform, PlatformError, Window, Clock, FramePacer, Events, Event, EventKind, Scancode, Color,
-    SoftDevice, Camera, Mesh, Primitives, Texture, Material, DirectionalLight, Mat4, Vec3
-};
+    SoftDevice, Camera, Mesh, Primitives, Texture, Material, DirectionalLight};
 
 /** Client width at startup. */
 const VIEW_W : i32 = 1024;
@@ -54,8 +54,8 @@ fn run() : i32 ! PlatformError {
     defer device.close();
 
     let camera = new Camera();
-    camera.moveTo(Vec3::make(0.0, 1.6, 4.5));
-    camera.lookAt(Vec3::make(0.0, 0.8, 0.0));
+    camera.moveTo(Vec3d::make(0.0, 1.6, 4.5));
+    camera.lookAt(Vec3d::make(0.0, 0.8, 0.0));
     camera.setViewport(VIEW_W, VIEW_H);
 
     let cube = Primitives::cube(1.6);
@@ -122,7 +122,7 @@ fn run() : i32 ! PlatformError {
         if (!win.minimised()) {
             device.setCamera(camera);
             device.beginFrame(Color::rgb(0.05, 0.07, 0.11));
-            device.drawMesh(ground, Mat4::identity(), tiles, groundMaterial);
+            device.drawMesh(ground, Mat4d::identity(), tiles, groundMaterial);
             device.drawMesh(cube, cubeModel(spin), crate1, cubeMaterial);
             device.endFrame(win);
         }
@@ -132,10 +132,10 @@ fn run() : i32 ! PlatformError {
 }
 
 /** The cube's transform: turning about Y, nodding about X, held above the floor. */
-fn cubeModel(spin : f64) : Mat4 {
-    return Mat4::translation(Vec3::make(0.0, 1.1, 0.0))
-        .mul(Mat4::rotationY(spin))
-        .mul(Mat4::rotationX(spin * 0.55));
+fn cubeModel(spin : f64) : Mat4d {
+    return Mat4d::translation(Vec3d::make(0.0, 1.1, 0.0))
+        .times(Mat4d::rotationY(spin))
+        .times(Mat4d::rotationX(spin * 0.55));
 }
 
 /** Move the camera from the held keys, framerate-independently. */
@@ -143,7 +143,7 @@ fn walk(mut camera : Camera, events : Events, dt : f64) : void {
     let step = WALK_SPEED * dt;
     let forward = camera.forward();
     let right = camera.right();
-    let mut move = Vec3::zero();
+    let mut move = Vec3d::zero();
 
     if (events.isKeyDown(Scancode::W)) {
         move = move.plus(forward);
@@ -158,10 +158,10 @@ fn walk(mut camera : Camera, events : Events, dt : f64) : void {
         move = move.minus(right);
     }
     if (events.isKeyDown(Scancode::Space)) {
-        move = move.plus(Vec3::unitY());
+        move = move.plus(Vec3d::unitY());
     }
     if (events.isKeyDown(Scancode::LeftShift)) {
-        move = move.minus(Vec3::unitY());
+        move = move.minus(Vec3d::unitY());
     }
-    camera.translate(move.normalized().scaled(step));
+    camera.translate(move.normalizedOrZero().scaled(step));
 }

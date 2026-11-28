@@ -5,7 +5,7 @@
 // picture is visibly wrong. Nothing on screen exercises quaternions,
 // frustum culling or bounding boxes, and nothing on screen proves that
 // a degenerate input answers safely rather than trapping — Axle's
-// division traps, so `normalized()` on a zero vector and a perspective
+// division traps, so `normalizedOrZero()` on a zero vector and a perspective
 // with a zero field of view are real crash paths, not theoretical ones.
 //
 // Nor does a picture prove the frame pacer: a loop that never sleeps
@@ -16,10 +16,10 @@
 // Headless, so unlike the graphical examples this one can run
 // unattended. Exit code is the number of failures; zero means green.
 
+use calx::{Aabb3d, Containment, Frustumd, Mat4d, Quatd, Sphere3d, Vec3d};
 use smalt::{
-    Vec3, Mat4, Quat, Aabb, Frustum, Camera, Clock, FramePacer, Surface, Rect, Color, BitmapFont,
-    Face, Scratch, Mem, BytePool, SlotIndex
-};
+    Camera, Clock, FramePacer, Surface, Rect, Color, BitmapFont,
+    Face, Scratch, Mem, BytePool, SlotIndex};
 
 /** The rate the pacing assertions run at — 5 ms a frame. */
 const CHECK_RATE : i32 = 200;
@@ -40,7 +40,7 @@ fn near(a : f64, b : f64) : bool {
     return (a - b).abs() < 0.00001;
 }
 
-fn sameVec(a : Vec3, b : Vec3) : bool {
+fn sameVec(a : Vec3d, b : Vec3d) : bool {
     return near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z);
 }
 
@@ -48,33 +48,33 @@ fn main() : i32 {
     let mut fails : i32 = 0;
 
     // A quaternion rotation must agree with the matrix rotation.
-    let axis = Vec3::make(0.3, 1.0, 0.2);
+    let axis = Vec3d::make(0.3, 1.0, 0.2);
     let angle : f64 = 0.9;
-    let v = Vec3::make(1.0, 2.0, 3.0);
-    let byQuat = Quat::axisAngle(axis, angle).rotate(v);
-    let byMat = Mat4::rotationAxis(axis, angle).applyPoint(v);
+    let v = Vec3d::make(1.0, 2.0, 3.0);
+    let byQuat = Quatd::fromAxisAngle(axis, angle).rotate(v);
+    let byMat = Mat4d::rotationAxis(axis, angle).transformPoint(v);
     if (!sameVec(byQuat, byMat)) {
         println("FAIL quat vs matrix rotation");
         fails += 1;
     }
 
     // A quaternion's matrix must agree with the quaternion itself.
-    let byQuatMat = Quat::axisAngle(axis, angle).matrix().applyPoint(v);
+    let byQuatMat = Mat4d::fromQuat(Quatd::fromAxisAngle(axis, angle)).transformPoint(v);
     if (!sameVec(byQuat, byQuatMat)) {
         println("FAIL quat matrix");
         fails += 1;
     }
 
     // Rotating by q then by its inverse is the identity.
-    let q = Quat::euler(0.7, 0.3, 1.1);
+    let q = Quatd::fromEulerYxz(0.7, 0.3, 1.1);
     if (!sameVec(q.inverse().rotate(q.rotate(v)), v)) {
         println("FAIL quat inverse");
         fails += 1;
     }
 
     // slerp endpoints.
-    let a = Quat::axisAngle(Vec3::unitY(), 0.0);
-    let b = Quat::axisAngle(Vec3::unitY(), 1.2);
+    let a = Quatd::fromAxisAngle(Vec3d::unitY(), 0.0);
+    let b = Quatd::fromAxisAngle(Vec3d::unitY(), 1.2);
     if (!sameVec(a.slerp(b, 1.0).rotate(v), b.rotate(v))) {
         println("FAIL slerp at t=1");
         fails += 1;
@@ -85,51 +85,51 @@ fn main() : i32 {
     }
 
     // A degenerate axis must not produce NaN.
-    if (!sameVec(Quat::axisAngle(Vec3::zero(), 1.0).rotate(v), v)) {
+    if (!sameVec(Quatd::fromAxisAngle(Vec3d::zero(), 1.0).rotate(v), v)) {
         println("FAIL degenerate axis");
         fails += 1;
     }
-    if (!sameVec(Vec3::zero().normalized(), Vec3::zero())) {
+    if (!sameVec(Vec3d::zero().normalizedOrZero(), Vec3d::zero())) {
         println("FAIL zero normalize");
         fails += 1;
     }
 
     // A frustum must keep what is in front and reject what is behind.
     let cam = new Camera();
-    cam.moveTo(Vec3::make(0.0, 0.0, 5.0));
-    cam.lookAt(Vec3::zero());
+    cam.moveTo(Vec3d::make(0.0, 0.0, 5.0));
+    cam.lookAt(Vec3d::zero());
     cam.setViewport(1024, 640);
-    let f = Frustum::ofMatrix(cam.viewProjection());
-    if (!f.touchesSphere(Vec3::zero(), 0.5)) {
+    let f = Frustumd::fromViewProjection(cam.viewProjection());
+    if (f.classifySphere(Sphere3d::make(Vec3d::zero(), 0.5)) == Containment::Outside) {
         println("FAIL frustum rejects a visible sphere");
         fails += 1;
     }
-    if (f.touchesSphere(Vec3::make(0.0, 0.0, 60.0), 0.5)) {
+    if (f.classifySphere(Sphere3d::make(Vec3d::make(0.0, 0.0, 60.0), 0.5)) != Containment::Outside) {
         println("FAIL frustum accepts a sphere behind the camera");
         fails += 1;
     }
-    if (f.touchesSphere(Vec3::make(400.0, 0.0, 0.0), 0.5)) {
+    if (f.classifySphere(Sphere3d::make(Vec3d::make(400.0, 0.0, 0.0), 0.5)) != Containment::Outside) {
         println("FAIL frustum accepts a sphere far to the side");
         fails += 1;
     }
-    if (!f.touchesBox(Aabb::around(Vec3::zero(), Vec3::splat(1.0)))) {
+    if (f.classifyAabb(Aabb3d::fromCenterExtents(Vec3d::zero(), Vec3d::splat(0.5))) == Containment::Outside) {
         println("FAIL frustum rejects a visible box");
         fails += 1;
     }
 
     // AABB overlap and containment.
-    let boxA = Aabb::around(Vec3::zero(), Vec3::splat(2.0));
-    let boxB = Aabb::around(Vec3::make(1.5, 0.0, 0.0), Vec3::splat(2.0));
-    let boxC = Aabb::around(Vec3::make(9.0, 0.0, 0.0), Vec3::splat(2.0));
-    if (!boxA.overlaps(boxB)) {
+    let boxA = Aabb3d::fromCenterExtents(Vec3d::zero(), Vec3d::splat(1.0));
+    let boxB = Aabb3d::fromCenterExtents(Vec3d::make(1.5, 0.0, 0.0), Vec3d::splat(1.0));
+    let boxC = Aabb3d::fromCenterExtents(Vec3d::make(9.0, 0.0, 0.0), Vec3d::splat(1.0));
+    if (!boxA.intersects(boxB)) {
         println("FAIL aabb overlap");
         fails += 1;
     }
-    if (boxA.overlaps(boxC)) {
+    if (boxA.intersects(boxC)) {
         println("FAIL aabb disjoint");
         fails += 1;
     }
-    if (!boxA.contains(Vec3::make(0.5, 0.5, 0.5)) || boxA.contains(Vec3::make(0.0, 0.0, 5.0))) {
+    if (!boxA.contains(Vec3d::make(0.5, 0.5, 0.5)) || boxA.contains(Vec3d::make(0.0, 0.0, 5.0))) {
         println("FAIL aabb contains");
         fails += 1;
     }
@@ -137,24 +137,26 @@ fn main() : i32 {
     // A rotation's transpose is its inverse, which is the one property
     // that catches a swapped pair in `transposed` — and the one a table
     // of sixteen positional arguments used to be able to hide.
-    let rot = Mat4::rotationAxis(axis, angle);
-    let there = rot.applyPoint(v);
-    if (!sameVec(rot.transposed().applyPoint(there), v)) {
+    let rot = Mat4d::rotationAxis(axis, angle);
+    let there = rot.transformPoint(v);
+    if (!sameVec(rot.transposed().transformPoint(there), v)) {
         println("FAIL a rotation's transpose is not its inverse");
         fails += 1;
     }
 
     // And composing with the identity leaves a matrix alone, in both
     // orders — which pins `mul`'s row/column convention.
-    if (!sameVec(rot.mul(Mat4::identity()).applyPoint(v), there)
-        || !sameVec(Mat4::identity().mul(rot).applyPoint(v), there)) {
+    if (!sameVec(rot.times(Mat4d::identity()).transformPoint(v), there)
+        || !sameVec(Mat4d::identity().times(rot).transformPoint(v), there)) {
         println("FAIL multiplying by the identity is not a no-op");
         fails += 1;
     }
 
     // A degenerate projection must not trap on the divide.
-    let bad = Mat4::perspective(0.0, 0.0, 1.0, 1.0);
-    if (!sameVec(bad.applyPoint(v), v)) {
+    let badCam = new Camera();
+    badCam.setFieldOfView(0.0);
+    let bad = badCam.projection();
+    if (!sameVec(bad.transformPoint(v), v)) {
         println("FAIL degenerate perspective is not the identity");
         fails += 1;
     }

@@ -43,12 +43,10 @@
 // A scene is written by the program between `reset()` and `Renderer::render`; the
 // renderer writes the resolved slots and the order during `render` and nothing
 // else does; backends only read. The three never overlap.
+use calx::{Aabb3d, Containment, Frustumd, Mat4d, Vec3d, Vec4d};
 
 use crate::gpu::handle::{MeshHandle, ShaderHandle, TextureHandle};
 use crate::gpu::light::{Fog, PointLight};
-use crate::math::geom::{Aabb, Frustum};
-use crate::math::mat::Mat4;
-use crate::math::vec::{Vec3, Vec4};
 use crate::render::camera::Camera;
 use crate::render::color::Color;
 use crate::render::vertex::{DirectionalLight, Material};
@@ -65,7 +63,7 @@ pub struct DrawItem {
     pub material : Material;
 
     /** Mesh space into world space. */
-    pub model : Mat4;
+    pub model : Mat4d;
 
     /** The backend's mesh slot, written by the renderer in `render`; -1 until then. */
     pub meshSlot : i32 = -1;
@@ -74,7 +72,7 @@ pub struct DrawItem {
     pub texSlot : i32 = -1;
 
     /** Where a blended draw is sorted from: the model's origin, or its box's centre. */
-    pub centre : Vec3;
+    pub centre : Vec3d;
 
     /** Squared distance from the camera to `centre`, written by `prepare`. */
     pub depth : f64 = 0.0;
@@ -86,7 +84,7 @@ pub struct DrawItem {
     pub shaderSlot : i32 = -1;
 
     /** The program's per-draw vector, read by its shader as `dr.user`. */
-    pub user : Vec4 = Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+    pub user : Vec4d = Vec4d { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
 }
 
 /** The backend slots the renderer resolves a draw's handles to; -1 for none. */
@@ -114,7 +112,7 @@ pub struct PassItem {
     pub texSlot : i32 = -1;
 
     /** The program's per-pass vector, read by its shader as `dr.user`. */
-    pub user : Vec4 = Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+    pub user : Vec4d = Vec4d { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
 }
 
 /** The description of one frame. */
@@ -142,9 +140,9 @@ pub class Scene {
     culled      : i32 = 0;
     lamps       : PointLight[];
     lampCount   : i32 = 0;
-    viewProj    : Mat4 = Mat4::identity();
-    eyePos      : Vec3 = Vec3::zero();
-    frustum     : Frustum;
+    viewProj    : Mat4d = Mat4d::identity();
+    eyePos      : Vec3d = Vec3d::zero();
+    frustum     : Frustumd;
 
     /** Whether a camera has been set: before one is, `addBounded` has nothing to cull against. */
     hasCamera  : bool = false;
@@ -159,7 +157,7 @@ pub class Scene {
 
     /** The shader and per-draw vector the next draws are added with. */
     curShader : ShaderHandle = ShaderHandle::none();
-    curUser   : Vec4 = Vec4::zero();
+    curUser   : Vec4d = Vec4d::zero();
 
     /** The full-screen draw behind every other, when `hasBack`. */
     back    : PassItem = PassItem { keep: false };
@@ -176,7 +174,7 @@ pub class Scene {
         self.order = new i32[self.cap as i64];
         self.spare = new i32[self.cap as i64];
         self.lamps = new PointLight[Scene::MAX_POINT_LIGHTS as i64];
-        self.frustum = Frustum::ofMatrix(Mat4::identity());
+        self.frustum = Frustumd::fromViewProjection(Mat4d::identity());
         self.userVals = new f64[(Scene::USER_VECTORS * 4) as i64];
         for (i of 0..(Scene::USER_VECTORS * 4)) {
             self.userVals[i as i64] = 0.0;
@@ -197,14 +195,14 @@ pub class Scene {
         self.lampCount = 0;
         self.passN = 0;
         self.curShader = ShaderHandle::none();
-        self.curUser = Vec4::zero();
+        self.curUser = Vec4d::zero();
     }
 
     /**
      * Set the frame's `user` vector `i` (0 .. `USER_VECTORS`), read by every shader of
      * the program's as `fr.user[i]`; out of range is ignored.
      */
-    pub fn setUser(mut self, i : i32, v : Vec4) : void {
+    pub fn setUser(mut self, i : i32, v : Vec4d) : void {
         if (i < 0 || i >= Scene::USER_VECTORS) {
             return;
         }
@@ -216,12 +214,12 @@ pub class Scene {
     }
 
     /** The frame's `user` vector `i`; zero out of range. */
-    pub fn userAt(self, i : i32) : Vec4 {
+    pub fn userAt(self, i : i32) : Vec4d {
         if (i < 0 || i >= Scene::USER_VECTORS) {
-            return Vec4::zero();
+            return Vec4d::zero();
         }
         let at : i64 = (i * 4) as i64;
-        return Vec4 {
+        return Vec4d {
             x: self.userVals[at],
             y: self.userVals[at + 1],
             z: self.userVals[at + 2],
@@ -238,7 +236,7 @@ pub class Scene {
     }
 
     /** The vector the draws added from now on carry, read by their shader as `dr.user`. */
-    pub fn setDrawUser(mut self, v : Vec4) : void {
+    pub fn setDrawUser(mut self, v : Vec4d) : void {
         self.curUser = v;
     }
 
@@ -326,15 +324,15 @@ pub class Scene {
     pub fn setCamera(mut self, camera : Camera) : void {
         self.viewProj = camera.viewProjection();
         self.eyePos = camera.eye();
-        self.frustum = Frustum::ofMatrix(self.viewProj);
+        self.frustum = Frustumd::fromViewProjection(self.viewProj);
         self.hasCamera = true;
     }
 
     /** The camera as a matrix and an eye, for a program that computes its own. */
-    pub fn setViewProjection(mut self, viewProj : Mat4, eye : Vec3) : void {
+    pub fn setViewProjection(mut self, viewProj : Mat4d, eye : Vec3d) : void {
         self.viewProj = viewProj;
         self.eyePos = eye;
-        self.frustum = Frustum::ofMatrix(viewProj);
+        self.frustum = Frustumd::fromViewProjection(viewProj);
         self.hasCamera = true;
     }
 
@@ -412,9 +410,9 @@ pub class Scene {
         mesh : MeshHandle,
         tex : TextureHandle,
         material : Material,
-        model : Mat4
+        model : Mat4d
     ) : bool {
-        return self.push(mesh, tex, material, model, Vec3::make(model.m03, model.m13, model.m23));
+        return self.push(mesh, tex, material, model, Vec3d::make(model.m03, model.m13, model.m23));
     }
 
     /** Append a draw sorted by `centre`; false when the scene is full. */
@@ -423,8 +421,8 @@ pub class Scene {
         mesh : MeshHandle,
         tex : TextureHandle,
         material : Material,
-        model : Mat4,
-        centre : Vec3
+        model : Mat4d,
+        centre : Vec3d
     ) : bool {
         if (!self.room()) {
             return false;
@@ -458,14 +456,14 @@ pub class Scene {
         mesh : MeshHandle,
         tex : TextureHandle,
         material : Material,
-        model : Mat4,
-        bounds : Aabb
+        model : Mat4d,
+        bounds : Aabb3d
     ) : bool {
-        if (self.hasCamera && !self.frustum.touchesBox(bounds)) {
+        if (self.hasCamera && self.frustum.classifyAabb(bounds) == Containment::Outside) {
             self.culled += 1;
             return false;
         }
-        return self.push(mesh, tex, material, model, bounds.centre());
+        return self.push(mesh, tex, material, model, bounds.center());
     }
 
     /** Draws added since `reset`. */
@@ -486,18 +484,18 @@ pub class Scene {
     /** The lamp at `i`, or an unlit one out of range. */
     pub fn lightAt(self, i : i32) : PointLight {
         if (i < 0 || i >= self.lampCount) {
-            return PointLight::make(Vec3::zero(), Color::black(), 1.0);
+            return PointLight::make(Vec3d::zero(), Color::black(), 1.0);
         }
         return self.lamps[i as i64];
     }
 
     /** The view-projection matrix, in OpenGL clip convention (the device converts). */
-    pub fn viewProjection(self) : Mat4 {
+    pub fn viewProjection(self) : Mat4d {
         return self.viewProj;
     }
 
     /** The camera's position. */
-    pub fn eye(self) : Vec3 {
+    pub fn eye(self) : Vec3d {
         return self.eyePos;
     }
 
@@ -533,8 +531,8 @@ pub class Scene {
                 mesh: MeshHandle::none(),
                 tex: TextureHandle::none(),
                 material: Material::matte(Color::white()),
-                model: Mat4::identity(),
-                centre: Vec3::zero(),
+                model: Mat4d::identity(),
+                centre: Vec3d::zero(),
             };
         }
         return self.items[i as i64];
