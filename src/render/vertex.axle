@@ -11,29 +11,29 @@
 // attribute meeting a material meeting a light.
 
 use std::numeric::math;
+use calx::{Vec2d, Vec3d};
 
-use crate::math::vec::{Vec2, Vec3};
 use crate::render::color::Color;
 
 /** One corner of a triangle. */
 pub struct Vertex {
     /** Position, in the mesh's own space. */
-    pub position : Vec3;
+    pub position : Vec3d;
 
     /** Unit normal, in the mesh's own space. */
-    pub normal : Vec3;
+    pub normal : Vec3d;
 
     /** Texture coordinate; (0,0) is the top-left texel. */
-    pub uv : Vec2;
+    pub uv : Vec2d;
 
     /** A vertex from its three attributes. */
-    pub static fn make(position : Vec3, normal : Vec3, uv : Vec2) : Vertex {
+    pub static fn make(position : Vec3d, normal : Vec3d, uv : Vec2d) : Vertex {
         return Vertex { position: position, normal: normal, uv: uv };
     }
 
     /** A vertex with no meaningful attributes — the fill value of a fresh mesh. */
     pub static fn empty() : Vertex {
-        return Vertex { position: Vec3::zero(), normal: Vec3::unitY(), uv: Vec2::zero() };
+        return Vertex { position: Vec3d::zero(), normal: Vec3d::unitY(), uv: Vec2d::zero() };
     }
 }
 
@@ -196,18 +196,18 @@ pub struct Material {
  */
 pub struct DirectionalLight {
     /** The direction the light travels; normalised on construction. */
-    pub direction : Vec3;
+    pub direction : Vec3d;
 
     /** The light's colour and intensity. */
     pub color : Color;
 
     /** A light of `color` travelling along `direction`. */
-    pub static fn make(direction : Vec3, color : Color) : DirectionalLight {
-        return DirectionalLight { direction: direction.normalized(), color: color };
+    pub static fn make(direction : Vec3d, color : Color) : DirectionalLight {
+        return DirectionalLight { direction: direction.normalizedOrZero(), color: color };
     }
 
     /** A plain white light from above and slightly to the front-left. */
     pub static fn noon() : DirectionalLight {
-        return DirectionalLight::make(Vec3::make(-0.4, -1.0, -0.35), Color::rgb(1.0, 0.98, 0.92));
+        return DirectionalLight::make(Vec3d::make(-0.4, -1.0, -0.35), Color::rgb(1.0, 0.98, 0.92));
     }
 }

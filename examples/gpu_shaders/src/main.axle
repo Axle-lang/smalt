@@ -18,11 +18,11 @@
 //
 // Shaders: `shaders/`, compiled into `src/shaders.axle` by `build_shaders.sh`.
 
+use calx::{Mat4d, Vec2d, Vec3d, Vec4d};
 use smalt::{
     Platform, PlatformError, Clock, Events, Renderer, RendererDesc, Backend, Scene, MeshBuilder,
-    Image, SamplerDesc, Material, Mat4, Vec2, Vec3, Vec4, ShaderDesc, ShaderKind, ShaderHandle,
-    FramePixels, Bmp, RawVertex
-};
+    Image, SamplerDesc, Material, ShaderDesc, ShaderKind, ShaderHandle,
+    FramePixels, Bmp, RawVertex};
 
 use crate::shaders::Shaders;
 
@@ -68,9 +68,9 @@ fn solid2(argb : i32) : Image {
  */
 fn corner(x : f64, y : f64) : RawVertex {
     return RawVertex {
-        pos: Vec3::make(x, y, 0.0),
-        normal: Vec4::make(0.0, 0.0, 1.0, 1.0),
-        uv: Vec2::make(x + 0.5, y + 0.5),
+        pos: Vec3d::make(x, y, 0.0),
+        normal: Vec4d::make(0.0, 0.0, 1.0, 1.0),
+        uv: Vec2d::make(x + 0.5, y + 0.5),
         color: MeshBuilder::rgba(255, 255, 255, 255),
         word: 0xFF << 8,
     };
@@ -177,7 +177,7 @@ fn run() : i32 ! PlatformError {
     flat.cullBackface = false;
 
     let scene = new Scene(4);
-    scene.setViewProjection(Mat4::identity(), Vec3::zero());
+    scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
     scene.setBackground(background, backTex);
     let mut fails : i32 = 0;
     for (n of 0..FRAMES) {
@@ -185,8 +185,8 @@ fn run() : i32 ! PlatformError {
         gfx.updateTexture(backTex, solid2(backColor(n)));
         scene.reset();
         scene.useShader(tint);
-        scene.setDrawUser(Vec4::make(QUAD_R, QUAD_G, QUAD_B, 1.0));
-        scene.add(mesh, gfx.whiteTexture(), flat, Mat4::identity());
+        scene.setDrawUser(Vec4d::make(QUAD_R, QUAD_G, QUAD_B, 1.0));
+        scene.add(mesh, gfx.whiteTexture(), flat, Mat4d::identity());
         scene.useShader(ShaderHandle::none());
         scene.addPass(invert, gfx.whiteTexture(), false);
         scene.addPass(choose, gfx.whiteTexture(), false);

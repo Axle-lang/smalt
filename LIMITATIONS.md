@@ -28,7 +28,7 @@ already in the source; follow the reference and you will find it.
 There is one, and it is Vulkan 1.0. [`doc/GPU.md`](doc/GPU.md) is the design; this is the
 account of what it does not do.
 
-**It builds and runs on Windows.** With axle 0.20.0 every example builds, `examples/gpu_check`
+**It builds and runs on Windows.** With axle 0.22.0 every example builds, `examples/gpu_check`
 passes, and `gpu_cube --gpu --smoke` (and `--software --smoke`) draws, releases and re-uploads
 while frames are in flight, reads a frame back, and tears down — on a discrete GPU. The built-in
 path ran once under the Khronos validation layer with synchronization checks without one
@@ -90,7 +90,7 @@ the rest would need).
 
 ### 1.4 Wayland, specifically
 
-**Status: it does not compile with Axle 0.20.0.** `axle build` on `tools/wayland_check` reports close to two hundred E0004 (bindings assigned through without `let mut`), two E0707 (a `ptr` cast outside an `unsafe` block) and one E0003 (`MANAGER_REQUESTS` declared twice). CI reports the Wayland build without failing the run until it is green. The X11 port is the one to use.
+**Status: it compiles with Axle 0.22.0 and has not been run.** `axle check --deep --target x86_64-unknown-linux-gnu` on `tools/wayland_check` passes (sema, then LLVM IR lowered and verified), checked from Windows: nothing has been linked against `libwayland` or opened on a compositor yet. CI reports the Wayland build without failing the run until it is green. Until it is, the X11 port is the one to use.
 
 The Wayland port is thinner than the X11 one, and each gap is an
 extension rather than a bug:
@@ -243,11 +243,11 @@ class is declared"); structs appear not to have been.
 
 ### 2.2 A struct literal cannot be empty
 
-Every field of `Mat4` has a default, and `Mat4 { }` is still a parse
+Every field of `Mat4d` (calx's matrix) has a default, and `Mat4d { }` is still a parse
 error. One field has to be named:
 
 ```rs
-return Mat4 { m00: 1.0 };   // ★ src/math/mat.axle — `identity()`
+return Mat4d { m00: 1.0 };   // the form that is accepted; calx's `Mat4d::identity()` names every cell instead
 ```
 
 ### 2.3 Some ordinary names are reserved
@@ -265,7 +265,7 @@ saying it is taken:
 
 ### 2.4 No operator overloading
 
-`a.plus(b)`, not `a + b`, for every value type in `math/`. More verbose
+`a.plus(b)`, not `a + b`, for every value type, calx's included. More verbose
 to write; unambiguous to read. It is also why `Color` has both a struct
 form and a set of packed-integer statics rather than one type that could
 be used arithmetically in both.
@@ -318,7 +318,7 @@ and the method is not there — the call is `E0015: method equals not found
 on type P`, at the call site, with nothing pointing back at the
 annotation that promised it. On a class it works.
 
-`@derive` is also not available on a generic class. So `Vec3`, `Mat4`,
+`@derive` is also not available on a generic class. So `Vec3d`, `Mat4d`,
 `Rect` and every other value type here have hand-written comparisons or
 none.
 
@@ -402,10 +402,9 @@ once and held — ★ `src/render/glyphs.axle`.
 
 Each of these is a deliberate language decision that shapes code here:
 
-- **Division by zero traps.** It does not produce an infinity. Every
-  constructor in `math/` that divides guards its divisor first, and
-  `Vec3::normalized` answers the zero vector rather than dividing by a
-  zero length.
+- **Division by zero traps.** It does not produce an infinity. Calx's
+  plain constructors answer the IEEE consequence (NaN) and its `…Checked` forms answer `null`; smalt's `Camera` uses the checked ones and
+  falls back to the identity, and uses `Vec3d::normalizedOrZero` where a zero length must answer the zero vector.
 - **Float → int needs a named rounding.** `as` is rejected; write
   `.round()`, `.floorToInt()`, `.truncToInt()` or `.ceilToInt()`.
 - **Signed and unsigned do not mix**, and `-x` on an unsigned value is an
@@ -516,7 +515,7 @@ Held by three Axle programs and the seam script. `examples/gpu_check` is the hea
 the mesh builder's vertex layout and what a vertex refuses, handles (and two tables seeded
 apart), images and their mip chains (an sRGB one averaged in linear light), scene ordering (3 000
 blended draws) and culling, the shader and draw vector a draw takes, every member of both shader
-blocks, the facts written in two places agreeing, `Mat4::inverse`, the Vulkan and surface record
+blocks, the facts written in two places agreeing, `Mat4d::inverseChecked`, the Vulkan and surface record
 layouts, the SPIR-V modules' headers and sizes — and passes. `examples/gpu_cube --smoke` is the run
 on a device: frames, a release and re-upload in flight, a frame read back, a double close, a
 closed renderer refusing to draw. `examples/gpu_shaders` runs a program's background, mesh

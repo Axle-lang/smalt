@@ -18,6 +18,7 @@
 // cannot see is the shaders' *code*: `shaders()` checks each embedded module's header and
 // size, and that the words are what the GLSL compiles to is checked by recompiling them
 // (`doc/GPU.md` says how) — Axle has no SPIR-V compiler to ask.
+use calx::Mat4d;
 
 use crate::gpu::image::Image;
 use crate::gpu::mesh_builder::MeshBuilder;
@@ -31,7 +32,6 @@ use crate::gpu::vk::vk_frame::{
 };
 use crate::gpu::vk::vk_overlay::VkOverlay;
 use crate::kernel::mem::Mem;
-use crate::math::mat::Mat4;
 use crate::sys::vk::vk_layout_check::VkLayout;
 use crate::video::sys_vk_surface::SysVkSurface;
 
@@ -164,7 +164,7 @@ pub class GpuCheck {
     }
 
     /** The matrix that turns OpenGL clip space into Vulkan's: Y flipped, depth [-1, 1] to [0, 1]. */
-    pub static fn clipFix() : Mat4 {
+    pub static fn clipFix() : Mat4d {
         return VkFrame::clipFix();
     }
 
@@ -200,7 +200,7 @@ pub class GpuCheck {
     }
 
     /** Fix `scene`'s draw order, as `Renderer::render` does before drawing. */
-    pub static fn prepare(scene : Scene) : void {
+    pub static fn prepare(mut scene : Scene) : void {
         scene.prepare();
     }
 

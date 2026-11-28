@@ -13,7 +13,6 @@
 //            clock, the screen, the blit, the audio device
 //   core     init, time, the event queue, keyboard and mouse state
 //   video    the window, its driver, the event drain and the cursor
-//   math     vectors, matrices, quaternions, geometry
 //   render   meshes, textures, the camera, and the software rasteriser
 //   audio    WAV clips, the software mixer, and banks of variants
 //   io       whole-file reads and the BMP decoder
@@ -46,13 +45,12 @@ use crate::gpu::vk::{spirv, vk_error, vk_frame, vk_context, vk_heap, vk_mem, vk_
 use crate::gpu::vk::{vk_backend, vk_check};
 use crate::gpu::vk::{vk_cmd, vk_pipelines, vk_textures, vk_meshes, vk_swapchain, vk_overlay};
 use crate::gpu::vk::{vk_targets, vk_shaders, vk_uploads, vk_readback};
-use crate::io::{file, fmt, bmp};
+use crate::io::{file, fmt, bmp, folder, sys_dir};
 use crate::kernel::{raw, blob, mem, store, codec};
-use crate::math::{quat, geom};
-use crate::math::{vec, mat};
 use crate::platform::audio_format;
 use crate::platform::{sys_clock, sys_app, sys_screen, sys_blit, sys_audio, sys_gpu_loader};
 use crate::render::color;
+use crate::render::rect;
 use crate::render::{device, vertex, texture, mesh, camera, frame, glyphs, text, surface, damage};
 use crate::render::soft::{shade, raster};
 use crate::render::soft::{target, present, device_soft};

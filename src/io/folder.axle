@@ -1,0 +1,24 @@
+// folder — the folders inside a folder.
+//
+// The standard library answers whether a path exists and what it is, but not what a directory holds,
+// and a program that offers a list of saves has to ask exactly that. The listing is the OS's, so it sits
+// behind the `sys_dir` seam; this file is the face a program sees, and the one place that fixes the
+// order: names come back sorted, because the order `readdir` and `FindNextFileW` give depends on the
+// file system, and a menu that reshuffles between two machines is a bug.
+
+use std::collections::ArrayList;
+
+use crate::io::sys_dir::SysDir;
+
+/** Listing the folders of a directory. */
+pub class Folder {
+    /**
+     * The names (not the paths) of the folders directly under `path`, sorted, without `.`
+     * and `..`. A path that is not a readable folder answers an empty list.
+     */
+    pub static fn folders(path : string) : ArrayList<string> {
+        let found : ArrayList<string> = SysDir::folders(path);
+        found.sort();
+        return found;
+    }
+}

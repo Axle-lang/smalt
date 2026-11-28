@@ -22,7 +22,7 @@
 //
 // # Clip space
 //
-// `Camera` and `Mat4::perspective` follow OpenGL: Y up, depth in [-w, w]. Vulkan
+// `Camera` and `Mat4d::perspective` follow OpenGL: Y up, depth in [-w, w]. Vulkan
 // clips Y down and depth in [0, w]. The whole difference is one matrix applied once,
 // here — y' = -y, z' = (z + w) / 2 — so everything above this file, including every
 // matrix a program builds, stays in the convention the rest of the library uses. It
@@ -31,13 +31,13 @@
 //
 // # Matrices
 //
-// `Mat4` is row-major; GLSL's `mat4` is column-major. A matrix is written column by
-// column, so what the shader's `M * v` reads is the library's `M * v`.
+// calx's `Mat4d` multiplies column vectors, as GLSL's `mat4` does, and a cell is named
+// `mRC` (row, column). A matrix is written column by column, so what the shader's
+// `M * v` reads is the library's `M * v`.
+use calx::{Mat4d, Vec4d};
 
 use crate::gpu::scene::{DrawItem, PassItem, Scene};
 use crate::kernel::mem::Mem;
-use crate::math::mat::Mat4;
-use crate::math::vec::Vec4;
 use crate::render::color::Color;
 
 /**
@@ -113,8 +113,8 @@ pub(crate) const DRAW_BYTES : i64 = 128;
 /** Writers for the shaders' blocks. */
 pub(crate) class VkFrame {
     /** The pre-multiplied matrix that turns OpenGL clip space into Vulkan's. */
-    pub(crate) static fn clipFix() : Mat4 {
-        return Mat4 { m11: -1.0, m22: 0.5, m23: 0.5 };
+    pub(crate) static fn clipFix() : Mat4d {
+        return Mat4d { m11: -1.0, m22: 0.5, m23: 0.5 };
     }
 
     /** Four floats at byte offset `off` of the block at `base`. */
@@ -131,8 +131,8 @@ pub(crate) class VkFrame {
         VkFrame::putVec4(base, off, c.r, c.g, c.b, w);
     }
 
-    /** A `Mat4` at byte offset `off`, column by column. */
-    pub(crate) static fn putMat4(base : i64, off : i64, m : Mat4) : void {
+    /** A `Mat4d` at byte offset `off`, column by column. */
+    pub(crate) static fn putMat4(base : i64, off : i64, m : Mat4d) : void {
         VkFrame::putVec4(base, off, m.m00, m.m10, m.m20, m.m30);
         VkFrame::putVec4(base, off + 16, m.m01, m.m11, m.m21, m.m31);
         VkFrame::putVec4(base, off + 32, m.m02, m.m12, m.m22, m.m32);
@@ -140,7 +140,7 @@ pub(crate) class VkFrame {
     }
 
     /** A `vec4` at byte offset `off`. */
-    pub(crate) static fn putVec(base : i64, off : i64, v : Vec4) : void {
+    pub(crate) static fn putVec(base : i64, off : i64, v : Vec4d) : void {
         VkFrame::putVec4(base, off, v.x, v.y, v.z, v.w);
     }
 
@@ -150,9 +150,14 @@ pub(crate) class VkFrame {
      */
     pub(crate) static fn writeFrame(base : i64, scene : Scene, w : i32, h : i32) : void {
         Mem::clear(base, FRAME_BYTES);
-        let clip : Mat4 = VkFrame::clipFix().mul(scene.viewProjection());
+        let clip : Mat4d = VkFrame::clipFix().times(scene.viewProjection());
         VkFrame::putMat4(base, FRAME_VIEW_PROJ, clip);
-        VkFrame::putMat4(base, FRAME_INV_VIEW_PROJ, clip.inverse());
+        let inv = clip.inverseChecked();
+        if (inv == null) {
+            VkFrame::putMat4(base, FRAME_INV_VIEW_PROJ, Mat4d::identity());
+        } else {
+            VkFrame::putMat4(base, FRAME_INV_VIEW_PROJ, inv);
+        }
         let fw : f64 = (w.max(1)) as f64;
         let fh : f64 = (h.max(1)) as f64;
         VkFrame::putVec4(base, FRAME_TARGET, fw, fh, 1.0 / fw, 1.0 / fh);
@@ -217,7 +222,7 @@ pub(crate) class VkFrame {
      */
     pub(crate) static fn writePass(base : i64, pass : PassItem) : void {
         Mem::clear(base, DRAW_BYTES);
-        VkFrame::putMat4(base, DRAW_MODEL, Mat4::identity());
+        VkFrame::putMat4(base, DRAW_MODEL, Mat4d::identity());
         VkFrame::putVec4(base, DRAW_ALBEDO, 1.0, 1.0, 1.0, 1.0);
         VkFrame::putVec(base, DRAW_USER, pass.user);
     }

@@ -10,14 +10,14 @@
 // (`(1 - d / range)²`), because a game needs a distance past which a torch is
 // simply not there, and inverse-square never gets there. Fog is linear between two
 // distances from the camera. The same formulas run in `shaders/scene.frag`.
+use calx::Vec3d;
 
-use crate::math::vec::Vec3;
 use crate::render::color::Color;
 
 /** A light at a point, reaching `range` units and no further. */
 pub struct PointLight {
     /** Where it is, in world space. */
-    pub position : Vec3;
+    pub position : Vec3d;
 
     /** Its colour times its intensity; components may exceed 1. */
     pub color : Color;
@@ -26,7 +26,7 @@ pub struct PointLight {
     pub range : f64;
 
     /** A light of `color` at `position`, reaching `range`. */
-    pub static fn make(position : Vec3, color : Color, range : f64) : PointLight {
+    pub static fn make(position : Vec3d, color : Color, range : f64) : PointLight {
         return PointLight { position: position, color: color, range: range };
     }
 }

@@ -10,8 +10,8 @@
 // away are not pure black, plus an optional Blinn-Phong highlight.
 
 use std::numeric::math;
+use calx::Vec3d;
 
-use crate::math::vec::Vec3;
 use crate::render::color::Color;
 use crate::render::texture::Texture;
 use crate::render::vertex::{DirectionalLight, Material};
@@ -32,10 +32,10 @@ pub struct Shading {
     pub light : DirectionalLight;
 
     /** Where the camera is, for the specular term. */
-    pub eye : Vec3;
+    pub eye : Vec3d;
 
     /** The shading state for a material, a light and a viewpoint. */
-    pub static fn make(material : Material, light : DirectionalLight, eye : Vec3) : Shading {
+    pub static fn make(material : Material, light : DirectionalLight, eye : Vec3d) : Shading {
         return Shading { material: material, light: light, eye: eye };
     }
 }
@@ -58,18 +58,18 @@ pub class Shader {
         tex : Texture,
         u : f64,
         v : f64,
-        normal : Vec3,
-        world : Vec3
+        normal : Vec3d,
+        world : Vec3d
     ) : i32 {
         let mut albedo : Color = sh.material.albedo;
         if (sh.material.textured) {
             albedo = albedo.times(Color::unpack(tex.sampleNearest(u, v)));
         }
 
-        let n = normal.normalized();
+        let n = normal.normalizedOrZero();
         // The light *travels* along `direction`, so the vector towards
         // the light is its opposite.
-        let toLight : Vec3 = sh.light.direction.negated();
+        let toLight : Vec3d = sh.light.direction.negated();
         let mut diffuse = n.dot(toLight);
         if (diffuse < 0.0) {
             diffuse = 0.0;
@@ -80,8 +80,8 @@ pub class Shader {
         let mut out = albedo.times(ambient.plus(lit));
 
         if (sh.material.specular > Shader::MIN_SPECULAR && diffuse > 0.0) {
-            let toEye : Vec3 = sh.eye.minus(world).normalized();
-            let half = toLight.plus(toEye).normalized();
+            let toEye : Vec3d = sh.eye.minus(world).normalizedOrZero();
+            let half = toLight.plus(toEye).normalizedOrZero();
             let cosine = n.dot(half);
             if (cosine > 0.0) {
                 let power = cosine.pow(sh.material.shininess);

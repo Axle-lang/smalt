@@ -2,10 +2,17 @@
 name = "smalt"
 version = "0.1.0"
 kind = "lib"
+axle = ">=0.23"
 # The targets this library promises to serve. The promise is what the
 # port checks enforce: an incomplete port is an error only for a target
 # named here.
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+
+# The maths — vectors, matrices, quaternions, boxes, frustums — is calx's, a git
+# submodule: a clone has to bring it  (git clone --recursive …, or
+# git submodule update --init).
+[dependencies]
+calx = { path = "vendor/calx" }
 
 # No `[link]` section, on either port. Every library is named by the block
 # that imports from it — `extern "C" from "gdi32"` in `sys/win32/win32_gdi`,

@@ -1,0 +1,3 @@
+[submodule "vendor/calx"]
+	path = vendor/calx
+	url = https://github.com/Axle-lang/calx
