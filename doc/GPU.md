@@ -156,7 +156,7 @@ a frame read back and checked.
  │             vk_heap · vk_mem · vk_graveyard · vk_cmd · vk_context · vk_frame          │
  │             vk_error · spirv · vk_check (the headless test door)                      │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
- │ render/  video/  math/                                                               │
+ │ render/  video/  calx                                                                │
  │   video/<port>/sys_vk_surface    SEAM   a window -> a VkSurfaceKHR                   │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
  │ platform/<port>/sys_gpu_loader   SEAM   find vkGetInstanceProcAddr                   │
@@ -168,7 +168,7 @@ a frame read back and checked.
 ```
 
 A module never reaches upward. `gpu/` is the new top layer: it reads `render/` (colours,
-`Frame`, the CPU mesh), `video/` (`Window`), `math/`, and `sys/vk`. Nothing below imports it.
+`Frame`, the CPU mesh), `video/` (`Window`), calx, and `sys/vk`. Nothing below imports it.
 Inside it, the portable half (`renderer`, `scene`, `handle`, …) names `vk/` in one place only —
 `Renderer` constructs a `VkBackend` — and `GpuCheck`, the public door a headless test uses to
 look at the backend's blocks and constants, lives in `vk/` beside what it looks into.
@@ -290,7 +290,7 @@ ahead of its scene pass, and nothing waits.
 **Shaders** are GLSL in `shaders/`, committed as SPIR-V (`src/gpu/vk/spirv.axle`), so a consumer
 needs no glslang. See [Changing a shader](#changing-a-shader).
 
-**Clip space** is one matrix, once: Camera and `Mat4::perspective` stay OpenGL-convention
+**Clip space** is one matrix, once: Camera and `Mat4d::perspective` stay OpenGL-convention
 everywhere in the library, and `VkFrame::clipFix` (`y' = -y`, `z' = (z + w) / 2`) is applied to
 the view-projection when the frame block is written. Counter-clockwise stays the front face.
 
@@ -316,7 +316,7 @@ All of it is Axle, plus `check_seam.sh`:
 | Check | What it holds |
 |---|---|
 | `axle build` / `axle check` (the examples; Windows, Linux X11, Linux Wayland) | The Axle compiles for every target `axle.toml` promises. |
-| `examples/gpu_check` | Run in Axle, headless: the vertex layout byte by byte at the shader's offsets and what a vertex refuses; handles, including empty ones and two tables seeded apart; images, their size clamps and their mip chains (alpha-weighted colour, coverage kept for a cut-out at level 3); draw order — 3 000 blended draws sorted far to near, ties stable — and culling, with and without a camera; every member of both shader blocks at the byte the GLSL gives it, `lampLight`, the inverse view-projection and the `user` vectors included; a raw vertex's program bits; the shader and draw vector a draw takes, and the passes a scene accepts and refuses; `Mat4::inverse` both ways; an sRGB mip level averaged in linear light; the facts written twice agreeing (`GpuCheck::constants`); the Vulkan records' and this port's surface record's layouts; each SPIR-V module's header and size. |
+| `examples/gpu_check` | Run in Axle, headless: the vertex layout byte by byte at the shader's offsets and what a vertex refuses; handles, including empty ones and two tables seeded apart; images, their size clamps and their mip chains (alpha-weighted colour, coverage kept for a cut-out at level 3); draw order — 3 000 blended draws sorted far to near, ties stable — and culling, with and without a camera; every member of both shader blocks at the byte the GLSL gives it, `lampLight`, the inverse view-projection and the `user` vectors included; a raw vertex's program bits; the shader and draw vector a draw takes, and the passes a scene accepts and refuses; `Mat4d::inverseChecked` both ways; an sRGB mip level averaged in linear light; the facts written twice agreeing (`GpuCheck::constants`); the Vulkan records' and this port's surface record's layouts; each SPIR-V module's header and size. |
 | `examples/gpu_cube --gpu --smoke` / `--software --smoke` | A real device (or the CPU) opens, draws 120 frames with a mesh and a texture released and re-uploaded halfway — while the frames that drew them are in flight — reads one frame back, then the renderer is closed twice and a closed renderer is shown to refuse a frame and an upload. Exit code 0 when all held. |
 | `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |

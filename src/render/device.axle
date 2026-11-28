@@ -21,8 +21,8 @@
 // `RenderDevice` to code that does not care which backend it is.
 
 use std::numeric::math;
+use calx::Mat4d;
 
-use crate::math::mat::Mat4;
 use crate::render::camera::Camera;
 use crate::render::color::Color;
 use crate::render::mesh::Mesh;
@@ -54,7 +54,7 @@ trait RenderDevice {
     fn beginFrame(mut self, background : Color) : void;
 
     /** Draw `mesh` positioned by `model`, sampling `tex`. */
-    fn drawMesh(mut self, mesh : Mesh, model : Mat4, tex : Texture, material : Material) : void;
+    fn drawMesh(mut self, mesh : Mesh, model : Mat4d, tex : Texture, material : Material) : void;
 
     /** Hand the finished frame to `win`, closing the frame. */
     fn endFrame(mut self, win : Window) : void;

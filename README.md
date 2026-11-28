@@ -6,11 +6,11 @@
 
 <p align="center">
   <a href="https://axle-lang.dev"><img alt="Powered by Axle" src="https://img.shields.io/badge/powered%20by-Axle-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
-  <a href="https://axle-lang.dev"><img alt="Axle 0.22.0+" src="https://img.shields.io/badge/axle-0.22.0%2B-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
+  <a href="https://axle-lang.dev"><img alt="Axle 0.23.0+" src="https://img.shields.io/badge/axle-0.23.0%2B-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
 </p>
 <p align="center">
   <img alt="Rendering: CPU or Vulkan" src="https://img.shields.io/badge/rendering-CPU%20%C2%B7%20Vulkan-FF7A45?style=flat-square&labelColor=1b1b2b">
-  <img alt="Dependencies: none" src="https://img.shields.io/badge/dependencies-none-2E7D32?style=flat-square&labelColor=1b1b2b">
+  <img alt="Dependencies: calx, the maths" src="https://img.shields.io/badge/dependencies-calx%20(maths)-2E7D32?style=flat-square&labelColor=1b1b2b">
   <img alt="Backends: Win32, X11, Wayland (in progress)" src="https://img.shields.io/badge/backends-Win32%20%C2%B7%20X11%20%C2%B7%20Wayland%20(wip)-1D6FB8?style=flat-square&labelColor=1b1b2b">
   <img alt="Unsafe: at the OS edge only" src="https://img.shields.io/badge/unsafe-OS%20edge%20only-9C27B0?style=flat-square&labelColor=1b1b2b">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-555555?style=flat-square&labelColor=1b1b2b">
@@ -88,7 +88,7 @@
 
 ### 📐 Maths and sound
 
-- **The maths a game needs** — `Vec2` `Vec3` `Vec4` `Mat4` `Quat` `Aabb` `Plane` `Frustum`: value structs, all tested by a headless example.
+- **The maths is [calx](https://github.com/Axle-lang/calx)'s** — `Vec2d` `Vec3d` `Vec4d` `Mat4d` `Quatd` `Aabb3d` `Plane3d` `Frustumd` and the rest of its library: a git submodule in `vendor/calx`, the one dependency smalt has. smalt keeps only `Rect`, the whole-pixel rectangle a framebuffer owns.
 - **Sound with no callback** — every low-latency audio API wants to call *you*, and Axle cannot hand out a function address. `waveOut` with `CALLBACK_NULL` reports a finished block as a flag you poll; ALSA's `snd_pcm_avail_update` answers the same question. A 32-voice mixer with positional sound sits on top.
 
 ### 🧯 Safety and portability
@@ -106,7 +106,10 @@ name = "your-game"
 
 [dependencies]
 smalt = { path = "../smalt" }
+calx = { path = "../smalt/vendor/calx" }   # only if your code names a vector or a matrix
 ```
+
+smalt takes its maths from a git submodule, so a clone has to bring it: `git clone --recursive https://github.com/Axle-lang/smalt`, or `git submodule update --init` in a clone that is already there.
 
 ```rs
 use smalt::{Platform, PlatformError, WindowDesc, Events, EventKind, Clock, FramePacer, SoftDevice, Camera, Color};
@@ -179,13 +182,13 @@ That is the whole setup. No DLL beside the binary, no `[link]` section — `gdi3
 
 ### Prerequisite
 
-Only the Axle compiler, **v0.22.0 or newer**:
+Only the Axle compiler, **v0.23.0 or newer**:
 
 ```bash
-axle --version      # must print 0.22.0 or higher
+axle --version      # must print 0.23.0 or higher
 ```
 
-0.22 is a floor, not a preference. The spellings came in 0.20: annotations are values —
+0.23 is a floor, not a preference (0.22 for smalt itself, 0.23 for calx). The spellings came in 0.20: annotations are values —
 `@layout(packed)`, `@link(symbol = "…")` — and an array is made with
 `new T[n]` (there is no `malloc<T>`); a shared object is `share new X(…)`;
 memory released by hand is the statement `drop value;` (`free` is gone, and
@@ -207,7 +210,7 @@ written is E0281, so no compiler before 0.22 builds this tree.
 
 <br>
 
-- **Windows** — install the x64 `.msi` from the `v0.22.0` (or newer) release; it puts `axle.exe` in `C:\Program Files (x86)\Axle\` and on your `PATH`.
+- **Windows** — install the x64 `.msi` from the `v0.23.0` (or newer) release; it puts `axle.exe` in `C:\Program Files (x86)\Axle\` and on your `PATH`.
 - **Other platforms** — see [axle-lang.dev](https://axle-lang.dev).
 
 On Linux, the X11 port needs `libx11-dev` and `libasound2-dev`; the
@@ -239,7 +242,7 @@ A textured cube on a tiled floor, lit and depth-tested, at a locked 60 fps. `WAS
 | `mario3d` | same: a game that already had a renderer and just wanted a framebuffer |
 | `hello_window` | the smallest thing that opens and closes cleanly |
 | `self_check` | asserts the maths, the frame pacer, the clip, the glyph metrics, the formatters and the containers — runs headless, no display needed |
-| `gpu_check` | asserts what surrounds the driver — the mesh builder's vertex layout, handles, images and their mip chains, the scene's ordering, culling and passes, the shader blocks' byte offsets, `Mat4::inverse`, the Vulkan record layouts — headless, no GPU needed |
+| `gpu_check` | asserts what surrounds the driver — the mesh builder's vertex layout, handles, images and their mip chains, the scene's ordering, culling and passes, the shader blocks' byte offsets, `Mat4d::inverseChecked`, the Vulkan record layouts — headless, no GPU needed |
 | `audio_check` | asserts the WAV decode and the device's block cycle |
 | `proc_check` | asserts the window procedure — headless, under a second |
 
@@ -258,7 +261,7 @@ A program that already has a renderer should not have to adopt one to get a wind
 | **Files and images** | `Bmp::load` / `Bmp::read` (raises `IOException`) / `Bmp::write`, `AssetFile::readAll` |
 | **2-D surface** | `Rect`, `Surface`, `Frame` — `fillRect`, `fillRound`, `border`, `shade`, `ring`, `spark`, `clipped`; `Damage` + `presentRegion` for partial updates |
 | **Text** | `BitmapFont::baked(Face::Ui)` (`draw` for a label, `drawBytes` for a figure, `fromTables` for a face of your own); `Fmt` / `Scratch`; `BytePool` / `SlotIndex` |
-| **Maths** | `Vec2` `Vec3` `Vec4` `Mat4` `Quat` `Aabb` `Plane` `Frustum` |
+| **Maths** | calx's `Vec2d` `Vec3d` `Vec4d` `Mat4d` `Quatd` `Aabb3d` `Plane3d` `Frustumd` (submodule) |
 | **3D on the CPU** | `SoftDevice` behind `RenderDevice`; `Mesh` `Primitives` `Texture` `Camera` `Material` `DirectionalLight`; `beginFrame` … `endFrame` |
 | **3D on a GPU** | `Renderer` (Vulkan or the CPU, behind the `GpuBackend` trait); `Scene` `MeshBuilder` `Image` `PointLight` `Fog`; `Renderer::render` is the whole pass |
 | **Audio** | `new Mixer()` opens the default output; `Clip::load(path)`; `mixer.pump()` — call it far more often than a block lasts; `playRandPos` + `setListener` for attenuated positional sound |
@@ -294,7 +297,7 @@ smalt = { path = "../smalt", features = ["wayland"] }
 
 The seams, what each costs on each side, and why the platform seam is a file boundary rather than a vtable: [`doc/INTERNALS.md`](doc/INTERNALS.md#ports-in-depth).
 
-**Objects and values.** What has identity and a lifetime is a class: `Platform`, `Window`, `Events`, `Clock`, `SoftDevice`, `Mesh`, `Texture`, `Camera`, `RenderTarget`, `Blob`. What is data is a value struct: `Vec3`, `Mat4`, `Quat`, `Color`, `Vertex`, `Material`, `Event`, `Rect`, `Aabb`. Free functions appear only in the raw kernel, where the carrier is context rather than subject.
+**Objects and values.** What has identity and a lifetime is a class: `Platform`, `Window`, `Events`, `Clock`, `SoftDevice`, `Mesh`, `Texture`, `Camera`, `RenderTarget`, `Blob`. What is data is a value struct: calx's `Vec3d`, `Mat4d`, `Quatd`, `Aabb3d`, and smalt's `Color`, `Vertex`, `Material`, `Event`, `Rect`. Free functions appear only in the raw kernel, where the carrier is context rather than subject.
 
 ### Three ways to draw
 

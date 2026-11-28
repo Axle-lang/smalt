@@ -26,8 +26,8 @@
 //      software rasteriser drawing a closed mesh.
 
 use std::numeric::math;
+use calx::Vec3d;
 
-use crate::math::vec::Vec3;
 use crate::render::soft::shade::{Shader, Shading};
 use crate::render::soft::target::RenderTarget;
 use crate::render::texture::Texture;
@@ -331,12 +331,12 @@ pub class Raster {
                 let w : f64 = 1.0 / iw;
                 let u : f64 = (e0 * a.u + e1 * b.u + e2 * c.u) * w;
                 let v : f64 = (e0 * a.v + e1 * b.v + e2 * c.v) * w;
-                let normal = Vec3::make(
+                let normal = Vec3d::make(
                     (e0 * a.nx + e1 * b.nx + e2 * c.nx) * w,
                     (e0 * a.ny + e1 * b.ny + e2 * c.ny) * w,
                     (e0 * a.nz + e1 * b.nz + e2 * c.nz) * w
                 );
-                let world = Vec3::make(
+                let world = Vec3d::make(
                     (e0 * a.wx + e1 * b.wx + e2 * c.wx) * w,
                     (e0 * a.wy + e1 * b.wy + e2 * c.wy) * w,
                     (e0 * a.wz + e1 * b.wz + e2 * c.wz) * w

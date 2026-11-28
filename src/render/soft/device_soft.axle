@@ -12,10 +12,9 @@
 // frame is dropped for want of a buffer.
 
 use std::numeric::math;
+use calx::{Mat4d, Vec3d, Vec4d};
 
 use crate::kernel::mem::Mem;
-use crate::math::mat::Mat4;
-use crate::math::vec::{Vec3, Vec4};
 use crate::render::camera::Camera;
 use crate::render::color::Color;
 use crate::render::device::RenderDevice;
@@ -46,7 +45,7 @@ pub class SoftDevice : RenderDevice, Closeable {
     target    : RenderTarget;
     presenter : Presenter = new Presenter();
     blank     : Texture = Texture::white();
-    viewProj  : Mat4 = Mat4::identity();
+    viewProj  : Mat4d = Mat4d::identity();
     eyeX      : f64 = 0.0;
     eyeY      : f64 = 0.0;
     eyeZ      : f64 = 0.0;
@@ -84,7 +83,7 @@ pub class SoftDevice : RenderDevice, Closeable {
      * so a caller that holds the two values — a `gpu::Scene` carries exactly
      * these — need not keep a camera alive to hand them over.
      */
-    pub fn setViewProjection(mut self, viewProj : Mat4, eye : Vec3) : void {
+    pub fn setViewProjection(mut self, viewProj : Mat4d, eye : Vec3d) : void {
         self.viewProj = viewProj;
         self.eyeX = eye.x;
         self.eyeY = eye.y;
@@ -167,10 +166,10 @@ pub class SoftDevice : RenderDevice, Closeable {
      * need the inverse transpose, which is not built here because
      * nothing in the library produces one.
      */
-    pub(file) static fn toClip(v : Vertex, mvp : Mat4, model : Mat4) : ClipVertex {
-        let clip = mvp.apply(Vec4::point(v.position));
-        let world = model.applyPoint(v.position);
-        let normal = model.applyDirection(v.normal);
+    pub(file) static fn toClip(v : Vertex, mvp : Mat4d, model : Mat4d) : ClipVertex {
+        let clip = mvp.apply(Vec4d::fromVec3(v.position, 1.0));
+        let world = model.transformPoint(v.position);
+        let normal = model.transformDirection(v.normal);
         return ClipVertex::make(
             clip.x,
             clip.y,
@@ -191,12 +190,12 @@ pub class SoftDevice : RenderDevice, Closeable {
     pub fn drawMesh(
         mut self,
         mesh : Mesh,
-        model : Mat4,
+        model : Mat4d,
         tex : Texture,
         material : Material
     ) : void {
-        let mvp = self.viewProj.mul(model);
-        let sh = Shading::make(material, self.light, Vec3::make(self.eyeX, self.eyeY, self.eyeZ));
+        let mvp = self.viewProj.times(model);
+        let sh = Shading::make(material, self.light, Vec3d::make(self.eyeX, self.eyeY, self.eyeZ));
         let count = mesh.triangles();
         for (t of 0..count) {
             let base : i32 = t * Mesh::TRIANGLE_CORNERS;
@@ -212,7 +211,7 @@ pub class SoftDevice : RenderDevice, Closeable {
     }
 
     /** Draw `mesh` with no texture — the material's albedo alone. */
-    pub fn drawMeshFlat(mut self, mesh : Mesh, model : Mat4, material : Material) : void {
+    pub fn drawMeshFlat(mut self, mesh : Mesh, model : Mat4d, material : Material) : void {
         self.drawMesh(mesh, model, self.blank, material);
     }
 

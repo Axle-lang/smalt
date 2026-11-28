@@ -38,11 +38,11 @@
 use std::lang::IndexOutOfBoundsException;
 use std::sys::process::{argc, argAt};
 
+use calx::{Mat4d, Vec3d};
 use smalt::{
     Platform, PlatformError, Window, Clock, FramePacer, Events, EventKind, Scancode, Color, Camera,
-    Primitives, Texture, Material, DirectionalLight, Mat4, Vec3, Rect, BitmapFont, Face, Renderer,
-    RendererDesc, Backend, Scene, MeshBuilder, Image, SamplerDesc, PointLight, Fog, Bmp, FramePixels
-};
+    Primitives, Texture, Material, DirectionalLight, Rect, BitmapFont, Face, Renderer,
+    RendererDesc, Backend, Scene, MeshBuilder, Image, SamplerDesc, PointLight, Fog, Bmp, FramePixels};
 
 /** Client width at startup. */
 const VIEW_W : i32 = 1024;
@@ -139,12 +139,12 @@ fn crateImage() : Image {
 /** A vertical wall in the XY plane at depth `z`, its four corners four colours. */
 fn coloredWall(z : f64) : MeshBuilder {
     let b = new MeshBuilder(4, 6);
-    let normal = Vec3::make(0.0, 0.0, 1.0);
+    let normal = Vec3d::make(0.0, 0.0, 1.0);
     b.face(
-        Vec3::make(-3.0, 0.0, z),
-        Vec3::make(3.0, 0.0, z),
-        Vec3::make(3.0, 3.0, z),
-        Vec3::make(-3.0, 3.0, z),
+        Vec3d::make(-3.0, 0.0, z),
+        Vec3d::make(3.0, 0.0, z),
+        Vec3d::make(3.0, 3.0, z),
+        Vec3d::make(-3.0, 3.0, z),
         normal,
         0,
         MeshBuilder::rgba(255, 90, 60, 255),
@@ -228,8 +228,8 @@ fn session(
     let wallMaterial = Material::baked();
 
     let camera = new Camera();
-    camera.moveTo(Vec3::make(0.0, 1.6, 4.5));
-    camera.lookAt(Vec3::make(0.0, 0.8, 0.0));
+    camera.moveTo(Vec3d::make(0.0, 1.6, 4.5));
+    camera.lookAt(Vec3d::make(0.0, 0.8, 0.0));
     camera.setViewport(VIEW_W, VIEW_H);
 
     let scene = new Scene(64);
@@ -298,12 +298,12 @@ fn session(
         scene.setSun(DirectionalLight::noon());
         scene.setAmbient(Color::white());
         scene.setFog(Fog::linear(sky(), 10.0, 34.0));
-        scene.add(ground, tiles, floorMaterial, Mat4::identity());
+        scene.add(ground, tiles, floorMaterial, Mat4d::identity());
         scene.add(cube, crate1, cubeMaterial, cubeModel(spin));
-        scene.add(wall, gfx.whiteTexture(), wallMaterial, Mat4::identity());
+        scene.add(wall, gfx.whiteTexture(), wallMaterial, Mat4d::identity());
         scene.add(pane, gfx.whiteTexture(), glass, paneModel());
         scene.addLight(PointLight::make(
-            Vec3::make(spin.cos() * 2.6, 1.4, spin.sin() * 2.6),
+            Vec3d::make(spin.cos() * 2.6, 1.4, spin.sin() * 2.6),
             Color::rgb(1.0, 0.55, 0.2).scaled(1.6),
             6.0
         ));
@@ -384,15 +384,15 @@ fn checkCapture(px : FramePixels) : i32 {
 }
 
 /** The crate's transform: turning about Y, nodding about X, held above the floor. */
-fn cubeModel(spin : f64) : Mat4 {
-    return Mat4::translation(Vec3::make(0.0, 1.1, 0.0))
-        .mul(Mat4::rotationY(spin))
-        .mul(Mat4::rotationX(spin * 0.55));
+fn cubeModel(spin : f64) : Mat4d {
+    return Mat4d::translation(Vec3d::make(0.0, 1.1, 0.0))
+        .times(Mat4d::rotationY(spin))
+        .times(Mat4d::rotationX(spin * 0.55));
 }
 
 /** The glass pane: standing on the floor beside the crate, turned to face the start. */
-fn paneModel() : Mat4 {
-    return Mat4::translation(Vec3::make(2.2, 1.25, 1.2)).mul(Mat4::rotationX(1.5707963));
+fn paneModel() : Mat4d {
+    return Mat4d::translation(Vec3d::make(2.2, 1.25, 1.2)).times(Mat4d::rotationX(1.5707963));
 }
 
 /** Move the camera from the held keys, framerate-independently. */
@@ -400,7 +400,7 @@ fn walk(mut camera : Camera, events : Events, dt : f64) : void {
     let step = WALK_SPEED * dt;
     let forward = camera.forward();
     let right = camera.right();
-    let mut move = Vec3::zero();
+    let mut move = Vec3d::zero();
 
     if (events.isKeyDown(Scancode::W)) {
         move = move.plus(forward);
@@ -415,10 +415,10 @@ fn walk(mut camera : Camera, events : Events, dt : f64) : void {
         move = move.minus(right);
     }
     if (events.isKeyDown(Scancode::Space)) {
-        move = move.plus(Vec3::unitY());
+        move = move.plus(Vec3d::unitY());
     }
     if (events.isKeyDown(Scancode::LeftShift)) {
-        move = move.minus(Vec3::unitY());
+        move = move.minus(Vec3d::unitY());
     }
-    camera.translate(move.normalized().scaled(step));
+    camera.translate(move.normalizedOrZero().scaled(step));
 }
