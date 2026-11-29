@@ -138,19 +138,19 @@ pub(crate) class VkUploads {
         let k : i64 = f as i64;
         if (self.stageCap[k] < self.cpuUsed) {
             if (!self.staging[k].isNone()) {
-                VkMem::destroyBuffer(ctx, heap, self.staging[k]);
+                VkMem::destroyBuffer(ctx, mut heap, self.staging[k]);
                 self.staging[k] = GpuBuffer::none();
                 self.stageCap[k] = 0;
             }
             let b : GpuBuffer = VkMem::makeBuffer(
                 ctx,
-                heap,
+                mut heap,
                 self.cpuUsed,
                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                 MemUse::Staging
             );
             if (b.isNone() || b.mapped() == 0) {
-                VkMem::destroyBuffer(ctx, heap, b);
+                VkMem::destroyBuffer(ctx, mut heap, b);
                 return false;
             }
             self.staging[k] = b;
@@ -246,7 +246,7 @@ pub(crate) class VkUploads {
 
     /** Forget every waiting update of texture `slot` — it is being released. */
     pub(crate) fn forget(mut self, slot : i32) : void {
-        let mut k : i32 = 0;
+        var k : i32 = 0;
         while (k < self.count) {
             if (self.slots[k as i64] == slot) {
                 let last : i64 = (self.count - 1) as i64;
@@ -267,7 +267,7 @@ pub(crate) class VkUploads {
         for (i of 0..FRAMES_IN_FLIGHT) {
             let k : i64 = i as i64;
             if (!self.staging[k].isNone()) {
-                VkMem::destroyBuffer(ctx, heap, self.staging[k]);
+                VkMem::destroyBuffer(ctx, mut heap, self.staging[k]);
                 self.staging[k] = GpuBuffer::none();
                 self.stageCap[k] = 0;
             }

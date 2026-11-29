@@ -24,7 +24,7 @@ pub(crate) class SysDir {
         if (Raw::isNil(dir)) {
             return found;
         }
-        let mut entry : ptr = readdir(dir);
+        var entry : ptr = readdir(dir);
         while (!Raw::isNil(entry)) {
             let name : string = SysDir::nameOf(entry);
             if (name != "." && name != "..") {
@@ -43,14 +43,14 @@ pub(crate) class SysDir {
     /** The text of the NUL-terminated UTF-8 `d_name` of the record at `entry`. */
     fn nameOf(entry : ptr) : string {
         let text : StringBuilder = new StringBuilder();
-        let mut i : i64 = 0;
+        var i : i64 = 0;
         while (i < DIRENT_NAME_BYTES) {
             let lead : i32 = Raw::u8At(entry, DIRENT_NAME + i);
             if (lead == 0) {
                 break;
             }
-            let mut size : i64 = 1;
-            let mut point : i32 = lead;
+            var size : i64 = 1;
+            var point : i32 = lead;
             if (lead >= 0xF0) {
                 size = 4;
                 point = lead & 0x07;

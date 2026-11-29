@@ -24,7 +24,7 @@ use crate::render::frame::Frame;
 use crate::video::window::Window;
 
 /** Which way of drawing a `Renderer` should use. */
-pub enum Backend : i8 {
+pub enum Backend as i8 {
     /** The GPU if this machine has a usable one, the CPU rasteriser if not. The default. */
     Auto = 0,
 

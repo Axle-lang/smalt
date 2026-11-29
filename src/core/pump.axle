@@ -3,7 +3,7 @@
 // `Events` is what a game holds. It owns the queue, the keyboard and
 // mouse state, and the reusable OS event record, and it is where the two
 // halves of the input story are joined: what the platform reports as a
-// stream (`SysDrain::drain` — every keyboard and mouse input) and what
+// stream (`SysWindow::drain` — every keyboard and mouse input) and what
 // it latches on the window (a close request, a resize, a focus or
 // minimise edge).
 //
@@ -165,7 +165,7 @@ pub class Events : Closeable {
      */
     pub fn wait(mut self, mut win : Window, mut clock : Clock, timeoutMs : i32) : bool {
         let arrived = SysDrain::waitReady(self.msg, win.sys, timeoutMs);
-        self.pump(win, clock);
+        self.pump(mut win, mut clock);
         return arrived;
     }
 
@@ -179,10 +179,10 @@ pub class Events : Closeable {
         let stamp = clock.ticks();
         self.mouse.newFrame();
         if (self.cursorPending) {
-            SysCursor::showCursor(win.sys, !self.mouse.isRelative());
+            win.sys.showCursor(!self.mouse.isRelative());
             self.cursorPending = false;
         }
-        SysDrain::drain(self.msg, win.sys, stamp, self.queue, self.keys, self.mouse);
+        win.sys.drain(self.msg, stamp, mut self.queue, mut self.keys, mut self.mouse);
 
         // A close the user asked for. The procedure records `WM_CLOSE`
         // rather than obeying it, so the window is still alive here and

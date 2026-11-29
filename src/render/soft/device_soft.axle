@@ -200,7 +200,7 @@ pub class SoftDevice : RenderDevice, Closeable {
         for (t of 0..count) {
             let base : i32 = t * Mesh::TRIANGLE_CORNERS;
             Raster::triangle(
-                self.target,
+                mut self.target,
                 tex,
                 sh,
                 SoftDevice::toClip(mesh.vertex(mesh.index(base)), mvp, model),

@@ -55,7 +55,7 @@ fn segment(px : f64, py : f64, ax : f64, ay : f64, bx : f64, by : f64) : f64 {
     let dx : f64 = bx - ax;
     let dy : f64 = by - ay;
     let len2 : f64 = dx * dx + dy * dy;
-    let mut t : f64 = 0.0;
+    var t : f64 = 0.0;
     if (len2 > 0.0) {
         t = coverage(((px - ax) * dx + (py - ay) * dy) / len2);
     }
@@ -91,9 +91,9 @@ fn ring(px : f64, py : f64, cx : f64, cy : f64, radius : f64, half : f64) : f64 
  */
 fn polygon(px : f64, py : f64, pts : f64[]) : f64 {
     let n : i32 = (pts.length as i32) / 2;
-    let mut best : f64 = 1.0e9;
-    let mut inside : bool = false;
-    let mut j : i32 = n - 1;
+    var best : f64 = 1.0e9;
+    var inside : bool = false;
+    var j : i32 = n - 1;
     for (i of 0..n) {
         let ax : f64 = pts[(i * 2) as i64];
         let ay : f64 = pts[(i * 2 + 1) as i64];

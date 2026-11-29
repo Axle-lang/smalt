@@ -128,30 +128,30 @@ pub(crate) class VkMeshes {
     ) : (vertex: GpuBuffer, index: GpuBuffer) {
         let vb : GpuBuffer = VkMem::makeBuffer(
             ctx,
-            heap,
+            mut heap,
             mesh.vertexBytes(),
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
             MemUse::Stream
         );
         if (vb.isNone() || vb.mapped() == 0) {
-            VkMem::destroyBuffer(ctx, heap, vb);
+            VkMem::destroyBuffer(ctx, mut heap, vb);
             return (GpuBuffer::none(), GpuBuffer::none());
         }
         let narrow : bool = VkMeshes::isNarrow(mesh);
-        let mut indexBytes : i64 = mesh.indexBytes();
+        var indexBytes : i64 = mesh.indexBytes();
         if (narrow) {
             indexBytes = (mesh.indexSlots() as i64) * 2;
         }
         let ib : GpuBuffer = VkMem::makeBuffer(
             ctx,
-            heap,
+            mut heap,
             indexBytes,
             VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
             MemUse::Stream
         );
         if (ib.isNone() || ib.mapped() == 0) {
-            VkMem::destroyBuffer(ctx, heap, vb);
-            VkMem::destroyBuffer(ctx, heap, ib);
+            VkMem::destroyBuffer(ctx, mut heap, vb);
+            VkMem::destroyBuffer(ctx, mut heap, ib);
             return (GpuBuffer::none(), GpuBuffer::none());
         }
         Mem::copy(vb.mapped(), mesh.vertexBase(), mesh.vertexBytes());
@@ -190,7 +190,7 @@ pub(crate) class VkMeshes {
         if (slot < 0) {
             return -1;
         }
-        let (vb, ib) = VkMeshes::fill(ctx, heap, mesh);
+        let (vb, ib) = VkMeshes::fill(ctx, mut heap, mesh);
         if (vb.isNone()) {
             return -1;
         }
@@ -226,11 +226,11 @@ pub(crate) class VkMeshes {
         if (!grave.hasRoom(2)) {
             return false;
         }
-        let (vb, ib) = VkMeshes::fill(ctx, heap, mesh);
+        let (vb, ib) = VkMeshes::fill(ctx, mut heap, mesh);
         if (vb.isNone()) {
             return false;
         }
-        self.buryPair(grave, slot, frame);
+        self.buryPair(mut grave, slot, frame);
         self.adopt(slot, vb, ib, mesh);
         return true;
     }
@@ -243,7 +243,7 @@ pub(crate) class VkMeshes {
         if (!grave.hasRoom(2)) {
             return false;
         }
-        self.buryPair(grave, slot, frame);
+        self.buryPair(mut grave, slot, frame);
         self.live[slot as i64] = 0;
         return true;
     }
@@ -253,8 +253,8 @@ pub(crate) class VkMeshes {
         for (i of 0..self.cap) {
             let s : i64 = i as i64;
             if (self.live[s] != 0) {
-                VkMem::destroyBuffer(ctx, heap, self.vbufs[s]);
-                VkMem::destroyBuffer(ctx, heap, self.ibufs[s]);
+                VkMem::destroyBuffer(ctx, mut heap, self.vbufs[s]);
+                VkMem::destroyBuffer(ctx, mut heap, self.ibufs[s]);
                 self.live[s] = 0;
             }
         }

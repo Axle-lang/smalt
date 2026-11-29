@@ -43,7 +43,7 @@ pub(crate) struct ReadSource {
 }
 
 /** How the bytes of a texel the copy can take are ordered: nothing else is read back. */
-enum TexelOrder : i8 {
+enum TexelOrder as i8 {
     Unreadable = 0,
     Bgra = 1,
     Rgba = 2,
@@ -99,17 +99,17 @@ pub(crate) class VkReadback {
         }
         let bytes : i64 = (w as i64) * (h as i64) * 4;
         if (self.bufferBytes < bytes) {
-            VkMem::destroyBuffer(ctx, heap, self.buffer);
+            VkMem::destroyBuffer(ctx, mut heap, self.buffer);
             self.buffer = VkMem::makeBuffer(
                 ctx,
-                heap,
+                mut heap,
                 bytes,
                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 MemUse::Staging
             );
             self.bufferBytes = 0;
             if (self.buffer.isNone() || self.buffer.mapped() == 0) {
-                VkMem::destroyBuffer(ctx, heap, self.buffer);
+                VkMem::destroyBuffer(ctx, mut heap, self.buffer);
                 self.buffer = GpuBuffer::none();
                 return;
             }
@@ -222,7 +222,7 @@ pub(crate) class VkReadback {
         }
         let src : i64 = self.buffer.mapped();
         for (i of 0..n) {
-            let mut word : i32 = Mem::wordOf(src, i);
+            var word : i32 = Mem::wordOf(src, i);
             if (self.bgra) {
                 word = word & 0xFFFFFF;
             } else {
@@ -244,7 +244,7 @@ pub(crate) class VkReadback {
 
     /** Destroy the buffer and the pixels — teardown, after the device is idle. */
     pub(crate) fn release(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
-        VkMem::destroyBuffer(ctx, heap, self.buffer);
+        VkMem::destroyBuffer(ctx, mut heap, self.buffer);
         self.buffer = GpuBuffer::none();
         self.bufferBytes = 0;
         if (self.pixels != 0) {

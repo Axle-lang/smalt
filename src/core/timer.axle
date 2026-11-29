@@ -318,7 +318,7 @@ pub class FramePacer {
         }
 
         let now = clock.micros();
-        let mut elapsed = now - self.lastUs;
+        var elapsed = now - self.lastUs;
         self.lastUs = now;
 
         self.deadlineUs = self.deadlineUs + self.periodUs;

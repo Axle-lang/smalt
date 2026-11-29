@@ -57,7 +57,7 @@ class SysCursor {
      */
     pub(crate) static fn showCursor(mut win : SysWindow, visible : bool) : void {
         win.pointerHidden = !visible;
-        applyCursor(win);
+        applyCursor(mut win);
     }
 
     /**
@@ -68,6 +68,6 @@ class SysCursor {
      */
     pub(crate) static fn setShape(mut win : SysWindow, shape : i32) : void {
         win.shape = shape;
-        applyCursor(win);
+        applyCursor(mut win);
     }
 }

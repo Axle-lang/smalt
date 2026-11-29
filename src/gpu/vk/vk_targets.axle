@@ -114,7 +114,7 @@ pub(crate) class VkTargets {
 
     /** A clamped sampler with `filter`; 0 on failure. */
     pub(file) fn makeSampler(self, ctx : VkContext, filter : i32) : i64 {
-        let mut info = VkInit::samplerCreateInfo();
+        var info = VkInit::samplerCreateInfo();
         info.magFilter = filter;
         info.minFilter = filter;
         info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -133,10 +133,10 @@ pub(crate) class VkTargets {
 
     /** A framebuffer of `views` (one or two) at the targets' size; 0 on failure. */
     pub(file) fn makeFrame(self, ctx : VkContext, pass : i64, a : i64, b : i64) : i64 {
-        let mut at : i64[] = new i64[2];
+        var at : i64[] = new i64[2];
         at[0] = a;
         at[1] = b;
-        let mut fi : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
+        var fi : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
         fi.renderPass = pass;
         fi.attachmentCount = 1;
         if (b != 0) {
@@ -155,9 +155,9 @@ pub(crate) class VkTargets {
 
     /** The set that reads `prev`, `kept` and the depth; 0 on failure. */
     pub(file) fn makeSet(self, ctx : VkContext, pipes : VkPipelines, prev : i32, kept : i32) : i64 {
-        let mut layouts : i64[] = new i64[1];
+        var layouts : i64[] = new i64[1];
         layouts[0] = pipes.passSetLayout;
-        let mut ai : VkDescriptorSetAllocateInfo = VkInit::descriptorSetAllocateInfo();
+        var ai : VkDescriptorSetAllocateInfo = VkInit::descriptorSetAllocateInfo();
         ai.descriptorPool = pipes.pool;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = VkAddr::handles(layouts);
@@ -166,7 +166,7 @@ pub(crate) class VkTargets {
             return 0;
         }
         let set : i64 = Mem::qwordAt(ctx.scratch, 0);
-        let mut ii : VkDescriptorImageInfo[] = new VkDescriptorImageInfo[3];
+        var ii : VkDescriptorImageInfo[] = new VkDescriptorImageInfo[3];
         ii[0] = VkDescriptorImageInfo {
             sampler: self.linear,
             imageView: self.colorViews[prev as i64],
@@ -182,13 +182,13 @@ pub(crate) class VkTargets {
             imageView: self.depthSample,
             imageLayout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
         };
-        let mut write : VkWriteDescriptorSet = VkInit::writeDescriptorSet();
+        var write : VkWriteDescriptorSet = VkInit::writeDescriptorSet();
         write.dstSet = set;
         write.dstBinding = 0;
         write.descriptorCount = 3;
         write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         write.pImageInfo = VkAddr::descriptorImageInfo(ii);
-        let mut w : VkWriteDescriptorSet[] = new VkWriteDescriptorSet[1];
+        var w : VkWriteDescriptorSet[] = new VkWriteDescriptorSet[1];
         w[0] = write;
         ctx.table.updateDescriptorSets(ctx.device, 1, VkAddr::writeDescriptorSet(w), 0, Raw::nil());
         return set;
@@ -214,7 +214,7 @@ pub(crate) class VkTargets {
         if (self.nearest == 0) {
             self.nearest = self.makeSampler(ctx, VK_FILTER_NEAREST);
         }
-        let mut ok : bool = self.linear != 0 && self.nearest != 0;
+        var ok : bool = self.linear != 0 && self.nearest != 0;
 
         let colorUse : i32 = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         for (i of 0..TARGET_COUNT) {
@@ -222,7 +222,7 @@ pub(crate) class VkTargets {
             if (ok) {
                 self.colors[k] = VkMem::makeImage(
                     ctx,
-                    heap,
+                    mut heap,
                     pipes.targetFormat,
                     w,
                     h,
@@ -249,11 +249,11 @@ pub(crate) class VkTargets {
         let depthUse : i32 = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
             | VK_IMAGE_USAGE_SAMPLED_BIT;
         if (ok) {
-            self.depth = VkMem::makeImage(ctx, heap, pipes.depthFormat, w, h, 1, 1, depthUse);
+            self.depth = VkMem::makeImage(ctx, mut heap, pipes.depthFormat, w, h, 1, 1, depthUse);
             ok = !self.depth.isNone();
         }
         if (ok) {
-            let mut aspect : i32 = VK_IMAGE_ASPECT_DEPTH_BIT;
+            var aspect : i32 = VK_IMAGE_ASPECT_DEPTH_BIT;
             if (pipes.depthFormat != VK_FORMAT_D32_SFLOAT) {
                 aspect = aspect | VK_IMAGE_ASPECT_STENCIL_BIT;
             }
@@ -304,7 +304,7 @@ pub(crate) class VkTargets {
             }
         }
         if (!ok) {
-            self.destroy(ctx, heap, pipes);
+            self.destroy(ctx, mut heap, pipes);
             return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         }
         return VK_SUCCESS;
@@ -334,7 +334,7 @@ pub(crate) class VkTargets {
                 ctx.table.destroyImageView(ctx.device, self.colorViews[k]);
                 self.colorViews[k] = 0;
             }
-            VkMem::destroyImage(ctx, heap, self.colors[k]);
+            VkMem::destroyImage(ctx, mut heap, self.colors[k]);
             self.colors[k] = GpuImage::none();
         }
         if (self.sceneFrame != 0) {
@@ -349,13 +349,13 @@ pub(crate) class VkTargets {
             ctx.table.destroyImageView(ctx.device, self.depthView);
             self.depthView = 0;
         }
-        VkMem::destroyImage(ctx, heap, self.depth);
+        VkMem::destroyImage(ctx, mut heap, self.depth);
         self.depth = GpuImage::none();
     }
 
     /** Destroy everything, the samplers too — teardown, after the device is idle. */
     pub(crate) fn release(mut self, ctx : VkContext, mut heap : GpuHeap, pipes : VkPipelines) : void {
-        self.destroy(ctx, heap, pipes);
+        self.destroy(ctx, mut heap, pipes);
         if (self.linear != 0) {
             ctx.table.destroySampler(ctx.device, self.linear);
             self.linear = 0;

@@ -100,7 +100,7 @@ fn check(px : FramePixels, back : i32) : i32 {
         return 2;
     }
     let f = px.frame();
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
     let corner : i32 = f.at(4, 4);
     let br : i32 = (back >> 16) & 0xFF;
     let bg : i32 = (back >> 8) & 0xFF;
@@ -173,15 +173,15 @@ fn run() : i32 ! PlatformError {
         mipmaps: false,
     });
     let mesh = gfx.uploadMesh(quad());
-    let mut flat = Material::baked();
+    var flat = Material::baked();
     flat.cullBackface = false;
 
     let scene = new Scene(4);
     scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
     scene.setBackground(background, backTex);
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
     for (n of 0..FRAMES) {
-        events.pump(win, clock);
+        events.pump(mut win, mut clock);
         gfx.updateTexture(backTex, solid2(backColor(n)));
         scene.reset();
         scene.useShader(tint);
@@ -193,7 +193,7 @@ fn run() : i32 ! PlatformError {
         if (n == FRAMES - 1) {
             gfx.captureNext();
         }
-        gfx.render(scene, win);
+        gfx.render(mut scene, win);
         if (n == FRAMES - 1) {
             fails += check(gfx.captured(), backColor(n));
         }

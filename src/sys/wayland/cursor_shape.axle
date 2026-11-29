@@ -72,12 +72,12 @@ pub(crate) fn protocolShape(shape : i32) : i64 {
 pub(crate) fn buildCursorShapeTables(out : ptr<CursorShapeTables>, wlPointer : ptr) : void {
     unsafe {
         let block = Raw::take(2 * sizeof<WlInterface>());
-        let mut manager : ptr<WlInterface> = recordAt(
+        var manager : ptr<WlInterface> = recordAt(
             block,
             0,
             sizeof<WlInterface>()
         ) as ptr<WlInterface>;
-        let mut device : ptr<WlInterface> = recordAt(
+        var device : ptr<WlInterface> = recordAt(
             block,
             1,
             sizeof<WlInterface>()

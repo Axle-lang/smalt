@@ -99,7 +99,7 @@ pub class Primitives {
      * by handing out UVs beyond 1 (the sampler wraps).
      */
     pub static fn ground(size : f64, tiles : f64) : Mesh {
-        let mut m = new Mesh(4, 6);
+        var m = new Mesh(4, 6);
         let half = size * 0.5;
         let up = Vec3d::unitY();
         m.setVertex(0, Vertex::make(Vec3d::make(-half, 0.0, -half), up, Vec2d::make(0.0, 0.0)));
@@ -145,7 +145,7 @@ pub class Primitives {
      * sphere.
      */
     pub static fn cube(size : f64) : Mesh {
-        let mut m = new Mesh(24, 36);
+        var m = new Mesh(24, 36);
         let h = size * 0.5;
         for (face of 0..6) {
             let normal = Primitives::faceNormal(face);
@@ -180,7 +180,7 @@ pub class Primitives {
     pub static fn sphere(r : f64, segments : i32, rings : i32) : Mesh {
         let segs = segments.max(3);
         let rows = rings.max(2);
-        let mut m = new Mesh((segs + 1) * (rows + 1), segs * rows * 6);
+        var m = new Mesh((segs + 1) * (rows + 1), segs * rows * 6);
         let pi = math::pi();
 
         for (row of 0..=rows) {

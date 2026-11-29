@@ -100,13 +100,13 @@ class PoolCore {
     pub(file) alive : AtomicBoolean = new AtomicBoolean(true);
 
     /** The attached passes, held for the pool's life. */
-    pub(file) jobs  : dyn Job[];
+    pub(file) jobs  : Job[];
     pub(file) nJobs : i32;
 
     /** Every slot holding the idle pass until something is attached there. */
     constructor() {
         self.nJobs = 0;
-        self.jobs = new dyn Job[POOL_JOBS as i64];
+        self.jobs = new Job[POOL_JOBS as i64];
         for (i of 0..POOL_JOBS) {
             self.jobs[i] = new IdlePass();
         }
@@ -150,7 +150,7 @@ pub class WorkerPool : Closeable {
      * @param crew  workers to start, over and above the calling thread
      */
     constructor(crew : i32) {
-        let mut want : i32 = crew;
+        var want : i32 = crew;
         if (want < 0) {
             want = 0;
         }
@@ -160,7 +160,7 @@ pub class WorkerPool : Closeable {
         self.n = want;
         self.core = share new PoolCore();
         for (i of 0..want) {
-            self.crew[i] = spawn poolLoop(self.core);
+            self.crew[i] = spawn poolLoop(mut self.core);
         }
     }
 
@@ -172,7 +172,7 @@ pub class WorkerPool : Closeable {
      * @param work  the pass
      * @return its handle, or -1 if the pool is already carrying `POOL_JOBS`
      */
-    pub fn attach(mut self, own work : dyn Job) : i32 {
+    pub fn attach(mut self, own work : Job) : i32 {
         if (self.core.nJobs >= POOL_JOBS) {
             return 0 - 1;
         }
@@ -205,7 +205,7 @@ pub class WorkerPool : Closeable {
         if (shares <= 0 || pass < 0 || pass >= self.core.nJobs) {
             return;
         }
-        let mut helpers : i32 = shares - 1;
+        var helpers : i32 = shares - 1;
         if (helpers > self.n) {
             helpers = self.n;
         }
@@ -233,7 +233,7 @@ pub class WorkerPool : Closeable {
      * caller's buffers. Waiting again is the only safe answer.
      */
     pub(file) fn awaitOne(self) : void {
-        let mut waiting : bool = true;
+        var waiting : bool = true;
         while (waiting) {
             try {
                 self.core.ended.acquire();
@@ -277,7 +277,7 @@ pub class WorkerPool : Closeable {
  */
 fn poolLoop(mut p : Shared<PoolCore>) : i32 {
     while (true) {
-        let mut woken : bool = false;
+        var woken : bool = false;
         while (!woken) {
             try {
                 p.begin.acquire();

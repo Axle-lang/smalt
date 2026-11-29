@@ -135,19 +135,19 @@ pub(crate) class VkOverlay {
         let bytes : i64 = (ov.w as i64) * (ov.h as i64) * 4;
         if (self.stageBytes[k] < bytes) {
             if (!self.staging[k].isNone()) {
-                VkMem::destroyBuffer(ctx, heap, self.staging[k]);
+                VkMem::destroyBuffer(ctx, mut heap, self.staging[k]);
                 self.staging[k] = GpuBuffer::none();
                 self.stageBytes[k] = 0;
             }
             let b : GpuBuffer = VkMem::makeBuffer(
                 ctx,
-                heap,
+                mut heap,
                 bytes,
                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                 MemUse::Staging
             );
             if (b.isNone() || b.mapped() == 0) {
-                VkMem::destroyBuffer(ctx, heap, b);
+                VkMem::destroyBuffer(ctx, mut heap, b);
                 return false;
             }
             self.staging[k] = b;
@@ -287,7 +287,7 @@ pub(crate) class VkOverlay {
         for (i of 0..FRAMES_IN_FLIGHT) {
             let k : i64 = i as i64;
             if (!self.staging[k].isNone()) {
-                VkMem::destroyBuffer(ctx, heap, self.staging[k]);
+                VkMem::destroyBuffer(ctx, mut heap, self.staging[k]);
                 self.staging[k] = GpuBuffer::none();
                 self.stageBytes[k] = 0;
             }

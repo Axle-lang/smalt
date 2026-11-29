@@ -90,7 +90,7 @@ class SysDrain {
         }
         XFlush(display);
         unsafe {
-            let mut fds : ptr<PollFd> = scratch.at() as ptr<PollFd>;
+            var fds : ptr<PollFd> = scratch.at() as ptr<PollFd>;
             (*fds).fd = XConnectionNumber(display);
             (*fds).events = POLL_IN;
             (*fds).revents = 0;
@@ -128,31 +128,31 @@ class SysDrain {
                 // The window's half first: a resize, a focus edge, a
                 // close request or a destroy is latched on it and is not
                 // input.
-                if (absorb(win, scratch.at())) {
+                if (absorb(mut win, scratch.at())) {
                     continue;
                 }
 
                 match kind {
                     X_KEY_PRESS => {
-                        handleKey(scratch.at(), true, stamp, queue, keys, text, keysym);
+                        handleKey(scratch.at(), true, stamp, mut queue, mut keys, text, keysym);
                     },
                     X_KEY_RELEASE => {
-                        handleKey(scratch.at(), false, stamp, queue, keys, text, keysym);
+                        handleKey(scratch.at(), false, stamp, mut queue, mut keys, text, keysym);
                     },
                     X_BUTTON_PRESS => {
-                        handleButton(scratch.at(), true, stamp, queue, mouse);
+                        handleButton(scratch.at(), true, stamp, mut queue, mut mouse);
                     },
                     X_BUTTON_RELEASE => {
-                        handleButton(scratch.at(), false, stamp, queue, mouse);
+                        handleButton(scratch.at(), false, stamp, mut queue, mut mouse);
                     },
                     X_MOTION_NOTIFY => {
-                        handleMotion(scratch.at(), stamp, queue, mouse);
+                        handleMotion(scratch.at(), stamp, mut queue, mut mouse);
                     },
                     X_ENTER_NOTIFY => {
-                        handleCrossing(scratch.at(), true, stamp, queue, mouse);
+                        handleCrossing(scratch.at(), true, stamp, mut queue, mut mouse);
                     },
                     X_LEAVE_NOTIFY => {
-                        handleCrossing(scratch.at(), false, stamp, queue, mouse);
+                        handleCrossing(scratch.at(), false, stamp, mut queue, mut mouse);
                     },
                     _ => {},
                 }

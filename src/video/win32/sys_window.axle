@@ -19,6 +19,16 @@
 //   takeMinimiseEdge()    minimised()  — an edge, then the state
 //   selfCheck(w, h)       0 when the platform's event path works, else
 //                         which step of it did not
+//   showCursor(v) / setCursorShape(n) / setClipboardText(t) / drain(…)
+//                         the operations a port may carry out by writing
+//                         its window
+//
+// Those last four are methods, not functions handed a window, on purpose.
+// A function that writes its window argument is declared `mut` and every
+// call must say so; a method needs no marker at the call, so a port that
+// keeps its state in typed fields (X11) takes `mut self` and one that keeps
+// it behind a raw record or in the OS (Win32, Wayland) takes `self`, and the
+// one call in `Window` and `Events` serves all three.
 //
 // Every `take*` is a latch the reader clears, so a message that arrives
 // twice between two frames is reported once and a frame that runs long
@@ -37,7 +47,14 @@
 // has no window procedure to write them from.
 
 use crate::core::error::PlatformError;
+use crate::core::event::EventQueue;
+use crate::core::keyboard::KeyboardState;
+use crate::core::mouse::MouseState;
+use crate::kernel::blob::Blob;
 use crate::kernel::raw::Raw;
+use crate::video::sys_clipboard::SysClipboard;
+use crate::video::sys_cursor::SysCursor;
+use crate::video::sys_drain::SysDrain;
 use crate::video::win_proc::{selfCheck, WinProcBlock};
 use crate::video::win_window::WinWindow;
 
@@ -141,6 +158,44 @@ pub(crate) class SysWindow : Closeable {
         WinWindow::retitle(self.hwnd, title);
     }
 
+    /**
+     * Show or hide the pointer over this window, for relative-mouse mode.
+     *
+     * A method of the window rather than a function handed one, so each port says for itself whether
+     * it writes the window: X11 keeps the pointer state in its own fields and takes `mut self`, Win32
+     * and Wayland keep it outside the object and take `self`. A call needs no `mut` to be written
+     * either way.
+     */
+    pub(crate) fn showCursor(self, visible : bool) : void {
+        SysCursor::showCursor(self, visible);
+    }
+
+    /** Set the shape the pointer takes over this window — a `CursorShape`'s number. */
+    pub(crate) fn setCursorShape(self, shape : i32) : void {
+        SysCursor::setShape(self, shape);
+    }
+
+    /** Put `text` on the system clipboard, answering whether it was taken. */
+    pub(crate) fn setClipboardText(self, text : string) : bool {
+        return SysClipboard::setText(self, text);
+    }
+
+    /**
+     * Turn what the window system has sent since the last call into events, keys and mouse state.
+     *
+     * `scratch` is the caller's reusable block (`SysDrain::newScratch`).
+     */
+    pub(crate) fn drain(
+        self,
+        scratch : Blob,
+        stamp : i64,
+        mut queue : EventQueue,
+        mut keys : KeyboardState,
+        mut mouse : MouseState
+    ) : void {
+        SysDrain::drain(scratch, self, stamp, mut queue, mut keys, mut mouse);
+    }
+
     /** Whether the user asked to close the window, clearing the request. */
     pub(crate) fn takeClose(mut self) : bool {
         return self.proc.takeClose();
@@ -208,7 +263,7 @@ pub(crate) class SysWindow : Closeable {
      * during one.
      */
     pub(crate) fn selfCheck(mut self, width : i32, height : i32) : i32 {
-        return selfCheck(self.hwnd, self.proc, width, height);
+        return selfCheck(self.hwnd, mut self.proc, width, height);
     }
 
     /** Destroy the window and release the procedure's block. */

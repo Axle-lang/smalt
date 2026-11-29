@@ -73,7 +73,7 @@
 //
 // # Why the backend sits in a one-element array
 //
-// The backend is chosen at run time, so it is held as `dyn GpuBackend`. The shape
+// The backend is chosen at run time, so it is held as `GpuBackend`. The shape
 // the library already compiles for holding a trait object it owns is an array of
 // them with the value handed over through an `own` parameter (`core::pool`), so that
 // is the shape used here rather than a field type nothing else exercises.
@@ -101,7 +101,7 @@ const RENDERER_SHADERS : i32 = 64;
 
 /** Draws scenes, on a GPU when there is one. */
 pub class Renderer : Closeable {
-    backends : dyn GpuBackend[];
+    backends : GpuBackend[];
     meshes   : HandleTable;
     textures : HandleTable;
     shaders  : HandleTable;
@@ -141,7 +141,7 @@ pub class Renderer : Closeable {
         self.meshes = new HandleTable(meshSlots, seed);
         self.textures = new HandleTable(textureSlots, seed ^ 0x5A5A5A);
         self.shaders = new HandleTable(RENDERER_SHADERS, seed ^ 0x3C3C3C);
-        self.backends = new dyn GpuBackend[1];
+        self.backends = new GpuBackend[1];
         self.retired = new i64[RENDERER_RETIRED as i64];
         self.winId = Raw::addr(win.sys.handle());
         self.layerW = win.width().max(1);
@@ -152,11 +152,11 @@ pub class Renderer : Closeable {
             throw PlatformError("renderer: out of memory taking the 2-D layer");
         }
 
-        let mut opened : bool = false;
+        var opened : bool = false;
         if (desc.backend != Backend::Software) {
             try {
                 let vk = new VkBackend(win, desc, meshSlots, textureSlots);
-                self.adopt(vk);
+                self.adopt(own vk);
                 opened = true;
             } catch e : PlatformError {
                 if (desc.backend == Backend::Gpu) {
@@ -174,7 +174,7 @@ pub class Renderer : Closeable {
             if (self.white.isNone()) {
                 // Without it every untextured draw would be skipped for the renderer's
                 // whole life: a GPU that cannot hold one texel is not one to draw with.
-                let b : dyn GpuBackend = self.backends[0];
+                let b : GpuBackend = self.backends[0];
                 b.release();
                 if (desc.backend == Backend::Gpu) {
                     Mem::release(self.layer);
@@ -206,7 +206,7 @@ pub class Renderer : Closeable {
         let clock = new SysClock();
         defer clock.close();
         // xorshift64: shifts and exclusive-ors only, so nothing here can overflow.
-        let mut x : i64 = clock.counter() ^ (Raw::addr(win.sys.handle()) << 7) ^ 1;
+        var x : i64 = clock.counter() ^ (Raw::addr(win.sys.handle()) << 7) ^ 1;
         x = x ^ (x << 13);
         x = x ^ (x >>> 7);
         x = x ^ (x << 17);
@@ -214,7 +214,7 @@ pub class Renderer : Closeable {
     }
 
     /** Take ownership of the chosen backend. */
-    pub(file) fn adopt(mut self, own b : dyn GpuBackend) : void {
+    pub(file) fn adopt(mut self, own b : GpuBackend) : void {
         self.backends[0] = b;
     }
 
@@ -228,13 +228,13 @@ pub class Renderer : Closeable {
 
     /** What is drawing: "vulkan: <device kind>" or "software". */
     pub fn backendName(self) : string {
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         return b.name();
     }
 
     /** Whether a GPU is drawing. */
     pub fn isGpu(self) : bool {
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         return b.isGpu();
     }
 
@@ -244,7 +244,7 @@ pub class Renderer : Closeable {
      * this `Renderer` and make one with `Backend::Software`. Always false on the CPU.
      */
     pub fn isLost(self) : bool {
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         return b.isLost();
     }
 
@@ -255,13 +255,13 @@ pub class Renderer : Closeable {
 
     /** Framebuffer width, in pixels. */
     pub fn width(self) : i32 {
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         return b.width();
     }
 
     /** Framebuffer height, in pixels. */
     pub fn height(self) : i32 {
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         return b.height();
     }
 
@@ -284,8 +284,8 @@ pub class Renderer : Closeable {
         if (self.closed) {
             return MeshHandle::none();
         }
-        let mut slot : i32 = HandleTable::EMPTY;
-        let b : dyn GpuBackend = self.backends[0];
+        var slot : i32 = HandleTable::EMPTY;
+        let b : GpuBackend = self.backends[0];
         if (!mesh.isEmpty()) {
             slot = b.createMesh(mesh);
             if (slot < 0) {
@@ -314,7 +314,7 @@ pub class Renderer : Closeable {
             return false;
         }
         let slot : i32 = self.meshes.resolve(handle.index, handle.gen);
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         if (mesh.isEmpty()) {
             if (slot >= 0) {
                 b.destroyMesh(slot);
@@ -338,7 +338,7 @@ pub class Renderer : Closeable {
         }
         let slot : i32 = self.meshes.release(handle.index, handle.gen);
         if (slot >= 0) {
-            let b : dyn GpuBackend = self.backends[0];
+            let b : GpuBackend = self.backends[0];
             b.destroyMesh(slot);
         }
     }
@@ -348,7 +348,7 @@ pub class Renderer : Closeable {
         if (self.closed) {
             return TextureHandle::none();
         }
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         let slot : i32 = b.createTexture(image, sampler);
         if (slot < 0) {
             return TextureHandle::none();
@@ -368,7 +368,7 @@ pub class Renderer : Closeable {
         }
         let slot : i32 = self.textures.release(handle.index, handle.gen);
         if (slot >= 0) {
-            let b : dyn GpuBackend = self.backends[0];
+            let b : GpuBackend = self.backends[0];
             b.destroyTexture(slot);
         }
     }
@@ -389,7 +389,7 @@ pub class Renderer : Closeable {
         if (slot < 0) {
             return false;
         }
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         return b.updateTexture(slot, image);
     }
 
@@ -403,7 +403,7 @@ pub class Renderer : Closeable {
         if (self.closed) {
             return ShaderHandle::none();
         }
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         let slot : i32 = b.createShader(desc);
         if (slot < 0) {
             return ShaderHandle::none();
@@ -423,7 +423,7 @@ pub class Renderer : Closeable {
         }
         let slot : i32 = self.shaders.release(handle.index, handle.gen);
         if (slot >= 0) {
-            let b : dyn GpuBackend = self.backends[0];
+            let b : GpuBackend = self.backends[0];
             b.destroyShader(slot);
         }
     }
@@ -436,7 +436,7 @@ pub class Renderer : Closeable {
         if (self.closed) {
             return;
         }
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         b.captureNext();
     }
 
@@ -448,7 +448,7 @@ pub class Renderer : Closeable {
         if (self.closed) {
             return FramePixels { base: 0 };
         }
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         return b.captured();
     }
 
@@ -462,7 +462,7 @@ pub class Renderer : Closeable {
 
     /** The backend slots of a full-screen draw: its shader's, and its texture's or the white texel's. */
     pub(file) fn passSlots(self, item : PassItem, whiteSlot : i32) : DrawSlots {
-        let mut tex : i32 = whiteSlot;
+        var tex : i32 = whiteSlot;
         if (!item.tex.isNone()) {
             tex = self.textures.resolve(item.tex.index, item.tex.gen);
             if (tex < 0) {
@@ -524,11 +524,11 @@ pub class Renderer : Closeable {
             }
             Mem::clear(self.layer + (rows as i64) * newW * 4, (need - (rows as i64) * newW) * 4);
         } else {
-            let mut y : i32 = rows - 1;
+            var y : i32 = rows - 1;
             while (y >= 0) {
-                let mut x : i64 = newW - 1;
+                var x : i64 = newW - 1;
                 while (x >= 0) {
-                    let mut word : i32 = 0;
+                    var word : i32 = 0;
                     if (x < oldW) {
                         word = Mem::wordOf(self.layer, (y as i64) * oldW + x);
                     }
@@ -571,7 +571,7 @@ pub class Renderer : Closeable {
         if (self.closed || !self.ownsWindow(win)) {
             return false;
         }
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         let w : i32 = win.width();
         let h : i32 = win.height();
         if (w > 0 && h > 0 && (w != b.width() || h != b.height())) {
@@ -585,7 +585,7 @@ pub class Renderer : Closeable {
         for (i of 0..n) {
             let it : DrawItem = scene.item(i);
             let meshSlot : i32 = self.meshes.resolve(it.mesh.index, it.mesh.gen);
-            let mut texSlot : i32 = self.textures.resolve(it.tex.index, it.tex.gen);
+            var texSlot : i32 = self.textures.resolve(it.tex.index, it.tex.gen);
             if (it.tex.isNone() || !it.material.textured) {
                 texSlot = whiteSlot;
             }
@@ -617,7 +617,7 @@ pub class Renderer : Closeable {
     pub fn close(mut self) : void {
         // On every path, so the backend is visibly released (E0511); both backends make a
         // second release a no-op.
-        let b : dyn GpuBackend = self.backends[0];
+        let b : GpuBackend = self.backends[0];
         b.release();
         if (self.closed) {
             return;
