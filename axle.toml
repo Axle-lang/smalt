@@ -2,7 +2,7 @@
 name = "smalt"
 version = "0.1.0"
 kind = "lib"
-axle = ">=0.23"
+axle = ">=0.24"
 # The targets this library promises to serve. The promise is what the
 # port checks enforce: an incomplete port is an error only for a target
 # named here.

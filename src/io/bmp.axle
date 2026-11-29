@@ -164,7 +164,7 @@ pub class Bmp {
     ) : Texture {
         let bytesPerPixel : i32 = bpp / 8;
         let rowBytes = Bmp::stride(width, bytesPerPixel);
-        let mut start : i64 = 0;
+        var start : i64 = 0;
         unsafe {
             let h : ptr<BMPHEADER> = data.at() as ptr<BMPHEADER>;
             start = (*h).file.bfOffBits as i64;
@@ -174,12 +174,12 @@ pub class Bmp {
             return Bmp::missing();
         }
 
-        let mut tex = new Texture(width, height);
+        var tex = new Texture(width, height);
         for (y of 0..height) {
             // A positive `biHeight` means the first row in the file is
             // the *bottom* of the image, which is the default and the
             // reason an unflipped decoder shows everything upside down.
-            let mut sourceRow : i32 = y;
+            var sourceRow : i32 = y;
             if (!topDown) {
                 sourceRow = height - 1 - y;
             }
@@ -262,7 +262,7 @@ pub class Bmp {
 
         let src : i64 = f.base();
         let rowBase : i64 = Raw::addr(row.at());
-        let mut y : i32 = h - 1;
+        var y : i32 = h - 1;
         while (y >= 0) {
             for (x of 0..w) {
                 let c : i32 = Mem::wordOf(src, (y as i64) * (w as i64) + (x as i64));
@@ -297,7 +297,7 @@ pub class Bmp {
     pub(file) static fn fillHeader(header : Blob, w : i32, h : i32, stride : i32) : void {
         let pixels : i32 = stride * h;
         unsafe {
-            let mut p : ptr<BMPHEADER> = header.at() as ptr<BMPHEADER>;
+            var p : ptr<BMPHEADER> = header.at() as ptr<BMPHEADER>;
             (*p).file.bfType = Bmp::MAGIC as u16;
             (*p).file.bfSize = ((sizeof<BMPHEADER>() as i32) + pixels) as u32;
             (*p).file.bfReserved1 = 0;
@@ -337,11 +337,11 @@ pub class Bmp {
             throw IOException("${path} is not a BMP this loader reads");
         }
 
-        let mut bpp : i32 = 0;
-        let mut width : i32 = 0;
-        let mut rawHeight : i32 = 0;
-        let mut magic : i32 = 0;
-        let mut compression : i32 = 0;
+        var bpp : i32 = 0;
+        var width : i32 = 0;
+        var rawHeight : i32 = 0;
+        var magic : i32 = 0;
+        var compression : i32 = 0;
         unsafe {
             let h : ptr<BMPHEADER> = data.at() as ptr<BMPHEADER>;
             magic = (*h).file.bfType as i32;

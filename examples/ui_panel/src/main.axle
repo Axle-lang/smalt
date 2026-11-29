@@ -94,16 +94,16 @@ fn run() : i32 ! PlatformError {
     defer scratch.close();
 
     let snapping = wantsSnap();
-    let mut clicks : i64 = 0;
-    let mut hovering = false;
-    let mut dirty = true;
-    let mut running = true;
+    var clicks : i64 = 0;
+    var hovering = false;
+    var dirty = true;
+    var running = true;
 
     while (running && win.isOpen()) {
         // Blocks in the OS until something arrives. Idle, this program
         // uses no measurable CPU at all — which a poll-and-sleep loop
         // cannot say, whatever the sleep.
-        events.wait(win, clock, IDLE_MS);
+        events.wait(mut win, mut clock, IDLE_MS);
 
         while (events.hasNext()) {
             let e = events.next();
@@ -140,7 +140,7 @@ fn run() : i32 ! PlatformError {
         }
 
         if (dirty && !win.minimised()) {
-            paint(screen.frame(), ui, big, scratch, clicks, hovering, clock);
+            paint(screen.frame(), ui, big, mut scratch, clicks, hovering, mut clock);
             screen.present(win);
             dirty = false;
             if (snapping) {
@@ -158,7 +158,7 @@ fn run() : i32 ! PlatformError {
 
 /** Whether `--snap` was asked for: one frame, one file, then out. */
 fn wantsSnap() : bool {
-    let mut i : i32 = 1;
+    var i : i32 = 1;
     while (i < argc()) {
         try {
             if (argAt(i) == "--snap") {
@@ -227,7 +227,7 @@ fn paint(
     // The button. `hovering` is the only thing that changes about it, so
     // the two states differ by one blend rather than by two drawings.
     let b = buttonRect();
-    let mut fill : i32 = Color::mix(C_CARD, C_ACCENT, 1, 4);
+    var fill : i32 = Color::mix(C_CARD, C_ACCENT, 1, 4);
     if (hovering) {
         fill = Color::mix(C_CARD, C_ACCENT, 1, 2);
     }

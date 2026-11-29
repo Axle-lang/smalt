@@ -51,11 +51,11 @@ class WinWindow {
         h : i32,
         style : i32
     ) : ptr {
-        let mut outerW : i32 = 0;
-        let mut outerH : i32 = 0;
+        var outerW : i32 = 0;
+        var outerH : i32 = 0;
         let block = new Blob(sizeof<RECT>());
         unsafe {
-            let mut rect : ptr<RECT> = block.at() as ptr<RECT>;
+            var rect : ptr<RECT> = block.at() as ptr<RECT>;
             (*rect).left = 0;
             (*rect).top = 0;
             (*rect).right = w;

@@ -75,7 +75,7 @@ fn cursorFor(win : SysWindow, shape : i32) : i64 {
  */
 pub(crate) fn applyCursor(mut win : SysWindow) : void {
     if (win.pointerHidden || win.shape == CURSOR_HIDDEN) {
-        XDefineCursor(connection(win), id(win), blankCursor(win));
+        XDefineCursor(connection(win), id(win), blankCursor(mut win));
     } else if (win.shape == 0) {
         XUndefineCursor(connection(win), id(win));
     } else {

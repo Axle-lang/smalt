@@ -52,7 +52,7 @@ pub(crate) fn connect() : ptr {
             return Raw::nil();
         }
 
-        let mut app : ptr<WlApp> = Raw::take(sizeof<WlApp>()) as ptr<WlApp>;
+        var app : ptr<WlApp> = Raw::take(sizeof<WlApp>()) as ptr<WlApp>;
         Raw::clear(app as ptr, sizeof<WlApp>());
         (*app).display = display;
         (*app).core = Raw::take(sizeof<WlCore>());
@@ -73,17 +73,17 @@ pub(crate) fn connect() : ptr {
         let args = new WlArgs();
         defer args.close();
 
-        if (!sweep(app, args)) {
+        if (!sweep(app, mut args)) {
             return abandon(app);
         }
-        if (!bindShell(app, args)) {
+        if (!bindShell(app, mut args)) {
             return abandon(app);
         }
-        bindSeat(app, args);
-        bindOutput(app, args);
-        bindDecorations(app, args);
-        bindCursorShape(app, args);
-        bindDataManager(app, args);
+        bindSeat(app, mut args);
+        bindOutput(app, mut args);
+        bindDecorations(app, mut args);
+        bindCursorShape(app, mut args);
+        bindDataManager(app, mut args);
 
         // A second round trip, so the answers to the binds — the
         // output's mode, the seat's capabilities — have arrived before
@@ -92,9 +92,9 @@ pub(crate) fn connect() : ptr {
 
         // And only now the devices: a seat is asked for a keyboard it
         // reported having, never before the answer.
-        openSeatDevices(app, args);
-        openCursorDevice(app, args);
-        openClipboard(app, args);
+        openSeatDevices(app, mut args);
+        openCursorDevice(app, mut args);
+        openClipboard(app, mut args);
         return app as ptr;
     }
 }
@@ -105,7 +105,7 @@ pub(crate) fn disconnect(token : ptr) : void {
         if (Raw::isNil(token)) {
             return;
         }
-        let mut app : ptr<WlApp> = token as ptr<WlApp>;
+        var app : ptr<WlApp> = token as ptr<WlApp>;
         // The clipboard's proxies are destroyed by request, so while the connection is open.
         closeClipboard(app);
         if (!Raw::isNil((*app).display)) {
@@ -140,7 +140,7 @@ fn sweep(app : ptr<WlApp>, mut args : WlArgs) : bool {
         }
         (*app).registry = registry;
 
-        let mut listeners : ptr<WlAppListeners> = (*app).listeners as ptr<WlAppListeners>;
+        var listeners : ptr<WlAppListeners> = (*app).listeners as ptr<WlAppListeners>;
         (*listeners).registry.global = onGlobal;
         (*listeners).registry.globalRemove = onGlobalRemove;
         wl_proxy_add_listener(registry, (*app).listeners, app as ptr);
@@ -158,15 +158,15 @@ fn bindShell(app : ptr<WlApp>, mut args : WlArgs) : bool {
         let core : ptr<WlCore> = (*app).core as ptr<WlCore>;
         let xdg : ptr<XdgTables> = (*app).xdg as ptr<XdgTables>;
         (*app).compositor = bindGlobal(
-            args,
+            mut args,
             (*app).registry,
             (*app).compositorName,
             (*core).compositor,
             "wl_compositor"
         );
-        (*app).shm = bindGlobal(args, (*app).registry, (*app).shmName, (*core).shm, "wl_shm");
+        (*app).shm = bindGlobal(mut args, (*app).registry, (*app).shmName, (*core).shm, "wl_shm");
         (*app).wmBase = bindGlobal(
-            args,
+            mut args,
             (*app).registry,
             (*app).wmBaseName,
             (*xdg).wmBase,
@@ -189,11 +189,11 @@ fn bindSeat(app : ptr<WlApp>, mut args : WlArgs) : void {
             return;
         }
         let core : ptr<WlCore> = (*app).core as ptr<WlCore>;
-        (*app).seat = bindGlobal(args, (*app).registry, (*app).seatName, (*core).seat, "wl_seat");
+        (*app).seat = bindGlobal(mut args, (*app).registry, (*app).seatName, (*core).seat, "wl_seat");
         if (Raw::isNil((*app).seat)) {
             return;
         }
-        let mut listeners : ptr<WlAppListeners> = (*app).listeners as ptr<WlAppListeners>;
+        var listeners : ptr<WlAppListeners> = (*app).listeners as ptr<WlAppListeners>;
         (*listeners).seat.capabilities = onSeatCapabilities;
         (*listeners).seat.name = onSeatName;
         wl_proxy_add_listener((*app).seat, seatListenerAt(app), app as ptr);
@@ -248,7 +248,7 @@ fn bindOutput(app : ptr<WlApp>, mut args : WlArgs) : void {
         }
         let core : ptr<WlCore> = (*app).core as ptr<WlCore>;
         (*app).output = bindGlobal(
-            args,
+            mut args,
             (*app).registry,
             (*app).outputName,
             (*core).output,
@@ -257,7 +257,7 @@ fn bindOutput(app : ptr<WlApp>, mut args : WlArgs) : void {
         if (Raw::isNil((*app).output)) {
             return;
         }
-        let mut listeners : ptr<WlAppListeners> = (*app).listeners as ptr<WlAppListeners>;
+        var listeners : ptr<WlAppListeners> = (*app).listeners as ptr<WlAppListeners>;
         (*listeners).output.geometry = onOutputGeometry;
         (*listeners).output.mode = onOutputMode;
         (*listeners).output.done = onOutputDone;
@@ -281,7 +281,7 @@ fn bindDecorations(app : ptr<WlApp>, mut args : WlArgs) : void {
         }
         let decor : ptr<XdgDecorationTables> = (*app).decor as ptr<XdgDecorationTables>;
         (*app).decorationManager = bindGlobal(
-            args,
+            mut args,
             (*app).registry,
             (*app).decorationName,
             (*decor).manager,
@@ -304,7 +304,7 @@ fn bindCursorShape(app : ptr<WlApp>, mut args : WlArgs) : void {
         }
         let tables : ptr<CursorShapeTables> = (*app).cshape as ptr<CursorShapeTables>;
         (*app).cursorShapeManager = bindGlobal(
-            args,
+            mut args,
             (*app).registry,
             (*app).cursorShapeName,
             (*tables).manager,
@@ -324,7 +324,7 @@ fn bindDataManager(app : ptr<WlApp>, mut args : WlArgs) : void {
             return;
         }
         (*app).dataManager = bindGlobal(
-            args,
+            mut args,
             (*app).registry,
             (*app).dataManagerName,
             (*core).dataDeviceManager,

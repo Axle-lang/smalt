@@ -93,7 +93,7 @@ fn watchForLeave(hwnd : ptr) : void {
     let block = new Blob(sizeof<TRACKMOUSEEVENT>());
     defer block.close();
     unsafe {
-        let mut track : ptr<TRACKMOUSEEVENT> = block.at() as ptr<TRACKMOUSEEVENT>;
+        var track : ptr<TRACKMOUSEEVENT> = block.at() as ptr<TRACKMOUSEEVENT>;
         (*track).cbSize = sizeof<TRACKMOUSEEVENT>() as u32;
         (*track).dwFlags = TME_LEAVE as u32;
         (*track).hwndTrack = hwnd;
@@ -161,7 +161,7 @@ pub(crate) fn handle(
             // The very first motion has no previous position to subtract, so
             // the delta stays at the field's own default rather than being a
             // jump from wherever the pointer happened to enter.
-            let mut e = Event { kind: EventKind::MouseMotion, timestamp: stamp, x: nx, y: ny };
+            var e = Event { kind: EventKind::MouseMotion, timestamp: stamp, x: nx, y: ny };
             if (known) {
                 e.dx = nx - px;
                 e.dy = ny - py;

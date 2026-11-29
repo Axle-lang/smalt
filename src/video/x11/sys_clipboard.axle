@@ -44,6 +44,6 @@ class SysClipboard {
 
     /** Take the clipboard and offer `text` on it. */
     pub(crate) static fn setText(mut win : SysWindow, text : string) : bool {
-        return claimClipboard(win, text);
+        return claimClipboard(mut win, text);
     }
 }

@@ -19,6 +19,16 @@
 //   takeMinimiseEdge()    minimised()  — an edge, then the state
 //   selfCheck(w, h)       0 when the platform's event path works, else
 //                         which step of it did not
+//   showCursor(v) / setCursorShape(n) / setClipboardText(t) / drain(…)
+//                         the operations a port may carry out by writing
+//                         its window
+//
+// Those last four are methods, not functions handed a window, on purpose.
+// A function that writes its window argument is declared `mut` and every
+// call must say so; a method needs no marker at the call, so a port that
+// keeps its state in typed fields (X11) takes `mut self` and one that keeps
+// it behind a raw record or in the OS (Win32, Wayland) takes `self`, and the
+// one call in `Window` and `Events` serves all three.
 //
 // Every `take*` is a latch the reader clears, so an event that arrives
 // twice between two frames is reported once and a frame that runs long
@@ -34,6 +44,9 @@
 // client *can* provoke and claims nothing about the rest.
 
 use crate::core::error::PlatformError;
+use crate::core::event::EventQueue;
+use crate::core::keyboard::KeyboardState;
+use crate::core::mouse::MouseState;
 use crate::kernel::blob::Blob;
 use crate::kernel::raw::Raw;
 use crate::platform::wayland::wl_drawable::{
@@ -47,6 +60,9 @@ use crate::sys::wl_libc::cstr;
 use crate::sys::wl_request::{WL_DISPLAY_SYNC, WL_SURFACE_COMMIT};
 use crate::sys::wl_token::WlApp;
 use crate::sys::xdg_shell::XDG_TOPLEVEL_SET_TITLE;
+use crate::video::sys_clipboard::SysClipboard;
+use crate::video::sys_cursor::SysCursor;
+use crate::video::sys_drain::SysDrain;
 use crate::video::wayland::wl_win_events::onSyncDone;
 use crate::video::wayland::wl_win_state::{WlCallbackListener, WlWinState};
 use crate::video::wayland::wl_window_ops::{createWindow, destroyWindow, initState, syncRoundTrip};
@@ -83,7 +99,7 @@ pub(crate) class SysWindow : Closeable {
 
             let a : ptr<WlApp> = app as ptr<WlApp>;
             let core : ptr<WlCore> = (*a).core as ptr<WlCore>;
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             (*st).display = (*a).display;
             (*st).wmBase = (*a).wmBase;
             (*st).w = w;
@@ -91,20 +107,20 @@ pub(crate) class SysWindow : Closeable {
             (*st).focused = 1;
             initState(st);
 
-            createWindow(st, a, self.args, title, w, h, resizable);
+            createWindow(st, a, mut self.args, title, w, h, resizable);
 
-            let mut target : ptr<WlDrawable> = self.token.at() as ptr<WlDrawable>;
+            var target : ptr<WlDrawable> = self.token.at() as ptr<WlDrawable>;
             (*target).display = (*a).display;
             (*target).surface = (*st).surface;
             (*target).shm = (*a).shm;
             (*target).shmPoolIface = (*core).shmPool;
             (*target).bufferIface = (*core).buffer;
             initDrawable(target);
-            if (!ensureBuffers(target, self.args, w, h)) {
+            if (!ensureBuffers(target, mut self.args, w, h)) {
                 throw PlatformError("the compositor refused a shared-memory buffer");
             }
             if (!hidden) {
-                commitFrame(target, self.args, freeSlot(target));
+                commitFrame(target, mut self.args, freeSlot(target));
             }
         }
     }
@@ -138,7 +154,7 @@ pub(crate) class SysWindow : Closeable {
     /** Client-area height, in pixels. */
     pub(crate) fn height(self) : i32 {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             return (*st).h;
         }
     }
@@ -153,7 +169,7 @@ pub(crate) class SysWindow : Closeable {
      */
     pub(crate) fn alive(self) : bool {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             return (*st).destroyed == 0;
         }
     }
@@ -164,7 +180,7 @@ pub(crate) class SysWindow : Closeable {
             let target : ptr<WlDrawable> = self.token.at() as ptr<WlDrawable>;
             let index = freeSlot(target);
             if (index != WL_NO_SLOT) {
-                commitFrame(target, self.args, index);
+                commitFrame(target, mut self.args, index);
             }
         }
     }
@@ -178,23 +194,61 @@ pub(crate) class SysWindow : Closeable {
     pub(crate) fn hide(mut self) : void {
         unsafe {
             let target : ptr<WlDrawable> = self.token.at() as ptr<WlDrawable>;
-            detachFrame(target, self.args);
+            detachFrame(target, mut self.args);
         }
     }
 
     /** Replace the title bar text. */
     pub(crate) fn setTitle(mut self, title : string) : void {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             self.args.set(0, cstr(title) as i64);
             self.args.send((*st).toplevel, XDG_TOPLEVEL_SET_TITLE, Raw::nil(), 0);
         }
     }
 
+    /**
+     * Show or hide the pointer over this window, for relative-mouse mode.
+     *
+     * A method of the window rather than a function handed one, so each port says for itself whether
+     * it writes the window: X11 keeps the pointer state in its own fields and takes `mut self`, Win32
+     * and Wayland keep it outside the object and take `self`. A call needs no `mut` to be written
+     * either way.
+     */
+    pub(crate) fn showCursor(self, visible : bool) : void {
+        SysCursor::showCursor(self, visible);
+    }
+
+    /** Set the shape the pointer takes over this window — a `CursorShape`'s number. */
+    pub(crate) fn setCursorShape(self, shape : i32) : void {
+        SysCursor::setShape(self, shape);
+    }
+
+    /** Put `text` on the system clipboard, answering whether it was taken. */
+    pub(crate) fn setClipboardText(self, text : string) : bool {
+        return SysClipboard::setText(self, text);
+    }
+
+    /**
+     * Turn what the window system has sent since the last call into events, keys and mouse state.
+     *
+     * `scratch` is the caller's reusable block (`SysDrain::newScratch`).
+     */
+    pub(crate) fn drain(
+        self,
+        scratch : Blob,
+        stamp : i64,
+        mut queue : EventQueue,
+        mut keys : KeyboardState,
+        mut mouse : MouseState
+    ) : void {
+        SysDrain::drain(scratch, self, stamp, mut queue, mut keys, mut mouse);
+    }
+
     /** Whether a close was requested, clearing the request. */
     pub(crate) fn takeClose(mut self) : bool {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             let pending = (*st).closePending != 0;
             (*st).closePending = 0;
             return pending;
@@ -210,7 +264,7 @@ pub(crate) class SysWindow : Closeable {
      */
     pub(crate) fn takeResize(mut self) : bool {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             if ((*st).sizePending == 0) {
                 return false;
             }
@@ -230,7 +284,7 @@ pub(crate) class SysWindow : Closeable {
     /** Whether a focus edge is waiting, clearing it. */
     pub(crate) fn takeFocusEdge(mut self) : bool {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             let pending = (*st).focusPending != 0;
             (*st).focusPending = 0;
             return pending;
@@ -240,7 +294,7 @@ pub(crate) class SysWindow : Closeable {
     /** Whether the window holds input focus. */
     pub(crate) fn focused(self) : bool {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             return (*st).focused != 0;
         }
     }
@@ -248,7 +302,7 @@ pub(crate) class SysWindow : Closeable {
     /** Whether a minimise / restore edge is waiting, clearing it. */
     pub(crate) fn takeMinimiseEdge(mut self) : bool {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             let pending = (*st).minimisePending != 0;
             (*st).minimisePending = 0;
             return pending;
@@ -297,11 +351,11 @@ pub(crate) class SysWindow : Closeable {
      */
     pub(crate) fn selfCheck(mut self, width : i32, height : i32) : i32 {
         unsafe {
-            let mut st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
+            var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             let a : ptr<WlApp> = self.app as ptr<WlApp>;
             let core : ptr<WlCore> = (*a).core as ptr<WlCore>;
 
-            if (!syncRoundTrip(st, core, self.args)) {
+            if (!syncRoundTrip(st, core, mut self.args)) {
                 return 1;
             }
             if ((*st).configured == 0) {
@@ -330,10 +384,10 @@ pub(crate) class SysWindow : Closeable {
                 return;
             }
             let target : ptr<WlDrawable> = self.token.at() as ptr<WlDrawable>;
-            let mut scratch = new WlArgs();
-            releaseBuffers(target, scratch);
+            var scratch = new WlArgs();
+            releaseBuffers(target, mut scratch);
             dropDrawable(target);
-            destroyWindow(st, scratch);
+            destroyWindow(st, mut scratch);
             scratch.close();
             self.args.close();
             self.token.close();

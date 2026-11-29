@@ -36,7 +36,7 @@ const startLives : i32 = 3;
  * A cell of the level grid. Stored in the grid as its `i32` tag, so the
  * discriminants double as the on-grid tile codes.
  */
-enum Tile : i32 {
+enum Tile as i32 {
     Empty,
     Ground,
     Brick,

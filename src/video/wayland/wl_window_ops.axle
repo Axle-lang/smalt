@@ -113,7 +113,7 @@ pub(crate) fn createWindow(
             throw PlatformError("xdg_wm_base.get_xdg_surface produced no surface");
         }
         (*st).xdgSurface = xdgSurface;
-        let mut surfaceListener : ptr<XdgSurfaceListener> = (*st).surfaceListener as ptr<XdgSurfaceListener>;
+        var surfaceListener : ptr<XdgSurfaceListener> = (*st).surfaceListener as ptr<XdgSurfaceListener>;
         (*surfaceListener).configure = onSurfaceConfigure;
         wl_proxy_add_listener(xdgSurface, (*st).surfaceListener, st as ptr);
 
@@ -123,15 +123,15 @@ pub(crate) fn createWindow(
             throw PlatformError("xdg_surface.get_toplevel produced no toplevel");
         }
         (*st).toplevel = toplevel;
-        let mut toplevelListener : ptr<XdgToplevelListener> = (*st).toplevelListener as ptr<XdgToplevelListener>;
+        var toplevelListener : ptr<XdgToplevelListener> = (*st).toplevelListener as ptr<XdgToplevelListener>;
         (*toplevelListener).configure = onToplevelConfigure;
         (*toplevelListener).close = onToplevelClose;
         wl_proxy_add_listener(toplevel, (*st).toplevelListener, st as ptr);
 
-        requestDecoration(st, app, args);
-        nameWindow(st, args, title);
+        requestDecoration(st, app, mut args);
+        nameWindow(st, mut args, title);
         if (!resizable) {
-            pinSize(st, args, w, h);
+            pinSize(st, mut args, w, h);
         }
 
         // The asking commit: no buffer, so the compositor answers with a
@@ -157,7 +157,7 @@ pub(crate) fn createWindow(
  */
 pub(crate) fn destroyWindow(st : ptr<WlWinState>, mut args : WlArgs) : void {
     unsafe {
-        releaseKit(st, args);
+        releaseKit(st, mut args);
         args.sendDestroy((*st).decoration, ZXDG_TOPLEVEL_DECORATION_DESTROY);
         (*st).decoration = Raw::nil();
         args.sendDestroy((*st).toplevel, XDG_TOPLEVEL_DESTROY);
@@ -207,7 +207,7 @@ fn requestDecoration(st : ptr<WlWinState>, app : ptr<WlApp>, mut args : WlArgs) 
             return;
         }
         (*st).decoration = decoration;
-        let mut listener : ptr<XdgDecorationListener> = (*st).decorationListener as ptr<XdgDecorationListener>;
+        var listener : ptr<XdgDecorationListener> = (*st).decorationListener as ptr<XdgDecorationListener>;
         (*listener).configure = onDecorationConfigure;
         wl_proxy_add_listener(decoration, (*st).decorationListener, st as ptr);
         args.set(0, ZXDG_DECORATION_MODE_SERVER_SIDE);
@@ -261,7 +261,7 @@ pub(crate) fn syncRoundTrip(st : ptr<WlWinState>, core : ptr<WlCore>, mut args :
         if (Raw::isNil((*st).syncListener)) {
             (*st).syncListener = Raw::take(sizeof<WlCallbackListener>());
         }
-        let mut listener : ptr<WlCallbackListener> = (*st).syncListener as ptr<WlCallbackListener>;
+        var listener : ptr<WlCallbackListener> = (*st).syncListener as ptr<WlCallbackListener>;
         (*listener).done = onSyncDone;
         wl_proxy_add_listener(callback, (*st).syncListener, st as ptr);
         if (wl_display_roundtrip((*st).display) < 0) {

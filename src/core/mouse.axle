@@ -19,7 +19,7 @@ const CLICK_INTERVAL_MS : i64 = 500;
 const CLICK_SLOP : i32 = 4;
 
 /** Buttons, numbered as the OS numbers them: 1 is the left one. */
-pub enum MouseButton : i8 {
+pub enum MouseButton as i8 {
     Left = 1,
     Middle = 2,
     Right = 3,

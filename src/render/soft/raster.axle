@@ -358,7 +358,7 @@ pub class Raster {
         let halfW : f64 = (target.width() as f64) * 0.5;
         let halfH : f64 = (target.height() as f64) * 0.5;
         Raster::fill(
-            target,
+            mut target,
             tex,
             sh,
             Raster::project(a, halfW, halfH),
@@ -380,7 +380,7 @@ pub class Raster {
         b : ClipVertex,
         c : ClipVertex
     ) : void {
-        Raster::emit(target, tex, sh, a, Raster::crossing(a, b), Raster::crossing(c, a));
+        Raster::emit(mut target, tex, sh, a, Raster::crossing(a, b), Raster::crossing(c, a));
     }
 
     /**
@@ -397,8 +397,8 @@ pub class Raster {
     ) : void {
         let bc = Raster::crossing(b, c);
         let ca = Raster::crossing(a, c);
-        Raster::emit(target, tex, sh, a, b, bc);
-        Raster::emit(target, tex, sh, a, bc, ca);
+        Raster::emit(mut target, tex, sh, a, b, bc);
+        Raster::emit(mut target, tex, sh, a, bc, ca);
     }
 
     /**
@@ -412,7 +412,7 @@ pub class Raster {
      * both, by construction.
      */
     pub(file) static fn nearMask(a : ClipVertex, b : ClipVertex, c : ClipVertex) : i32 {
-        let mut mask : i32 = 0;
+        var mask : i32 = 0;
         if (a.visible()) {
             mask |= 1;
         }
@@ -445,25 +445,25 @@ pub class Raster {
     ) : void {
         match Raster::nearMask(v0, v1, v2) {
             0b111 => {
-                Raster::emit(target, tex, sh, v0, v1, v2);
+                Raster::emit(mut target, tex, sh, v0, v1, v2);
             },
             0b001 => {
-                Raster::clipOne(target, tex, sh, v0, v1, v2);
+                Raster::clipOne(mut target, tex, sh, v0, v1, v2);
             },
             0b010 => {
-                Raster::clipOne(target, tex, sh, v1, v2, v0);
+                Raster::clipOne(mut target, tex, sh, v1, v2, v0);
             },
             0b100 => {
-                Raster::clipOne(target, tex, sh, v2, v0, v1);
+                Raster::clipOne(mut target, tex, sh, v2, v0, v1);
             },
             0b110 => {
-                Raster::clipTwo(target, tex, sh, v1, v2, v0);
+                Raster::clipTwo(mut target, tex, sh, v1, v2, v0);
             },
             0b101 => {
-                Raster::clipTwo(target, tex, sh, v2, v0, v1);
+                Raster::clipTwo(mut target, tex, sh, v2, v0, v1);
             },
             0b011 => {
-                Raster::clipTwo(target, tex, sh, v0, v1, v2);
+                Raster::clipTwo(mut target, tex, sh, v0, v1, v2);
             },
             _ => {
                 // `0b000` — nothing is in front of the plane. The mask is

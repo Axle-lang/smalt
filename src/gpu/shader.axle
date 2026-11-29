@@ -26,7 +26,7 @@
 // built-in shading and a Background or Pass is not drawn.
 
 /** Where a shader runs. */
-pub enum ShaderKind : i8 {
+pub enum ShaderKind as i8 {
     /** The stages of `Scene::add` draws. */
     Mesh = 0,
 

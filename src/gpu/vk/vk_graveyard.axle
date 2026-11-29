@@ -178,13 +178,13 @@ pub(crate) class VkGraveyard {
             mapped: 0,
         };
         if (kind == GRAVE_BUFFER) {
-            VkMem::destroyBuffer(ctx, heap, GpuBuffer {
+            VkMem::destroyBuffer(ctx, mut heap, GpuBuffer {
                 buffer: handle,
                 alloc: alloc,
                 size: alloc.size,
             });
         } else if (kind == GRAVE_IMAGE) {
-            VkMem::destroyImage(ctx, heap, GpuImage { image: handle, alloc: alloc });
+            VkMem::destroyImage(ctx, mut heap, GpuImage { image: handle, alloc: alloc });
         } else if (kind == GRAVE_VIEW) {
             ctx.table.destroyImageView(ctx.device, handle);
         } else if (kind == GRAVE_SAMPLER) {
@@ -210,11 +210,11 @@ pub(crate) class VkGraveyard {
         pool : i64,
         completed : i64
     ) : void {
-        let mut kept : i32 = 0;
+        var kept : i32 = 0;
         for (i of 0..self.count) {
             let k : i64 = i as i64;
             if (self.born[k] - 1 <= completed) {
-                self.destroyOne(ctx, heap, pool, i);
+                self.destroyOne(ctx, mut heap, pool, i);
             } else {
                 if (kept != i) {
                     let d : i64 = kept as i64;
@@ -234,7 +234,7 @@ pub(crate) class VkGraveyard {
     /** Destroy everything at once. Only after the device has gone idle. */
     pub(crate) fn flush(mut self, ctx : VkContext, mut heap : GpuHeap, pool : i64) : void {
         for (i of 0..self.count) {
-            self.destroyOne(ctx, heap, pool, i);
+            self.destroyOne(ctx, mut heap, pool, i);
         }
         self.count = 0;
     }

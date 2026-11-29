@@ -36,7 +36,7 @@ pub(crate) class SysDir {
         let data : Blob = new Blob(DIR_FIND_BYTES);
         let find : ptr = FindFirstFileW(pattern.at(), data.at());
         if (Raw::addr(find) != -1) {
-            let mut more : bool = true;
+            var more : bool = true;
             while (more) {
                 if ((Raw::i32At(data.at(), 0) & DIR_ATTRIBUTE_DIRECTORY) != 0) {
                     let name : string = SysDir::nameOf(data.at());
@@ -56,13 +56,13 @@ pub(crate) class SysDir {
     /** The UTF-8 text of the NUL-terminated UTF-16 `cFileName` of the record at `record`. */
     fn nameOf(record : ptr) : string {
         let text : StringBuilder = new StringBuilder();
-        let mut i : i64 = 0;
+        var i : i64 = 0;
         while (i < DIR_FIND_NAME_UNITS) {
             let unit : i32 = Raw::u16At(record, DIR_FIND_NAME + i * 2);
             if (unit == 0) {
                 break;
             }
-            let mut point : i32 = unit;
+            var point : i32 = unit;
             let isHigh : bool = unit >= 0xD800 && unit <= 0xDBFF;
             if (isHigh && i + 1 < DIR_FIND_NAME_UNITS) {
                 let low : i32 = Raw::u16At(record, DIR_FIND_NAME + (i + 1) * 2);

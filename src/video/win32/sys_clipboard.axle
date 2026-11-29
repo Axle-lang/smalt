@@ -40,7 +40,7 @@ class SysClipboard {
         if (!openClipboard(win.handle())) {
             return "";
         }
-        let mut text : string = "";
+        var text : string = "";
         let handle : ptr = GetClipboardData(CF_UNICODETEXT);
         if (!Raw::isNil(handle)) {
             let units : i64 = GlobalSize(handle) / 2;
