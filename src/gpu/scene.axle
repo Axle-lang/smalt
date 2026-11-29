@@ -287,7 +287,7 @@ pub class Scene {
 
     /** Record the backend slots the renderer resolved for the background. */
     pub(crate) fn bindBackground(mut self, slots : DrawSlots) : void {
-        let mut b : PassItem = self.back;
+        var b : PassItem = copy self.back;
         b.shaderSlot = slots.shader;
         b.texSlot = slots.tex;
         self.back = b;
@@ -308,7 +308,7 @@ pub class Scene {
         if (i < 0 || i >= self.passN) {
             return;
         }
-        let mut p : PassItem = self.passes[i as i64];
+        var p : PassItem = copy self.passes[i as i64];
         p.shaderSlot = slots.shader;
         p.texSlot = slots.tex;
         self.passes[i as i64] = p;
@@ -384,7 +384,7 @@ pub class Scene {
             return false;
         }
         let bigger : i32 = (self.cap * 2).min(Scene::MAX_DRAWS);
-        let mut items : DrawItem[] = new DrawItem[bigger as i64];
+        var items : DrawItem[] = new DrawItem[bigger as i64];
         let order : i32[] = new i32[bigger as i64];
         let spare : i32[] = new i32[bigger as i64];
         for (i of 0..self.count) {
@@ -543,7 +543,7 @@ pub class Scene {
         if (i < 0 || i >= self.count) {
             return;
         }
-        let mut it : DrawItem = self.items[i as i64];
+        var it : DrawItem = copy self.items[i as i64];
         it.meshSlot = slots.mesh;
         it.texSlot = slots.tex;
         it.shaderSlot = slots.shader;
@@ -575,9 +575,9 @@ pub class Scene {
      */
     pub(crate) fn prepare(mut self) : void {
         let n : i32 = self.count;
-        let mut k : i32 = 0;
+        var k : i32 = 0;
         for (i of 0..n) {
-            let mut it : DrawItem = self.items[i as i64];
+            var it : DrawItem = copy self.items[i as i64];
             let dx : f64 = it.centre.x - self.eyePos.x;
             let dy : f64 = it.centre.y - self.eyePos.y;
             let dz : f64 = it.centre.z - self.eyePos.z;
@@ -606,10 +606,10 @@ pub class Scene {
      * ended in `spare`.
      */
     pub(file) fn sortBlended(mut self, lo : i32, hi : i32) : void {
-        let mut width : i32 = 1;
-        let mut inOrder : bool = true;
+        var width : i32 = 1;
+        var inOrder : bool = true;
         while (lo + width < hi) {
-            let mut start : i32 = lo;
+            var start : i32 = lo;
             while (start < hi) {
                 let mid : i32 = (start + width).min(hi);
                 let end : i32 = (start + width * 2).min(hi);
@@ -632,11 +632,11 @@ pub class Scene {
      * winning ties so equal depths keep their order.
      */
     pub(file) fn mergeInto(mut self, fromOrder : bool, a : i32, mid : i32, end : i32) : void {
-        let mut i : i32 = a;
-        let mut j : i32 = mid;
+        var i : i32 = a;
+        var j : i32 = mid;
         for (k of a..end) {
-            let mut left : i32 = -1;
-            let mut right : i32 = -1;
+            var left : i32 = -1;
+            var right : i32 = -1;
             if (i < mid) {
                 left = self.runAt(fromOrder, i);
             }
@@ -645,7 +645,7 @@ pub class Scene {
             }
             let takeLeft : bool = j >= end
                 || (i < mid && !(self.items[left as i64].depth < self.items[right as i64].depth));
-            let mut pick : i32 = right;
+            var pick : i32 = right;
             if (takeLeft) {
                 pick = left;
                 i += 1;

@@ -72,15 +72,15 @@ fn run() : i32 ! PlatformError {
     let groundMaterial = Material::textured();
     device.setLight(DirectionalLight::noon());
 
-    let mut running = true;
-    let mut looking = false;
-    let mut spin : f64 = 0.0;
+    var running = true;
+    var looking = false;
+    var spin : f64 = 0.0;
     let pacer = new FramePacer(FRAME_RATE);
-    let mut sinceTitle : f64 = 0.0;
+    var sinceTitle : f64 = 0.0;
 
     while (running) {
-        let dt = pacer.tick(clock);
-        events.pump(win, clock);
+        let dt = pacer.tick(mut clock);
+        events.pump(mut win, mut clock);
         while (events.hasNext()) {
             let e = events.next();
             match e.kind {
@@ -110,7 +110,7 @@ fn run() : i32 ! PlatformError {
                 -(events.mouseDY() as f64) * LOOK_SPEED
             );
         }
-        walk(camera, events, dt);
+        walk(mut camera, events, dt);
 
         spin += dt * 0.7;
         sinceTitle += dt;
@@ -143,7 +143,7 @@ fn walk(mut camera : Camera, events : Events, dt : f64) : void {
     let step = WALK_SPEED * dt;
     let forward = camera.forward();
     let right = camera.right();
-    let mut move = Vec3d::zero();
+    var move = Vec3d::zero();
 
     if (events.isKeyDown(Scancode::W)) {
         move = move.plus(forward);

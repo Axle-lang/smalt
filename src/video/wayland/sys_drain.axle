@@ -79,7 +79,7 @@ class SysDrain {
             let st : ptr<WlWinState> = winState(win) as ptr<WlWinState>;
             bindInput(winApp(win) as ptr<WlApp>, st);
             readAvailable(scratch, st, 0);
-            drainRing(st, stamp, queue, keys, mouse);
+            drainRing(st, stamp, mut queue, mut keys, mut mouse);
             if ((*st).cursorDirty != 0) {
                 applyCursor(winApp(win) as ptr<WlApp>, st);
             }

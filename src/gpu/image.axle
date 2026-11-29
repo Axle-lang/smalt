@@ -204,7 +204,7 @@ pub class Image {
      * an untextured draw binds.
      */
     pub static fn solid(argb : i32) : Image {
-        let mut img = new Image(1, 1, 1);
+        var img = new Image(1, 1, 1);
         img.fill(argb);
         return img;
     }
@@ -214,7 +214,7 @@ pub class Image {
      * byte set to 255.
      */
     pub static fn fromTexture(t : Texture) : Image {
-        let mut img = new Image(t.width(), t.height(), 1);
+        var img = new Image(t.width(), t.height(), 1);
         for (y of 0..t.height()) {
             for (x of 0..t.width()) {
                 img.put(x, y, 0, Image::OPAQUE | (t.texel(x, y) & 0xFFFFFF));
@@ -236,7 +236,7 @@ pub class Image {
     pub static fn fromStrip(strip : Image, tile : i32) : Image {
         let side : i32 = tile.max(1);
         let count : i32 = (strip.height() / side).max(1).min(Image::MAX_LAYERS);
-        let mut img = new Image(side, side, count);
+        var img = new Image(side, side, count);
         for (l of 0..count) {
             for (y of 0..side) {
                 for (x of 0..side) {
@@ -249,8 +249,8 @@ pub class Image {
 
     /** Mip levels a `w` x `h` image has: floor(log2(max)) + 1. */
     pub static fn mipLevels(w : i32, h : i32) : i32 {
-        let mut m : i32 = w.max(h).max(1);
-        let mut levels : i32 = 1;
+        var m : i32 = w.max(h).max(1);
+        var levels : i32 = 1;
         while (m > 1) {
             m = m / 2;
             levels += 1;
@@ -260,7 +260,7 @@ pub class Image {
 
     /** A side of `side` texels at mip level `m`: halved `m` times, at least 1. */
     pub static fn levelSide(side : i32, m : i32) : i32 {
-        let mut s : i32 = side.max(1);
+        var s : i32 = side.max(1);
         for (i of 0..m) {
             s = (s / 2).max(1);
         }
@@ -269,7 +269,7 @@ pub class Image {
 
     /** Words in mip levels 1 .. `levels - 1`, every layer. */
     pub fn mipTailWords(self, levels : i32) : i64 {
-        let mut total : i64 = 0;
+        var total : i64 = 0;
         for (m of 1..levels) {
             let lw : i64 = Image::levelSide(self.w, m) as i64;
             let lh : i64 = Image::levelSide(self.h, m) as i64;
@@ -283,7 +283,7 @@ pub class Image {
         if (count <= 0) {
             return 0.0;
         }
-        let mut pass : i64 = 0;
+        var pass : i64 = 0;
         for (i of 0..count) {
             if (((words[start + i] >>> 24) & 0xFF) >= cut) {
                 pass += 1;
@@ -300,7 +300,7 @@ pub class Image {
         cut : i32,
         s : f64
     ) : f64 {
-        let mut pass : i64 = 0;
+        var pass : i64 = 0;
         for (i of 0..count) {
             let a : f64 = (((words[start + i] >>> 24) & 0xFF) as f64) * s;
             if (a.min(255.0) >= (cut as f64)) {
@@ -327,12 +327,12 @@ pub class Image {
         let tail : i32[] = new i32[self.mipTailWords(levels).max(1)];
         let lin : f64[] = Image::decodeTable(srgb);
         let cut : i32 = (cutout.max(0.0).min(1.0) * 255.0 + 0.5).floorToInt() as i32;
-        let mut at : i64 = 0;
+        var at : i64 = 0;
         // Level by level, each layer read from the level above: level 0 is `words`,
         // every later one is the part of `tail` written the step before.
-        let mut srcAt : i64 = 0;
-        let mut sw : i32 = self.w;
-        let mut sh : i32 = self.h;
+        var srcAt : i64 = 0;
+        var sw : i32 = self.w;
+        var sh : i32 = self.h;
         for (m of 1..levels) {
             let dw : i32 = Image::levelSide(self.w, m);
             let dh : i32 = Image::levelSide(self.h, m);
@@ -342,7 +342,7 @@ pub class Image {
             for (l of 0..self.layers) {
                 let src : i64 = srcAt + (l as i64) * srcPlane;
                 let dst : i64 = levelAt + (l as i64) * dstPlane;
-                let mut from : MipPlane = MipPlane { words: tail, at: src, w: sw, h: sh };
+                var from : MipPlane = MipPlane { words: tail, at: src, w: sw, h: sh };
                 if (m == 1) {
                     from = MipPlane { words: self.words, at: src, w: sw, h: sh };
                 }
@@ -354,7 +354,7 @@ pub class Image {
                         self.layerWords(),
                         cut
                     );
-                    Image::keepCoverage(tail, dst, dstPlane, cut, want);
+                    Image::keepCoverage(mut tail, dst, dstPlane, cut, want);
                 }
             }
             at = levelAt + dstPlane * (self.layers as i64);
@@ -373,7 +373,7 @@ pub class Image {
         if (!srgb) {
             return [0.0];
         }
-        let mut t : f64[] = new f64[256];
+        var t : f64[] = new f64[256];
         for (i of 0..256) {
             let s : f64 = (i as f64) / 255.0;
             if (s <= 0.04045) {
@@ -388,7 +388,7 @@ pub class Image {
     /** Linear light back to an sRGB byte. */
     pub(file) static fn encodeByte(x : f64) : i32 {
         let c : f64 = x.max(0.0).min(1.0);
-        let mut s : f64 = c * 12.92;
+        var s : f64 = c * 12.92;
         if (c > 0.0031308) {
             s = 1.055 * c.pow(1.0 / 2.4) - 0.055;
         }
@@ -402,18 +402,18 @@ pub class Image {
      */
     pub(file) static fn downsample(src : MipPlane, mut dst : MipPlane, lin : f64[]) : void {
         if (lin.length == 256) {
-            Image::downsampleLinear(src, dst, lin);
+            Image::downsampleLinear(src, mut dst, lin);
             return;
         }
         for (y of 0..dst.h) {
             for (x of 0..dst.w) {
-                let mut r : i64 = 0;
-                let mut g : i64 = 0;
-                let mut b : i64 = 0;
-                let mut a : i64 = 0;
-                let mut pr : i64 = 0;
-                let mut pg : i64 = 0;
-                let mut pb : i64 = 0;
+                var r : i64 = 0;
+                var g : i64 = 0;
+                var b : i64 = 0;
+                var a : i64 = 0;
+                var pr : i64 = 0;
+                var pg : i64 = 0;
+                var pb : i64 = 0;
                 for (k of 0..4) {
                     let t : i32 = src.texel(x * 2 + (k & 1), y * 2 + (k >> 1));
                     let ta : i64 = ((t >>> 24) & 0xFF) as i64;
@@ -440,7 +440,7 @@ pub class Image {
                     b = (b + 2) / 4;
                 }
                 let alpha : i64 = (a + 2) / 4;
-                putTexel(dst, x, y, Image::pack(r as i32, g as i32, b as i32, alpha as i32));
+                putTexel(mut dst, x, y, Image::pack(r as i32, g as i32, b as i32, alpha as i32));
             }
         }
     }
@@ -449,13 +449,13 @@ pub class Image {
     pub(file) static fn downsampleLinear(src : MipPlane, mut dst : MipPlane, lin : f64[]) : void {
         for (y of 0..dst.h) {
             for (x of 0..dst.w) {
-                let mut r : f64 = 0.0;
-                let mut g : f64 = 0.0;
-                let mut b : f64 = 0.0;
-                let mut pr : f64 = 0.0;
-                let mut pg : f64 = 0.0;
-                let mut pb : f64 = 0.0;
-                let mut a : i64 = 0;
+                var r : f64 = 0.0;
+                var g : f64 = 0.0;
+                var b : f64 = 0.0;
+                var pr : f64 = 0.0;
+                var pg : f64 = 0.0;
+                var pb : f64 = 0.0;
+                var a : i64 = 0;
                 for (k of 0..4) {
                     let t : i32 = src.texel(x * 2 + (k & 1), y * 2 + (k >> 1));
                     let ta : i64 = ((t >>> 24) & 0xFF) as i64;
@@ -486,7 +486,7 @@ pub class Image {
                     Image::encodeByte(b),
                     alpha as i32
                 );
-                putTexel(dst, x, y, word);
+                putTexel(mut dst, x, y, word);
             }
         }
     }
@@ -503,8 +503,8 @@ pub class Image {
         cut : i32,
         want : f64
     ) : void {
-        let mut lo : f64 = 0.0;
-        let mut hi : f64 = 4.0;
+        var lo : f64 = 0.0;
+        var hi : f64 = 4.0;
         for (step of 0..12) {
             let mid : f64 = (lo + hi) * 0.5;
             if (Image::scaledCoverage(words, start, count, cut, mid) < want) {
@@ -523,7 +523,7 @@ pub class Image {
 
     /** Layer `layer` as a CPU texture, alpha dropped — what the software device samples. */
     pub fn toTexture(self, layer : i32) : Texture {
-        let mut t = new Texture(self.w, self.h);
+        var t = new Texture(self.w, self.h);
         let l : i32 = layer.max(0).min(self.layers - 1);
         for (y of 0..self.h) {
             for (x of 0..self.w) {

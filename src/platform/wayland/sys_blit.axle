@@ -72,7 +72,7 @@ pub(crate) class SysBlit : Closeable {
     constructor() {
         unsafe {
             Raw::clear(self.info.at(), sizeof<WlBlitHeader>());
-            let mut header : ptr<WlBlitHeader> = self.info.at() as ptr<WlBlitHeader>;
+            var header : ptr<WlBlitHeader> = self.info.at() as ptr<WlBlitHeader>;
             (*header).format = BLIT_FORMAT;
         }
     }
@@ -98,7 +98,7 @@ pub(crate) class SysBlit : Closeable {
      */
     pub(crate) fn describe(mut self, w : i32, h : i32) : void {
         unsafe {
-            let mut header : ptr<WlBlitHeader> = self.info.at() as ptr<WlBlitHeader>;
+            var header : ptr<WlBlitHeader> = self.info.at() as ptr<WlBlitHeader>;
             (*header).width = w;
             (*header).height = h;
             (*header).stride = w * (WL_PIXEL_BYTES as i32);
@@ -120,7 +120,7 @@ pub(crate) class SysBlit : Closeable {
         }
         unsafe {
             let target : ptr<WlDrawable> = surface as ptr<WlDrawable>;
-            if (!ensureBuffers(target, self.args, dstW, dstH)) {
+            if (!ensureBuffers(target, mut self.args, dstW, dstH)) {
                 return;
             }
             self.describe(dstW, dstH);
@@ -146,7 +146,7 @@ pub(crate) class SysBlit : Closeable {
                 }
             }
             staleClear(target, index);
-            commitFrame(target, self.args, index);
+            commitFrame(target, mut self.args, index);
         }
     }
 
@@ -194,7 +194,7 @@ pub(crate) class SysBlit : Closeable {
         }
         unsafe {
             let target : ptr<WlDrawable> = surface as ptr<WlDrawable>;
-            if (!ensureBuffers(target, self.args, dstW, dstH)) {
+            if (!ensureBuffers(target, mut self.args, dstW, dstH)) {
                 return;
             }
             self.describe(dstW, dstH);
@@ -208,10 +208,10 @@ pub(crate) class SysBlit : Closeable {
             let slot : ptr<WlSlot> = slotAt(target, index);
 
             // The rectangle to copy: this frame's, and what the buffer is behind by.
-            let mut cx0 : i32 = x0;
-            let mut cy0 : i32 = y0;
-            let mut cx1 : i32 = x1;
-            let mut cy1 : i32 = y1;
+            var cx0 : i32 = x0;
+            var cy0 : i32 = y0;
+            var cx1 : i32 = x1;
+            var cy1 : i32 = y1;
             if ((*slot).dirtyW > 0 && (*slot).dirtyH > 0) {
                 cx0 = cx0.min((*slot).dirtyX);
                 cy0 = cy0.min((*slot).dirtyY);
@@ -238,7 +238,7 @@ pub(crate) class SysBlit : Closeable {
                 }
             }
             staleClear(target, index);
-            commitRegion(target, self.args, index, x0, y0, x1 - x0, y1 - y0);
+            commitRegion(target, mut self.args, index, x0, y0, x1 - x0, y1 - y0);
         }
     }
 

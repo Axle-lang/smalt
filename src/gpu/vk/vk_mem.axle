@@ -46,7 +46,7 @@ use crate::sys::vk::vk_types::{
 };
 
 /** What a buffer is for, which decides the memory behind it (see the module header). */
-pub(crate) enum MemUse : i8 {
+pub(crate) enum MemUse as i8 {
     /** Written and read by the GPU only: device-local, not mapped. */
     Device = 0,
 
@@ -122,11 +122,11 @@ pub(crate) class VkMem {
         if (size <= 0) {
             return GpuBuffer::none();
         }
-        let mut info : VkBufferCreateInfo = VkInit::bufferCreateInfo();
+        var info : VkBufferCreateInfo = VkInit::bufferCreateInfo();
         info.size = size;
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        let mut r : i32 = ctx.table.createBuffer(ctx.device, info, Raw::at(ctx.scratch));
+        var r : i32 = ctx.table.createBuffer(ctx.device, info, Raw::at(ctx.scratch));
         if (!VkErr::ok(r)) {
             return GpuBuffer::none();
         }
@@ -137,9 +137,9 @@ pub(crate) class VkMem {
         let align : i64 = Mem::qwordAt(req, VKO_MEMORY_REQUIREMENTS_ALIGNMENT);
         let bits : i32 = Mem::dwordAt(req, VKO_MEMORY_REQUIREMENTS_MEMORY_TYPE_BITS);
 
-        let mut alloc : HeapAlloc = HeapAlloc::none();
+        var alloc : HeapAlloc = HeapAlloc::none();
         if (kind == MemUse::Device) {
-            let mut local : i32 = heap.pick(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+            var local : i32 = heap.pick(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
             if (local < 0) {
                 local = heap.pick(bits, 0, 0);
             }
@@ -149,7 +149,7 @@ pub(crate) class VkMem {
         } else {
             let both : i32 = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                 | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            let mut first : i32 = -1;
+            var first : i32 = -1;
             if (kind == MemUse::Stream) {
                 first = heap.pick(bits, both | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
             } else {
@@ -210,7 +210,7 @@ pub(crate) class VkMem {
         layers : i32,
         usage : i32
     ) : GpuImage {
-        let mut info : VkImageCreateInfo = VkInit::imageCreateInfo();
+        var info : VkImageCreateInfo = VkInit::imageCreateInfo();
         info.imageType = VK_IMAGE_TYPE_2D;
         info.format = format;
         info.extent = VkExtent3D { width: w, height: h, depth: 1 };
@@ -221,7 +221,7 @@ pub(crate) class VkMem {
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        let mut r : i32 = ctx.table.createImage(ctx.device, info, Raw::at(ctx.scratch));
+        var r : i32 = ctx.table.createImage(ctx.device, info, Raw::at(ctx.scratch));
         if (!VkErr::ok(r)) {
             return GpuImage::none();
         }
@@ -232,11 +232,11 @@ pub(crate) class VkMem {
         let align : i64 = Mem::qwordAt(req, VKO_MEMORY_REQUIREMENTS_ALIGNMENT);
         let bits : i32 = Mem::dwordAt(req, VKO_MEMORY_REQUIREMENTS_MEMORY_TYPE_BITS);
 
-        let mut local : i32 = heap.pick(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        var local : i32 = heap.pick(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
         if (local < 0) {
             local = heap.pick(bits, 0, 0);
         }
-        let mut alloc : HeapAlloc = HeapAlloc::none();
+        var alloc : HeapAlloc = HeapAlloc::none();
         if (local >= 0) {
             alloc = heap.alloc(ctx, local, 0, need, align);
         }
@@ -279,7 +279,7 @@ pub(crate) class VkMem {
         mips : i32,
         layers : i32
     ) : i64 {
-        let mut info : VkImageViewCreateInfo = VkInit::imageViewCreateInfo();
+        var info : VkImageViewCreateInfo = VkInit::imageViewCreateInfo();
         info.image = image;
         info.viewType = viewType;
         info.format = format;

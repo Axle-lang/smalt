@@ -167,11 +167,11 @@ fn run() : i32 ! PlatformError {
     defer events.close();
 
     let smoke : bool = smokeRun();
-    let mut end : i32 = session(win, clock, events, chooseBackend(), smoke);
+    var end : i32 = session(mut win, mut clock, mut events, chooseBackend(), smoke);
     if (end == END_LOST) {
         // The documented answer to a lost GPU: drop the renderer, carry on with the CPU.
         println("the GPU was lost; carrying on with the CPU");
-        end = session(win, clock, events, Backend::Software, smoke);
+        end = session(mut win, mut clock, mut events, Backend::Software, smoke);
     }
     if (end == END_FAILED) {
         return 1;
@@ -201,12 +201,12 @@ fn session(
 
     // Geometry, built on the CPU and uploaded once. Handles, not objects: the renderer
     // owns what is on the GPU.
-    let mut cube = gfx.uploadMesh(MeshBuilder::fromMesh(Primitives::cube(1.6)));
+    var cube = gfx.uploadMesh(MeshBuilder::fromMesh(Primitives::cube(1.6)));
     let ground = gfx.uploadMesh(MeshBuilder::fromMesh(Primitives::ground(24.0, 12.0)));
     let wall = gfx.uploadMesh(coloredWall(-6.0));
     let pane = gfx.uploadMesh(MeshBuilder::fromMesh(Primitives::ground(2.5, 1.0)));
 
-    let mut crate1 = gfx.uploadTexture(crateImage(), SamplerDesc { nearest: true, anisotropy: 8 });
+    var crate1 = gfx.uploadTexture(crateImage(), SamplerDesc { nearest: true, anisotropy: 8 });
     let tiles = gfx.uploadTexture(Image::fromTexture(Texture::checker(
         128,
         2,
@@ -220,7 +220,7 @@ fn session(
         println("  (some of the scene could not be uploaded; it is drawn without it)");
     }
 
-    let mut glass = Material::matte(Color::rgb(0.35, 0.6, 1.0));
+    var glass = Material::matte(Color::rgb(0.35, 0.6, 1.0));
     glass.opacity = 0.45;
     glass.cullBackface = false;
     let cubeMaterial = Material::glossy(0.35, 48.0);
@@ -235,17 +235,17 @@ fn session(
     let scene = new Scene(64);
     let ui = BitmapFont::baked(Face::Ui);
     let pacer = new FramePacer(FRAME_RATE);
-    let mut running = true;
-    let mut looking = false;
-    let mut reload = false;
-    let mut spin : f64 = 0.0;
-    let mut frames : i32 = 0;
-    let mut captureFails : i32 = 0;
-    let mut shownCount : i32 = 0;
+    var running = true;
+    var looking = false;
+    var reload = false;
+    var spin : f64 = 0.0;
+    var frames : i32 = 0;
+    var captureFails : i32 = 0;
+    var shownCount : i32 = 0;
 
     while (running) {
-        let dt = pacer.tick(clock);
-        events.pump(win, clock);
+        let dt = pacer.tick(mut clock);
+        events.pump(mut win, mut clock);
         while (events.hasNext()) {
             let e = events.next();
             match e.kind {
@@ -277,7 +277,7 @@ fn session(
                 -(events.mouseDY() as f64) * LOOK_SPEED
             );
         }
-        walk(camera, events, dt);
+        walk(mut camera, events, dt);
         spin += dt * 0.7;
 
         // Released while the last frames that drew them may still be on the GPU, and
@@ -319,7 +319,7 @@ fn session(
             gfx.captureNext();
         }
         if (!win.minimised()) {
-            if (gfx.render(scene, win)) {
+            if (gfx.render(mut scene, win)) {
                 shownCount += 1;
             } else if (gfx.isLost()) {
                 return END_LOST;
@@ -339,14 +339,14 @@ fn session(
 
     // The teardown a program can get wrong: a second close is harmless, and a closed
     // renderer refuses everything instead of touching what it gave back.
-    let mut fails : i32 = captureFails;
+    var fails : i32 = captureFails;
     if (shownCount == 0) {
         println("smoke: no frame was shown");
         fails += 1;
     }
     gfx.close();
     gfx.close();
-    if (gfx.render(scene, win)) {
+    if (gfx.render(mut scene, win)) {
         println("smoke: a closed renderer drew a frame");
         fails += 1;
     }
@@ -370,7 +370,7 @@ fn checkCapture(px : FramePixels) : i32 {
         println("smoke: the captured frame is empty");
         return 1;
     }
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
     let panel : i32 = px.frame().at(14, 14);
     if (panel != C_PANEL) {
         println("smoke: the captured panel reads ${panel}, not ${C_PANEL}");
@@ -400,7 +400,7 @@ fn walk(mut camera : Camera, events : Events, dt : f64) : void {
     let step = WALK_SPEED * dt;
     let forward = camera.forward();
     let right = camera.right();
-    let mut move = Vec3d::zero();
+    var move = Vec3d::zero();
 
     if (events.isKeyDown(Scancode::W)) {
         move = move.plus(forward);

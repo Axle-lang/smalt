@@ -28,17 +28,19 @@ already in the source; follow the reference and you will find it.
 There is one, and it is Vulkan 1.0. [`doc/GPU.md`](doc/GPU.md) is the design; this is the
 account of what it does not do.
 
-**It builds and runs on Windows.** With axle 0.22.0 every example builds, `examples/gpu_check`
-passes, and `gpu_cube --gpu --smoke` (and `--software --smoke`) draws, releases and re-uploads
-while frames are in flight, reads a frame back, and tears down — on a discrete GPU. The built-in
+**It builds and runs on Windows.** With axle 0.24.0 every example builds there. The runs that
+follow were made with an earlier compiler (0.22) and have not been repeated since the move to
+0.24: `examples/gpu_check` passed, and `gpu_cube --gpu --smoke` (and `--software --smoke`) drew,
+released and re-uploaded while frames were in flight, read a frame back, and tore down — on a
+discrete GPU. The built-in
 path ran once under the Khronos validation layer with synchronization checks without one
 message; the program shaders, passes, texture updates and read-back (`examples/gpu_shaders`,
 which checks the pixels it reads back) have not been run under it. Not established: that the
 built-in shading's picture is right (its pixels are read back, not asserted), that the committed
 SPIR-V is what the GLSL compiles to (`tools/build_shaders.sh` regenerates it), the sub-allocator
 under random traffic, a Vulkan run on Linux, and X11 / Wayland surface creation, which has never
-executed (the records' layouts are checked). The X11 build compiles every example and its headless
-checks pass on Linux.
+executed (the records' layouts are checked). The X11 port type-checks with 0.24.0
+(`axle check --deep --target x86_64-unknown-linux-gnu`, §1.4b); the statement that its headless checks pass on Linux dates from 0.22 and has not been repeated.
 
 What the GPU path does *not* have:
 
@@ -90,7 +92,21 @@ the rest would need).
 
 ### 1.4 Wayland, specifically
 
-**Status: it compiles with Axle 0.22.0 and has not been run.** `axle check --deep --target x86_64-unknown-linux-gnu` on `tools/wayland_check` passes (sema, then LLVM IR lowered and verified), checked from Windows: nothing has been linked against `libwayland` or opened on a compositor yet. CI reports the Wayland build without failing the run until it is green. Until it is, the X11 port is the one to use.
+**Status: it compiles with Axle 0.24.0 and has not been run.** `axle check --deep --target x86_64-unknown-linux-gnu` on `tools/wayland_check` passes (sema, then LLVM IR lowered and verified), checked from Windows: nothing has been linked against `libwayland` or opened on a compositor yet. CI reports the Wayland build without failing the run until it is green. On 0.24.0 all three ports type-check (§1.4b).
+
+### 1.4b Ports that write their window differently — settled in 0.24
+
+`showCursor`, `setShape`, `setText` and `drain` write the window in the X11 port (`pointerHidden`,
+`shape`, the cursor caches, the clipboard text, the event latches), which keeps its state in typed
+fields. Win32 and Wayland do the same work through a raw record or the OS, which 0.24's checker
+cannot see. 0.24 makes a write part of the call (E0798 without `mut` where the callee writes, E0795
+with it where it does not, E0281 on a declaration that never writes), and a function shared by three
+ports could not be spelled for all three. They are therefore methods of `SysWindow` (`showCursor`,
+`setCursorShape`, `setClipboardText`, `drain`): a method call carries no marker, X11 takes
+`mut self` and the other two `self`, and `Window` and `Events` call them once. No cost at run time:
+a direct call. `SysCursor::showCursor` and the others remain as the ports' own helpers.
+Checked: Windows runs `self_check` (0 failures) and `proc_check`; X11 and Wayland pass
+`axle check --deep` for Linux. Not run on Linux.
 
 The Wayland port is thinner than the X11 one, and each gap is an
 extension rather than a bug:
@@ -215,40 +231,27 @@ close the mixer.
 ## 2. What the language costs
 
 Every item here has been **run against the compiler**, not read off the
-documentation. Three entries in the first draft of this file were taken
+documentation. **They were re-run against Axle 0.24.0**, with throwaway programs for each, except
+§2.4, §2.8, §2.10, §2.11 and §2.14, which were not re-run and still describe 0.22. Six entries
+(§2.1, §2.2, §2.5, §2.7, §2.15, §2.16) no longer hold and now say what 0.24 does; two others
+changed in part (the `free` row of §2.3 and the float → int bullet of §2.13). Three entries in the first draft of this file were taken
 from prose — one from another program's comment — and all three were
 wrong; §2.7, §2.8 and §2.9 now say what actually happens, and say that
 they used to say otherwise. The probes are throwaway single-file programs;
 none is checked in, because what is worth keeping is the answer.
 
-### 2.1 A method must be declared before it is used, inside a `struct`
+### 2.1 A method used before it is declared, inside a `struct` — gone in 0.24
 
-A `struct` method calling a sibling declared **later in the same body**
-is rejected — and the diagnostic names neither the cause nor the method:
+On 0.22 a `struct` method calling a sibling declared **later in the same body** was rejected
+(E0006, naming neither the cause nor the method). On 0.24.0 it compiles and runs. The body of
+`src/render/frame.axle` is still ordered with `fillRect` above `fill` from that time; the order is
+no longer required.
 
-```rs
-pub struct Frame {
-    pub fn fill(self, packed : i32) : void {
-        self.fillRect(self.clipRect(), packed);   // E0006: expected 0, found 3
-    }
-    pub fn fillRect(self, r : Rect, packed : i32) : void { … }
-}
-```
+### 2.2 An empty struct literal — gone in 0.24
 
-Order the body so a method sits below what it calls. ★ `src/render/frame.axle`
-puts `fillRect` above `fill` for exactly this reason.
-
-Classes were fixed for this in 0.12.1 ("a method resolves wherever its
-class is declared"); structs appear not to have been.
-
-### 2.2 A struct literal cannot be empty
-
-Every field of `Mat4d` (calx's matrix) has a default, and `Mat4d { }` is still a parse
-error. One field has to be named:
-
-```rs
-return Mat4d { m00: 1.0 };   // the form that is accepted; calx's `Mat4d::identity()` names every cell instead
-```
+On 0.22 `Mat4d { }` was a parse error even when every field had a default, and one field had to be
+named. On 0.24.0 a struct whose fields all have defaults is built with `M { }`, checked and run.
+The code that names a field to dodge the old rule (`Mat4d { m00: 1.0 }`) is still valid.
 
 ### 2.3 Some ordinary names are reserved
 
@@ -259,7 +262,7 @@ saying it is taken:
 
 | Wanted | Is | Named instead |
 |---|---|---|
-| `BytePool::free()` | the old deallocator's name | `BytePool::spare()` |
+| `BytePool::free()` | the old deallocator's name — **no longer reserved on 0.24.0** (a method called `free` parses); the library keeps `spare` | `BytePool::spare()` |
 | `drop : extern "C" (…)` | the release statement | `drop_` |
 | `BitmapFont::of(face)` | `for (x **of** xs)` | `BitmapFont::baked(face)` |
 
@@ -270,16 +273,18 @@ to write; unambiguous to read. It is also why `Color` has both a struct
 form and a set of packed-integer statics rather than one type that could
 be used arithmetically in both.
 
-### 2.5 No custom iteration
+### 2.5 Custom iteration — available in 0.24
 
-`for (x of thing)` accepts a range or an array and nothing else (E0517).
-A container cannot be made iterable, which is why the event loop is:
+On 0.22 `for (x of thing)` accepted a range or an array and nothing else (E0517). On 0.24.0 a class
+that declares `hasNext() : bool` and `next() : T` is iterable (an `Iterator<T>`, checked and run
+with a three-element counter), and so is one with `nextSlot` / `elementAt`. The event loop is
+still written
 
 ```rs
 while (events.hasNext()) { let e = events.next(); … }
 ```
 
-and not `for (e of events)`.
+and not `for (e of events)`; whether `Events` should take the protocol has not been tried.
 
 ### 2.6 No default parameter values, and one constructor per class
 
@@ -304,23 +309,13 @@ tables in its constructor; `BitmapFont::baked(Face::Ui)` and
 other way round and every call site grew three arguments it did not
 mean.
 
-### 2.7 `@derive` on a `struct` is accepted and synthesises nothing
+### 2.7 `@derive` on a `struct` — works in 0.24
 
-This one is worse than being unsupported, which is why it is worth
-stating precisely. `@derive(Eq)` on a `struct` **compiles**:
-
-```rs
-@derive(Eq)
-struct P { x : i32; y : i32; }
-```
-
-and the method is not there — the call is `E0015: method equals not found
-on type P`, at the call site, with nothing pointing back at the
-annotation that promised it. On a class it works.
-
-`@derive` is also not available on a generic class. So `Vec3d`, `Mat4d`,
-`Rect` and every other value type here have hand-written comparisons or
-none.
+On 0.22 `@derive(Eq)` on a `struct` compiled and synthesised nothing (E0015 at the call site). On
+0.24.0 `a.equals(b)` exists on a struct deriving `Eq`: two structs differing in one field compare
+unequal and two equal ones compare equal, run. `@derive` on a generic class was not re-tried. The
+value types here (`Vec3d`, `Mat4d`, `Rect`) belong to calx or predate the fix, and were not
+changed.
 
 ### 2.8 A `Task<T>` in a field — what is actually true
 
@@ -405,8 +400,11 @@ Each of these is a deliberate language decision that shapes code here:
 - **Division by zero traps.** It does not produce an infinity. Calx's
   plain constructors answer the IEEE consequence (NaN) and its `…Checked` forms answer `null`; smalt's `Camera` uses the checked ones and
   falls back to the identity, and uses `Vec3d::normalizedOrZero` where a zero length must answer the zero vector.
-- **Float → int needs a named rounding.** `as` is rejected; write
-  `.round()`, `.floorToInt()`, `.truncToInt()` or `.ceilToInt()`.
+- **Float → int: name the rounding.** On 0.22 `as` was rejected. On 0.24.0 `2.7 as i32` compiles
+  and gives 2, so `as` truncates; the library still writes `.round()`, `.floorToInt()`,
+  `.truncToInt()` or `.ceilToInt()`, because the call says which rounding is meant.
+- **A lossy numeric conversion is never implicit** (0.24), and a float literal beside an `f32`
+  takes its width.
 - **Signed and unsigned do not mix**, and `-x` on an unsigned value is an
   error. Hence `Mem::udwordAt` beside `Mem::dwordAt`: the two readings of
   the same 32 bits are separate calls rather than a cast the caller has to
@@ -421,37 +419,19 @@ distinct declarations of the same name, and the linker is handed
 (`sys/wayland/wl_libc.axle`), and never both — only one port is active in
 a build.
 
-### 2.15 An array literal does not coerce in argument position
+### 2.15 An array literal in argument position — accepted in 0.24
 
-A `[…]` literal is a **fixed** `i32[N]`. It becomes a dynamic `i32[]`
-through a `let` with the type written, or through a `return` — and not
-through being passed:
+On 0.22 a `[…]` literal was a fixed `i32[N]` that did not become a dynamic `i32[]` when passed
+(E0001). On 0.24.0 `takes([1, 2, 3])` for `fn takes(t : i32[])` compiles and runs. `render::glyphs`
+still publishes its tables as functions returning `i32[]`, and `self_check` still binds a custom
+face's tables before `fromTables`; neither is required any more.
 
-```rs
-fn takes(t : i32[]) : void { }
+### 2.16 A `static` field initialised from a named constant — accepted in 0.24
 
-takes([1, 2, 3]);                    // E0001: expected i32[], found i32[3]
-let t : i32[] = [1, 2, 3];
-takes(t);                            // ✓
-```
-
-★ It is why `render::glyphs` publishes its tables as functions returning
-`i32[]` rather than as values, and why `self_check` binds a custom face's
-tables before handing them to `fromTables`.
-
-### 2.16 A `static` field must be a literal, not a named constant
-
-```rs
-const FIGURE_BYTES : i32 = 32;
-class Scratch {
-    pub(file) static HEADROOM : i32 = FIGURE_BYTES;   // E0720
-}
-```
-
-The diagnostic asks for "a literal (optionally negated)". So a constant
-derived from another is either a module-level `const` used directly, or a
-`static fn` — `AudioFormat::frameBytes()` is the second shape, and
-`io::fmt` takes the first after this rule was hit while fixing a bound.
+On 0.22 `static HEADROOM : i32 = FIGURE_BYTES;` was E0720 ("a literal, optionally negated"). On
+0.24.0 it compiles. `AudioFormat::frameBytes()` and the module-level `const` in `io::fmt` stay as
+they are. A **top-level** initialiser is still limited to constants (§2.12, E0720 again on a
+function call), and so is a **struct** field default (§2.6, E0760).
 
 ---
 
@@ -483,8 +463,9 @@ the window procedure.
 ### 3.2 Type-checked on every port, run on one
 
 `axle check --target …` and `axle ports` verify all three ports from any
-machine. The Win32 and X11 builds are clean; the Wayland one is not (§1.4). **The graphical paths have been run on Windows,
-and on Linux only through X11 under Xvfb; the headless checks (`self_check`, `gpu_check`) pass on both.**
+machine. On 0.24.0 all three ports are clean (§1.4b). **The graphical paths
+were run on Windows, and on Linux only through X11 under Xvfb; the headless checks (`self_check`, `gpu_check`)
+passed on both. Those runs predate 0.24 and have not been repeated.**
 
 The one addition where that gap matters is `Events::wait`:
 

@@ -11,7 +11,7 @@
 // game wants while the player types and an editor wants while the user does.
 
 /** What the pointer looks like over a window. */
-pub enum CursorShape : i8 {
+pub enum CursorShape as i8 {
     /** The desktop's ordinary pointer. */
     Arrow = 0,
 

@@ -19,6 +19,16 @@
 //   takeMinimiseEdge()    minimised()  — an edge, then the state
 //   selfCheck(w, h)       0 when the platform's event path works, else
 //                         which step of it did not
+//   showCursor(v) / setCursorShape(n) / setClipboardText(t) / drain(…)
+//                         the operations a port may carry out by writing
+//                         its window
+//
+// Those last four are methods, not functions handed a window, on purpose.
+// A function that writes its window argument is declared `mut` and every
+// call must say so; a method needs no marker at the call, so a port that
+// keeps its state in typed fields (X11) takes `mut self` and one that keeps
+// it behind a raw record or in the OS (Win32, Wayland) takes `self`, and the
+// one call in `Window` and `Events` serves all three.
 //
 // Every `take*` is a latch the reader clears, so an event that arrives
 // twice between two frames is reported once and a frame that runs long
@@ -41,6 +51,9 @@
 // they can resize — not a failure.
 
 use crate::core::error::PlatformError;
+use crate::core::event::EventQueue;
+use crate::core::keyboard::KeyboardState;
+use crate::core::mouse::MouseState;
 use crate::kernel::blob::Blob;
 use crate::kernel::raw::Raw;
 use crate::platform::x_surface::XSurface;
@@ -60,6 +73,9 @@ use crate::sys::x11_lib::{
 use crate::sys::x11_types::{
     MotifWmHints, XAnyEvent, XClientMessageEvent, XConfigureEvent, XSizeHints
 };
+use crate::video::sys_clipboard::SysClipboard;
+use crate::video::sys_cursor::SysCursor;
+use crate::video::sys_drain::SysDrain;
 use crate::video::cursor::CURSOR_SHAPE_COUNT;
 use crate::video::x11::shape_cursor::freeShapeCursors;
 use crate::video::x11::x_window_ops::{pinSize, registerCloseProtocol, removeDecorations, roundTrip};
@@ -195,7 +211,7 @@ pub(crate) class SysWindow : Closeable {
 
         self.gc = XCreateGC(app, self.window, 0, Raw::nil());
         unsafe {
-            let mut t : ptr<XSurface> = self.token.at() as ptr<XSurface>;
+            var t : ptr<XSurface> = self.token.at() as ptr<XSurface>;
             (*t).display = app;
             (*t).window = self.window;
             (*t).gc = self.gc;
@@ -254,6 +270,44 @@ pub(crate) class SysWindow : Closeable {
     pub(crate) fn setTitle(mut self, title : string) : void {
         XStoreName(self.display, self.window, title);
         XFlush(self.display);
+    }
+
+    /**
+     * Show or hide the pointer over this window, for relative-mouse mode.
+     *
+     * A method of the window rather than a function handed one, so each port says for itself whether
+     * it writes the window: X11 keeps the pointer state in its own fields and takes `mut self`, Win32
+     * and Wayland keep it outside the object and take `self`. A call needs no `mut` to be written
+     * either way.
+     */
+    pub(crate) fn showCursor(mut self, visible : bool) : void {
+        SysCursor::showCursor(mut self, visible);
+    }
+
+    /** Set the shape the pointer takes over this window — a `CursorShape`'s number. */
+    pub(crate) fn setCursorShape(mut self, shape : i32) : void {
+        SysCursor::setShape(mut self, shape);
+    }
+
+    /** Put `text` on the system clipboard, answering whether it was taken. */
+    pub(crate) fn setClipboardText(mut self, text : string) : bool {
+        return SysClipboard::setText(mut self, text);
+    }
+
+    /**
+     * Turn what the window system has sent since the last call into events, keys and mouse state.
+     *
+     * `scratch` is the caller's reusable block (`SysDrain::newScratch`).
+     */
+    pub(crate) fn drain(
+        mut self,
+        scratch : Blob,
+        stamp : i64,
+        mut queue : EventQueue,
+        mut keys : KeyboardState,
+        mut mouse : MouseState
+    ) : void {
+        SysDrain::drain(scratch, mut self, stamp, mut queue, mut keys, mut mouse);
     }
 
     /** Whether the user asked to close the window, clearing the request. */
@@ -339,7 +393,7 @@ pub(crate) class SysWindow : Closeable {
         let entryW = self.w;
         let entryH = self.h;
 
-        if (!roundTrip(self, scratch, X_CONFIGURE_NOTIFY, width, height)) {
+        if (!roundTrip(mut self, scratch, X_CONFIGURE_NOTIFY, width, height)) {
             return 1;
         }
         if (!self.takeResize()) {
@@ -349,20 +403,20 @@ pub(crate) class SysWindow : Closeable {
             return 2;
         }
 
-        if (!roundTrip(self, scratch, X_FOCUS_OUT, 0, 0)) {
+        if (!roundTrip(mut self, scratch, X_FOCUS_OUT, 0, 0)) {
             return 3;
         }
         if (!self.takeFocusEdge() || self.focused()) {
             return 3;
         }
-        if (!roundTrip(self, scratch, X_FOCUS_IN, 0, 0)) {
+        if (!roundTrip(mut self, scratch, X_FOCUS_IN, 0, 0)) {
             return 4;
         }
         if (!self.takeFocusEdge() || !self.focused()) {
             return 4;
         }
 
-        if (!roundTrip(self, scratch, X_CLIENT_MESSAGE, 0, 0)) {
+        if (!roundTrip(mut self, scratch, X_CLIENT_MESSAGE, 0, 0)) {
             return 5;
         }
         if (!self.takeClose()) {
@@ -394,7 +448,7 @@ pub(crate) class SysWindow : Closeable {
         self.h = entryH;
         self.pendingW = entryW;
         self.pendingH = entryH;
-        if (!roundTrip(self, scratch, X_CONFIGURE_NOTIFY, width, height)) {
+        if (!roundTrip(mut self, scratch, X_CONFIGURE_NOTIFY, width, height)) {
             return 7;
         }
         return 0;

@@ -52,7 +52,7 @@ class SysCursor {
         let block = new Blob(sizeof<POINT>());
         defer block.close();
         unsafe {
-            let mut point : ptr<POINT> = block.at() as ptr<POINT>;
+            var point : ptr<POINT> = block.at() as ptr<POINT>;
             (*point).x = x;
             (*point).y = y;
             if (ClientToScreen(win.handle(), point) != 0) {
@@ -87,7 +87,7 @@ class SysCursor {
      * the system does not ask again until the pointer next moves.
      */
     pub(crate) static fn setShape(win : SysWindow, shape : i32) : void {
-        let mut handle : ptr = Raw::nil();
+        var handle : ptr = Raw::nil();
         if (shape != CURSOR_HIDDEN) {
             handle = LoadCursorW(Raw::nil(), Raw::at(atomOf(shape)));
         }

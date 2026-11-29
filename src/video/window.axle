@@ -21,7 +21,6 @@
 use crate::core::error::PlatformError;
 use crate::video::cursor::CursorShape;
 use crate::video::sys_clipboard::SysClipboard;
-use crate::video::sys_cursor::SysCursor;
 use crate::video::sys_window::SysWindow;
 
 /**
@@ -95,7 +94,7 @@ pub class Window : Closeable {
 
     /** The flag word `desc` asks for. */
     pub static fn flagsOf(desc : WindowDesc) : i32 {
-        let mut flags : i32 = Window::NONE;
+        var flags : i32 = Window::NONE;
         if (desc.resizable) {
             flags |= Window::RESIZABLE;
         }
@@ -231,7 +230,7 @@ pub class Window : Closeable {
             return;
         }
         self.cursorNow = shape;
-        SysCursor::setShape(self.sys, shape as i32);
+        self.sys.setCursorShape(shape as i32);
     }
 
     /**
@@ -260,7 +259,7 @@ pub class Window : Closeable {
      * owns the selection, as those systems have it.
      */
     pub fn setClipboardText(mut self, text : string) : bool {
-        return SysClipboard::setText(self.sys, text);
+        return self.sys.setClipboardText(text);
     }
 
     /** The shape the pointer was last asked to take over this window. */

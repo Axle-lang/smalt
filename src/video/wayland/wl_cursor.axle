@@ -58,7 +58,7 @@ pub(crate) fn releaseKit(st : ptr<WlWinState>, mut args : WlArgs) : void {
         if (Raw::isNil((*st).cursorKit)) {
             return;
         }
-        let mut kit : ptr<WlCursorKit> = (*st).cursorKit as ptr<WlCursorKit>;
+        var kit : ptr<WlCursorKit> = (*st).cursorKit as ptr<WlCursorKit>;
         if (!Raw::isNil((*kit).buffers)) {
             for (i of 0..CURSOR_SHAPE_COUNT) {
                 let proxy : ptr = Raw::at(Raw::i64At((*kit).buffers, (i as i64) * KIT_SLOT_BYTES));
@@ -95,7 +95,7 @@ pub(crate) fn releaseKit(st : ptr<WlWinState>, mut args : WlArgs) : void {
 fn makeKit(app : ptr<WlApp>, st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCursorKit> {
     unsafe {
         let core : ptr<WlCore> = (*app).core as ptr<WlCore>;
-        let mut kit : ptr<WlCursorKit> = Raw::take(sizeof<WlCursorKit>()) as ptr<WlCursorKit>;
+        var kit : ptr<WlCursorKit> = Raw::take(sizeof<WlCursorKit>()) as ptr<WlCursorKit>;
         Raw::clear(kit as ptr, sizeof<WlCursorKit>());
         (*kit).fd = -1;
         (*st).cursorKit = kit as ptr;
@@ -111,21 +111,21 @@ fn makeKit(app : ptr<WlApp>, st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCu
             1
         );
         if (Raw::isNil((*kit).surface)) {
-            return refuse(st, args);
+            return refuse(st, mut args);
         }
 
         let bytes : i64 = (CURSOR_SHAPE_COUNT as i64) * CURSOR_ART_BYTES;
         let fd : i32 = memfdCreate("smalt-cursor", MFD_CLOEXEC);
         if (fd < 0) {
-            return refuse(st, args);
+            return refuse(st, mut args);
         }
         (*kit).fd = fd;
         if (ftruncate(fd, bytes) != 0) {
-            return refuse(st, args);
+            return refuse(st, mut args);
         }
         let mapping : ptr = mmap(Raw::nil(), bytes, PROT_READ_WRITE, MAP_SHARED, fd, 0);
         if (Raw::isNil(mapping)) {
-            return refuse(st, args);
+            return refuse(st, mut args);
         }
         (*kit).mapping = mapping;
         (*kit).mapBytes = bytes;
@@ -136,7 +136,7 @@ fn makeKit(app : ptr<WlApp>, st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCu
         args.set(2, bytes);
         (*kit).pool = args.send((*app).shm, WL_SHM_CREATE_POOL, (*core).shmPool, 1);
         if (Raw::isNil((*kit).pool)) {
-            return refuse(st, args);
+            return refuse(st, mut args);
         }
 
         let stride : i64 = (CURSOR_ART_SIDE as i64) * KIT_PIXEL_BYTES;
@@ -152,7 +152,7 @@ fn makeKit(app : ptr<WlApp>, st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCu
             args.set(5, WL_SHM_FORMAT_ARGB8888);
             let proxy : ptr = args.send((*kit).pool, WL_SHM_POOL_CREATE_BUFFER, (*core).buffer, 1);
             if (Raw::isNil(proxy)) {
-                return refuse(st, args);
+                return refuse(st, mut args);
             }
             Raw::putI64((*kit).buffers, (i as i64) * KIT_SLOT_BYTES, Raw::addr(proxy));
         }
@@ -162,7 +162,7 @@ fn makeKit(app : ptr<WlApp>, st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCu
 
 /** Take back a half-made kit and answer nil. */
 fn refuse(st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCursorKit> {
-    releaseKit(st, args);
+    releaseKit(st, mut args);
     unsafe {
         return Raw::nil() as ptr<WlCursorKit>;
     }
@@ -203,9 +203,9 @@ pub(crate) fn applyCursor(app : ptr<WlApp>, st : ptr<WlWinState>) : void {
             return;
         }
 
-        let mut kit : ptr<WlCursorKit> = (*st).cursorKit as ptr<WlCursorKit>;
+        var kit : ptr<WlCursorKit> = (*st).cursorKit as ptr<WlCursorKit>;
         if (Raw::isNil((*st).cursorKit)) {
-            kit = makeKit(app, st, args);
+            kit = makeKit(app, st, mut args);
             if (Raw::isNil(kit as ptr)) {
                 return;
             }

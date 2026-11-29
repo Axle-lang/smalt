@@ -45,7 +45,7 @@ fn sameVec(a : Vec3d, b : Vec3d) : bool {
 }
 
 fn main() : i32 {
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
 
     // A quaternion rotation must agree with the matrix rotation.
     let axis = Vec3d::make(0.3, 1.0, 0.2);
@@ -182,7 +182,7 @@ fn main() : i32 {
  * that a pacer which never sleeps fails them.
  */
 fn checkPacer() : i32 {
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
     let clock = new Clock();
     defer clock.close();
 
@@ -202,7 +202,7 @@ fn checkPacer() : i32 {
     // reports zero and returns immediately rather than sleeping a period
     // into a loop that has not drawn anything yet.
     let before = clock.micros();
-    let first = pacer.tick(clock);
+    let first = pacer.tick(mut clock);
     let firstCost = clock.micros() - before;
     if (first != 0.0) {
         println("FAIL the first tick reported ${first}s elapsed");
@@ -216,9 +216,9 @@ fn checkPacer() : i32 {
     // Then it paces. Nine periods are owed for ten ticks, and the last
     // delta must be about a period rather than about zero.
     let start = clock.micros();
-    let mut dt : f64 = 0.0;
+    var dt : f64 = 0.0;
     for (i of 1..CHECK_FRAMES) {
-        dt = pacer.tick(clock);
+        dt = pacer.tick(mut clock);
     }
     let span = clock.micros() - start;
     let owed = CHECK_PERIOD_US * ((CHECK_FRAMES - 1) as i64);
@@ -239,9 +239,9 @@ fn checkPacer() : i32 {
     // what it measures is the stall itself — which is longer than any
     // step a simulation may be handed in one go.
     let stalled = new FramePacer(0);
-    stalled.tick(clock);
+    stalled.tick(mut clock);
     clock.delay(STALL_MS);
-    let stallDt = stalled.tick(clock);
+    let stallDt = stalled.tick(mut clock);
     if (stallDt > MAX_DELTA_S) {
         println("FAIL a ${STALL_MS}ms stall reported ${stallDt}s unclamped");
         fails += 1;
@@ -262,7 +262,7 @@ fn checkPacer() : i32 {
  * still looks like a rectangle. These read the pixels back.
  */
 fn checkFrame() : i32 {
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
     let s = new Surface(16, 8);
     let f = s.frame();
 
@@ -382,7 +382,7 @@ fn checkFrame() : i32 {
         println("FAIL measured width disagrees with the pen");
         fails += 1;
     }
-    let mut inked : i32 = 0;
+    var inked : i32 = 0;
     for (y of 0..8) {
         for (x of 0..16) {
             if (f.at(x, y) != 0x000000) {
@@ -420,7 +420,7 @@ fn checkFrame() : i32 {
     // `let` with the type written, or a `return`.
     let myGlyphs : i32[] = [3, 0, 3, 0, 3, 0, 0, 0, 0, 0, 0, 0]; // 'A' lit, 'B' blank
     let myWidths : i32[] = [5, 7];
-    let mine = BitmapFont::fromTables(myGlyphs, myWidths, 3, -3, 65);
+    let mine = BitmapFont::fromTables(own myGlyphs, own myWidths, 3, -3, 65);
     if (mine.advance(65) != 5 || mine.advance(66) != 7) {
         println("FAIL a custom face lost its advances");
         fails += 1;
@@ -463,18 +463,18 @@ fn checkFrame() : i32 {
 
 /** The formatters, against the text they are meant to produce. */
 fn checkFmt() : i32 {
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
     let sc = new Scratch(256);
 
-    fails += expectFmt(sc, "0", 1);
-    fails += expectFmt(sc, "-1", 2);
-    fails += expectFmt(sc, "1 234 567", 3);
-    fails += expectFmt(sc, "12.3", 4);
-    fails += expectFmt(sc, "1.0 KB", 5);
-    fails += expectFmt(sc, "4 min", 6);
-    fails += expectFmt(sc, "00ff", 7);
-    fails += expectFmt(sc, "3.14", 8);
-    fails += expectFmt(sc, "0:02:05", 9);
+    fails += expectFmt(mut sc, "0", 1);
+    fails += expectFmt(mut sc, "-1", 2);
+    fails += expectFmt(mut sc, "1 234 567", 3);
+    fails += expectFmt(mut sc, "12.3", 4);
+    fails += expectFmt(mut sc, "1.0 KB", 5);
+    fails += expectFmt(mut sc, "4 min", 6);
+    fails += expectFmt(mut sc, "00ff", 7);
+    fails += expectFmt(mut sc, "3.14", 8);
+    fails += expectFmt(mut sc, "0:02:05", 9);
 
     // Appends must compose rather than overwrite.
     sc.reset();
@@ -570,7 +570,7 @@ fn sameBytes(sc : Scratch, want : string) : bool {
 
 /** The pool and the index, including the sentinel that bites. */
 fn checkStore() : i32 {
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
 
     let pool = new BytePool(1024);
     let a = pool.putString("chrome.exe", 32);
@@ -640,13 +640,13 @@ fn checkStore() : i32 {
  * handed out twice, and that a stall is capped rather than chased.
  */
 fn checkTicks() : i32 {
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
     let clock = new Clock();
     let pacer = new FramePacer(0);
     pacer.setTickRate(100); // 10 ms a step
 
     // The first tick is the origin and earns nothing.
-    pacer.tick(clock);
+    pacer.tick(mut clock);
     if (pacer.steps() != 0) {
         println("FAIL the first tick earned steps");
         fails += 1;
@@ -657,7 +657,7 @@ fn checkTicks() : i32 {
     }
 
     clock.delay(35);
-    pacer.tick(clock);
+    pacer.tick(mut clock);
     let n = pacer.steps();
     if (n < 2 || n > 6) {
         println("FAIL 35 ms did not earn about three 10 ms steps (got ${n})");
@@ -675,7 +675,7 @@ fn checkTicks() : i32 {
 
     // A stall must be capped rather than chased.
     clock.delay(400);
-    pacer.tick(clock);
+    pacer.tick(mut clock);
     if (pacer.steps() > 8) {
         println("FAIL a stall was chased past the catch-up ceiling");
         fails += 1;
@@ -694,7 +694,7 @@ fn checkTicks() : i32 {
  * character outside ASCII lost its tail.
  */
 fn checkWide() : i32 {
-    let mut fails : i32 = 0;
+    var fails : i32 = 0;
     let block : i64 = Mem::takeZeroed(64);
 
     // "café" — four codepoints in five bytes. The bug dropped the last.

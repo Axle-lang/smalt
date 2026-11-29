@@ -67,6 +67,6 @@ pub(crate) fn blankCursor(mut win : SysWindow) : i64 {
     // pixmap id is released here and now — keeping it would be a
     // second resource for the window to remember, for nothing.
     XFreePixmap(connection(win), pixmap);
-    adoptBlankCursor(win, cursor);
+    adoptBlankCursor(mut win, cursor);
     return cursor;
 }

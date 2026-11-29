@@ -46,12 +46,12 @@ fn run() : i32 ! PlatformError {
     let device = new SoftDevice(VIEW_W, VIEW_H);
     defer device.close();
     let pacer = new FramePacer(FRAME_RATE);
-    let mut running = true;
-    let mut frames = 0;
+    var running = true;
+    var frames = 0;
 
     while (running) {
-        pacer.tick(clock);
-        events.pump(win, clock);
+        pacer.tick(mut clock);
+        events.pump(mut win, mut clock);
         while (events.hasNext()) {
             let e = events.next();
             match e.kind {
@@ -72,7 +72,7 @@ fn run() : i32 ! PlatformError {
 
         if (running && !win.minimised()) {
             device.beginFrame(Color::rgb(0.02, 0.03, 0.06));
-            paint(device, clock.seconds());
+            paint(mut device, clock.seconds());
             device.endFrame(win);
             frames += 1;
         }

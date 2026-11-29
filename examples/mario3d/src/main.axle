@@ -52,14 +52,14 @@ fn run() : i32 ! PlatformError {
     println("Axle Mario — arrows/A-D move, Space jump, Esc quit.");
 
     let world : World = new World();
-    let mut running : bool = true;
+    var running : bool = true;
     let pacer = new FramePacer(frameRate);
 
     while (running && win.isOpen()) {
-        pacer.tick(clock);
+        pacer.tick(mut clock);
         // The queue is drained first so the held-key state `world.update`
         // reads is this frame's, not the previous one's.
-        events.pump(win, clock);
+        events.pump(mut win, mut clock);
         while (events.hasNext()) {
             let e : Event = events.next();
             if (e.kind == EventKind::Quit) {

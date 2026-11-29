@@ -44,14 +44,14 @@ pub class Codec {
         if (base == 0 || bytes <= 0) {
             return sb.toString();
         }
-        let mut i : i64 = 0;
+        var i : i64 = 0;
         while (i < bytes) {
             let b0 : i32 = Mem::byteAt(base, i) & 0xFF;
             if (b0 == 0) {
                 break;
             }
-            let mut cp : i32 = CODEC_REPLACEMENT;
-            let mut taken : i64 = 1;
+            var cp : i32 = CODEC_REPLACEMENT;
+            var taken : i64 = 1;
             if (b0 < 0x80) {
                 cp = b0;
             } else if (b0 >= 0xC2 && b0 <= 0xDF && i + 1 < bytes
@@ -95,14 +95,14 @@ pub class Codec {
         if (base == 0 || units <= 0) {
             return sb.toString();
         }
-        let mut i : i64 = 0;
+        var i : i64 = 0;
         while (i < units) {
             let u : i32 = Mem::wordAt(base, i * 2);
             if (u == 0) {
                 break;
             }
-            let mut cp : i32 = u;
-            let mut taken : i64 = 1;
+            var cp : i32 = u;
+            var taken : i64 = 1;
             if (u >= CODEC_HIGH_FIRST && u <= CODEC_HIGH_LAST) {
                 cp = CODEC_REPLACEMENT;
                 if (i + 1 < units) {

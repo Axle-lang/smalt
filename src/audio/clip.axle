@@ -117,7 +117,7 @@ pub class Clip : Closeable {
      * preceding chunk has been stepped over.
      */
     pub static fn load(path : string) : Clip {
-        let mut out = new Clip();
+        var out = new Clip();
         try {
             let file = AssetFile::readAll(path);
             // Closed on the ordinary path rather than by `defer`: a
@@ -143,15 +143,15 @@ pub class Clip : Closeable {
             return;
         }
 
-        let mut channels : i32 = 0;
-        let mut rate : i32 = 0;
-        let mut dataOff : i64 = 0;
-        let mut dataLen : i64 = 0;
+        var channels : i32 = 0;
+        var rate : i32 = 0;
+        var dataOff : i64 = 0;
+        var dataLen : i64 = 0;
 
-        let mut at : i64 = WAV_FIRST_CHUNK;
+        var at : i64 = WAV_FIRST_CHUNK;
         while (at + WAV_CHUNK_HEADER <= n) {
             let id : i32 = fourCC(base, at);
-            let mut size : i64 = (Raw::i32At(base, at + 4) as i64) & 4294967295;
+            var size : i64 = (Raw::i32At(base, at + 4) as i64) & 4294967295;
             let body : i64 = at + WAV_CHUNK_HEADER;
             if (body + size > n) {
                 // A chunk that claims more than the file holds: stop
@@ -194,12 +194,12 @@ pub class Clip : Closeable {
         self.samples = new Blob((outFrames as i64) * Clip::SAMPLE_BYTES);
         let dst : ptr = self.samples.at();
         for (i of 0..outFrames) {
-            let mut src : i32 = (((i as i64) * (rate as i64)) / (AUDIO_RATE as i64)) as i32;
+            var src : i32 = (((i as i64) * (rate as i64)) / (AUDIO_RATE as i64)) as i32;
             if (src >= srcFrames) {
                 src = srcFrames - 1;
             }
             let off : i64 = dataOff + (src as i64) * Clip::SAMPLE_BYTES * (channels as i64);
-            let mut v : i32 = Raw::i16At(base, off);
+            var v : i32 = Raw::i16At(base, off);
             if (channels > 1) {
                 v = (v + Raw::i16At(base, off + Clip::SAMPLE_BYTES)) / 2;
             }

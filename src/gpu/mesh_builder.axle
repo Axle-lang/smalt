@@ -205,7 +205,7 @@ pub class MeshBuilder {
         if (needed > MeshBuilder::MAX_VERTICES) {
             return false;
         }
-        let mut cap : i32 = self.vcap;
+        var cap : i32 = self.vcap;
         while (cap < needed) {
             cap = (cap * 2).min(MeshBuilder::MAX_VERTICES);
         }
@@ -226,7 +226,7 @@ pub class MeshBuilder {
         if (needed > MeshBuilder::MAX_INDICES) {
             return false;
         }
-        let mut cap : i32 = self.icap;
+        var cap : i32 = self.icap;
         while (cap < needed) {
             cap = (cap * 2).min(MeshBuilder::MAX_INDICES);
         }
@@ -242,7 +242,7 @@ pub class MeshBuilder {
      * A NaN component is 0: the conversion of a NaN to an integer has no defined value.
      */
     pub(file) static fn snorm(v : f64) : i32 {
-        let mut c : f64 = v;
+        var c : f64 = v;
         if (c != c) {
             c = 0.0;
         }
@@ -531,7 +531,7 @@ pub class MeshBuilder {
 
     /** A builder holding a copy of `mesh`; empty if `mesh` is past the builder's bounds. */
     pub static fn fromMesh(mesh : Mesh) : MeshBuilder {
-        let mut b = new MeshBuilder(mesh.vertices(), mesh.indexSlots());
+        var b = new MeshBuilder(mesh.vertices(), mesh.indexSlots());
         b.append(mesh);
         return b;
     }
@@ -561,7 +561,7 @@ pub class MeshBuilder {
 
     /** A signed byte (0..255 as stored) back to -1..1. */
     pub(file) static fn unsnorm(b : i32) : f64 {
-        let mut s : i32 = b;
+        var s : i32 = b;
         if (s > 127) {
             s -= 256;
         }
@@ -578,7 +578,7 @@ pub class MeshBuilder {
 
     /** This geometry as a CPU `Mesh` — position, normal and uv; the colour and layer are dropped. */
     pub fn toMesh(self) : Mesh {
-        let mut m = new Mesh(self.vcount.max(1), self.icount.max(3));
+        var m = new Mesh(self.vcount.max(1), self.icount.max(3));
         for (i of 0..self.vcount) {
             m.setVertex(i, self.vertexOut(i));
         }
