@@ -59,24 +59,30 @@ pub struct SamplerDesc {
     pub srgb : bool = false;
 }
 
-/** One mip level of one layer: `w` x `h` texels of `words`, from `at`. */
+/**
+ * One mip level of one layer: `w` x `h` texels from word `at` of the block at `base`.
+ *
+ * `base` is the address of an `i32[]` (`Mem::addressOf`), not the array itself: a struct
+ * literal that names a local array keeps it alive for good (Axle 0.24.0 leaks it), and
+ * the tail of a mip chain is tens of MiB.
+ */
 struct MipPlane {
-    words : i32[];
-    at    : i64;
-    w     : i32;
-    h     : i32;
+    base : i64;
+    at   : i64;
+    w    : i32;
+    h    : i32;
 
     /** The texel at (`x`, `y`), clamped to the plane's last row and column. */
     fn texel(self, x : i32, y : i32) : i32 {
         let cx : i32 = x.min(self.w - 1);
         let cy : i32 = y.min(self.h - 1);
-        return self.words[self.at + (cy as i64) * (self.w as i64) + (cx as i64)];
+        return Mem::wordOf(self.base, self.at + (cy as i64) * (self.w as i64) + (cx as i64));
     }
 }
 
 /** Write the texel at (`x`, `y`) of `p`. */
-fn putTexel(mut p : MipPlane, x : i32, y : i32, word : i32) : void {
-    p.words[p.at + (y as i64) * (p.w as i64) + (x as i64)] = word;
+fn putTexel(p : MipPlane, x : i32, y : i32, word : i32) : void {
+    Mem::putWordOf(p.base, p.at + (y as i64) * (p.w as i64) + (x as i64), word);
 }
 
 /** An RGBA image of one or more layers. */
@@ -331,6 +337,8 @@ pub class Image {
         // Level by level, each layer read from the level above: level 0 is `words`,
         // every later one is the part of `tail` written the step before.
         var srcAt : i64 = 0;
+        let tailBase : i64 = Mem::addressOf(tail);
+        let levelZero : i64 = Mem::addressOf(self.words);
         var sw : i32 = self.w;
         var sh : i32 = self.h;
         for (m of 1..levels) {
@@ -342,11 +350,11 @@ pub class Image {
             for (l of 0..self.layers) {
                 let src : i64 = srcAt + (l as i64) * srcPlane;
                 let dst : i64 = levelAt + (l as i64) * dstPlane;
-                var from : MipPlane = MipPlane { words: tail, at: src, w: sw, h: sh };
+                var from : MipPlane = MipPlane { base: tailBase, at: src, w: sw, h: sh };
                 if (m == 1) {
-                    from = MipPlane { words: self.words, at: src, w: sw, h: sh };
+                    from = MipPlane { base: levelZero, at: src, w: sw, h: sh };
                 }
-                Image::downsample(from, MipPlane { words: tail, at: dst, w: dw, h: dh }, lin);
+                Image::downsample(from, MipPlane { base: tailBase, at: dst, w: dw, h: dh }, lin);
                 if (cut > 0) {
                     let want : f64 = Image::coverage(
                         self.words,
@@ -400,9 +408,9 @@ pub class Image {
      * odd edge), its colour weighted by alpha and its alpha the plain mean. With a
      * 256-entry `lin` table the colour is averaged in linear light and encoded back.
      */
-    pub(file) static fn downsample(src : MipPlane, mut dst : MipPlane, lin : f64[]) : void {
+    pub(file) static fn downsample(src : MipPlane, dst : MipPlane, lin : f64[]) : void {
         if (lin.length == 256) {
-            Image::downsampleLinear(src, mut dst, lin);
+            Image::downsampleLinear(src, dst, lin);
             return;
         }
         for (y of 0..dst.h) {
@@ -440,13 +448,13 @@ pub class Image {
                     b = (b + 2) / 4;
                 }
                 let alpha : i64 = (a + 2) / 4;
-                putTexel(mut dst, x, y, Image::pack(r as i32, g as i32, b as i32, alpha as i32));
+                putTexel(dst, x, y, Image::pack(r as i32, g as i32, b as i32, alpha as i32));
             }
         }
     }
 
     /** `downsample`, the colour averaged in linear light (`lin` is the sRGB decode table). */
-    pub(file) static fn downsampleLinear(src : MipPlane, mut dst : MipPlane, lin : f64[]) : void {
+    pub(file) static fn downsampleLinear(src : MipPlane, dst : MipPlane, lin : f64[]) : void {
         for (y of 0..dst.h) {
             for (x of 0..dst.w) {
                 var r : f64 = 0.0;
@@ -486,7 +494,7 @@ pub class Image {
                     Image::encodeByte(b),
                     alpha as i32
                 );
-                putTexel(mut dst, x, y, word);
+                putTexel(dst, x, y, word);
             }
         }
     }
