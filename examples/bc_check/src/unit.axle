@@ -1,0 +1,361 @@
+// unit — the checks that need no window: the block decoders against hand-computed answers,
+// the layout arithmetic, and the refusals `BcImage` makes.
+//
+// Every expected value below is worked out in the comment above it from the format's rules,
+// not read back from the decoder.
+
+use smalt::{BcDecode, BcFormat, BcImage, Image, Mem};
+
+/** One check: prints `ok` or `FAIL`, and answers the number of failures (0 or 1). */
+pub fn expect(ok : bool, what : string) : i32 {
+    if (ok) {
+        println("ok   ${what}");
+        return 0;
+    }
+    println("FAIL ${what}");
+    return 1;
+}
+
+/** The texel word of four channels, written the way a test reads it. */
+fn want(r : i32, g : i32, b : i32, a : i32) : i32 {
+    return Image::pack(r, g, b, a);
+}
+
+/** Write a little-endian 16-bit value into a block. */
+fn put16(base : i64, off : i64, v : i32) : void {
+    Mem::putByte(base, off, v & 255);
+    Mem::putByte(base, off + 1, (v >> 8) & 255);
+}
+
+/** The decoded texel `i` (row-major, 0..15) of a 16-word block. */
+fn texelOf(out : i64, i : i32) : i32 {
+    return Mem::wordOf(out, i as i64);
+}
+
+/**
+ * Whether the 16 decoded texels in `out` read `expected` in order, as `r, g, b, a` quadruples
+ * packed by `want`; counts the first difference in the message.
+ */
+fn blockIs(out : i64, expected : i32[], what : string) : i32 {
+    for (i of 0..16) {
+        if (texelOf(out, i) != expected[i as i64]) {
+            println("FAIL ${what}: texel ${i} is ${texelOf(out, i)}, expected ${expected[i as i64]}");
+            return 1;
+        }
+    }
+    println("ok   ${what}");
+    return 0;
+}
+
+/** Write 16 three-bit indices (a repeating 0..7) as the 48 bits BC3 stores, at `off`. */
+fn put48(base : i64, off : i64) : void {
+    var bits : i64 = 0;
+    for (i of 0..16) {
+        bits = bits | (((i & 7) as i64) << ((i * 3) as i64));
+    }
+    for (b of 0..6) {
+        Mem::putByte(base, off + (b as i64), ((bits >> ((b * 8) as i64)) & 255) as i32);
+    }
+}
+
+/** BC1: four-colour mode, three-colour mode with a transparent index, and a plain expansion. */
+fn checkBc1(src : i64, out : i64) : i32 {
+    var fails : i32 = 0;
+    Mem::clear(src, 64);
+
+    // c0 = 0xF800 = 5-6-5 (31, 0, 0) -> (255, 0, 0); c1 = 0x001F = (0, 0, 31) -> (0, 0, 255).
+    // 0xF800 > 0x001F, so four colours: p2 = (2 c0 + c1) / 3 = (510 / 3, 0, 255 / 3) = (170, 0, 85);
+    // p3 = (c0 + 2 c1) / 3 = (255 / 3, 0, 510 / 3) = (85, 0, 170).
+    // Indices, row by row, two bits a texel from the low end: row 0 = 0, 1, 2, 3 = 0b11_10_01_00 =
+    // 0xE4; row 1 = 3, 2, 1, 0 = 0b00_01_10_11 = 0x1B; row 2 all 2 = 0xAA; row 3 all 3 = 0xFF.
+    put16(src, 0, 0xF800);
+    put16(src, 2, 0x001F);
+    Mem::putByte(src, 4, 0xE4);
+    Mem::putByte(src, 5, 0x1B);
+    Mem::putByte(src, 6, 0xAA);
+    Mem::putByte(src, 7, 0xFF);
+    let p0 : i32 = want(255, 0, 0, 255);
+    let p1 : i32 = want(0, 0, 255, 255);
+    let p2 : i32 = want(170, 0, 85, 255);
+    let p3 : i32 = want(85, 0, 170, 255);
+    BcDecode::block(BcFormat::Bc1, src, 0, out, 0);
+    let four : i32[] = [p0, p1, p2, p3, p3, p2, p1, p0, p2, p2, p2, p2, p3, p3, p3, p3];
+    fails += blockIs(out, four, "BC1 four-colour mode (c0 = 0xF800 > c1 = 0x001F, every index)");
+
+    // Swap the endpoints: c0 = 0x001F = (0, 0, 255), c1 = 0xF800 = (255, 0, 0), c0 <= c1, so three
+    // colours: p2 = (c0 + c1) / 2 = (255 / 2, 0, 255 / 2) = (127, 0, 127) and index 3 is
+    // transparent black (0, 0, 0, 0). Row 0 = 0, 1, 2, 3 = 0xE4; rows 1-3 index 0.
+    put16(src, 0, 0x001F);
+    put16(src, 2, 0xF800);
+    Mem::putByte(src, 4, 0xE4);
+    Mem::putByte(src, 5, 0);
+    Mem::putByte(src, 6, 0);
+    Mem::putByte(src, 7, 0);
+    let t0 : i32 = want(0, 0, 255, 255);
+    let t1 : i32 = want(255, 0, 0, 255);
+    let t2 : i32 = want(127, 0, 127, 255);
+    let t3 : i32 = want(0, 0, 0, 0);
+    BcDecode::block(BcFormat::Bc1, src, 0, out, 0);
+    let three : i32[] = [t0, t1, t2, t3, t0, t0, t0, t0, t0, t0, t0, t0, t0, t0, t0, t0];
+    fails += blockIs(
+        out,
+        three,
+        "BC1 three-colour mode (c0 = 0x001F < c1 = 0xF800), index 3 transparent"
+    );
+
+    // Equal endpoints are not "c0 > c1": three-colour mode as well. c0 = c1 = 0x07E0 = (0, 63, 0)
+    // -> (0, 255, 0); every index 3 is transparent black, and index 2 would be (0, 255, 0).
+    put16(src, 0, 0x07E0);
+    put16(src, 2, 0x07E0);
+    Mem::putByte(src, 4, 0xFF);
+    Mem::putByte(src, 5, 0xAA);
+    Mem::putByte(src, 6, 0x00);
+    Mem::putByte(src, 7, 0x00);
+    BcDecode::block(BcFormat::Bc1, src, 0, out, 0);
+    let g : i32 = want(0, 255, 0, 255);
+    let z : i32 = want(0, 0, 0, 0);
+    let equal : i32[] = [z, z, z, z, g, g, g, g, g, g, g, g, g, g, g, g];
+    fails += blockIs(out, equal, "BC1 equal endpoints use the three-colour mode");
+
+    // Widening: 0x8410 = 5-6-5 (16, 32, 16). r = (16 << 3) | (16 >> 2) = 128 | 4 = 132;
+    // g = (32 << 2) | (32 >> 4) = 128 | 2 = 130; b = 132. All indices 0.
+    put16(src, 0, 0x8410);
+    put16(src, 2, 0x0000);
+    Mem::putByte(src, 4, 0);
+    Mem::putByte(src, 5, 0);
+    Mem::putByte(src, 6, 0);
+    Mem::putByte(src, 7, 0);
+    BcDecode::block(BcFormat::Bc1, src, 0, out, 0);
+    let w : i32 = want(132, 130, 132, 255);
+    let flat : i32[] = [w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w];
+    fails += blockIs(out, flat, "BC1 5-6-5 widening (0x8410 reads 132, 130, 132)");
+    return fails;
+}
+
+/** BC2: the explicit 4-bit alpha, and the colour block that is four-colour whatever its order. */
+fn checkBc2(src : i64, out : i64) : i32 {
+    Mem::clear(src, 64);
+    // Alpha: bytes 0x10, 0x32, ... 0xFE hold the nibbles 0, 1, 2, ... 15 (texel i is nibble i, the
+    // low nibble of a byte first), so texel i has alpha 17 i (0, 17, 34, ... 255).
+    for (k of 0..8) {
+        Mem::putByte(src, k as i64, ((2 * k) | ((2 * k + 1) << 4)) & 255);
+    }
+    // Colour: c0 = 0x001F, c1 = 0xF800 with c0 < c1, which in BC1 would mean three colours; here
+    // it is four, so index 3 is (c0 + 2 c1) / 3 = ((0 + 510) / 3, 0, (255 + 0) / 3) = (170, 0, 85).
+    // Every index 3 = 0xFF.
+    put16(src, 8, 0x001F);
+    put16(src, 10, 0xF800);
+    for (k of 0..4) {
+        Mem::putByte(src, (12 + k) as i64, 0xFF);
+    }
+    BcDecode::block(BcFormat::Bc2, src, 0, out, 0);
+    var expected : i32[] = new i32[16];
+    for (i of 0..16) {
+        expected[i as i64] = want(170, 0, 85, i * 17);
+    }
+    return blockIs(out, expected, "BC2 4-bit alpha (17 per step) over a four-colour block");
+}
+
+/** BC3: the eight-value alpha table (a0 > a1) and the six-value one with 0 and 255 (a0 <= a1). */
+fn checkBc3(src : i64, out : i64) : i32 {
+    var fails : i32 = 0;
+    Mem::clear(src, 64);
+    // Indices 0, 1, ..., 7, 0, 1, ... 7 over the 16 texels. Colour: c0 = c1 = 0x07E0, all index 0,
+    // so (0, 255, 0).
+    put16(src, 8, 0x07E0);
+    put16(src, 10, 0x07E0);
+
+    // a0 = 255 > a1 = 0: eight values. idx2 = (6 * 255 + 0) / 7 = 1530 / 7 = 218; idx3 = 1275 / 7 =
+    // 182; idx4 = 1020 / 7 = 145; idx5 = 765 / 7 = 109; idx6 = 510 / 7 = 72; idx7 = 255 / 7 = 36
+    // (every division rounds down).
+    Mem::putByte(src, 0, 255);
+    Mem::putByte(src, 1, 0);
+    put48(src, 2);
+    BcDecode::block(BcFormat::Bc3, src, 0, out, 0);
+    let table8 : i32[] = [255, 0, 218, 182, 145, 109, 72, 36];
+    var e8 : i32[] = new i32[16];
+    for (i of 0..16) {
+        e8[i as i64] = want(0, 255, 0, table8[(i & 7) as i64]);
+    }
+    fails += blockIs(out, e8, "BC3 alpha, eight-value mode (a0 = 255 > a1 = 0)");
+
+    // a0 = 10 <= a1 = 200: six values and the two ends. idx2 = (4 * 10 + 1 * 200) / 5 = 240 / 5 = 48;
+    // idx3 = (3 * 10 + 2 * 200) / 5 = 430 / 5 = 86; idx4 = (2 * 10 + 3 * 200) / 5 = 620 / 5 = 124;
+    // idx5 = (1 * 10 + 4 * 200) / 5 = 810 / 5 = 162; idx6 = 0; idx7 = 255.
+    Mem::putByte(src, 0, 10);
+    Mem::putByte(src, 1, 200);
+    BcDecode::block(BcFormat::Bc3, src, 0, out, 0);
+    let table6 : i32[] = [10, 200, 48, 86, 124, 162, 0, 255];
+    var e6 : i32[] = new i32[16];
+    for (i of 0..16) {
+        e6[i as i64] = want(0, 255, 0, table6[(i & 7) as i64]);
+    }
+    fails += blockIs(out, e6, "BC3 alpha, six-value mode (a0 = 10 <= a1 = 200)");
+    return fails;
+}
+
+/**
+ * A level whose side is not a multiple of 4 is clipped: a 5 x 3 BC1 image is two blocks across and
+ * one down; the left block is colour A (c0 = c1 = 0xF800, but three-colour mode makes index 0 = c0),
+ * the right one colour B, and only 5 x 3 words are written — a sentinel after them is untouched.
+ */
+fn checkClip(src : i64) : i32 {
+    var fails : i32 = 0;
+    let img = BcImage::zeroed(BcFormat::Bc1, 5, 3, 1, 1);
+    // Block 0: c0 = c1 = 0xF800 -> red, index 0. Block 1: c0 = c1 = 0x001F -> blue, index 0.
+    for (k of 0..16) {
+        img.putByte(k as i64, 0);
+    }
+    img.putByte(0, 0x00);
+    img.putByte(1, 0xF8);
+    img.putByte(2, 0x00);
+    img.putByte(3, 0xF8);
+    img.putByte(8, 0x1F);
+    img.putByte(9, 0x00);
+    img.putByte(10, 0x1F);
+    img.putByte(11, 0x00);
+    let words : i64 = 16;
+    let dst : i64 = Mem::takeZeroed(words * 4);
+    for (i of 0..words) {
+        Mem::putWordOf(dst, i, 12345);
+    }
+    BcDecode::level(img, 0, 0, dst, 5);
+    var ok : bool = true;
+    for (y of 0..3) {
+        for (x of 0..5) {
+            var w : i32 = want(255, 0, 0, 255);
+            if (x == 4) {
+                w = want(0, 0, 255, 255);
+            }
+            if (Mem::wordOf(dst, (y * 5 + x) as i64) != w) {
+                ok = false;
+            }
+        }
+    }
+    fails += expect(ok, "a 5 x 3 level decodes its 15 texels (edge block clipped)");
+    fails += expect(
+        Mem::wordOf(dst, 15) == 12345,
+        "the decode wrote nothing past the level's last texel"
+    );
+    Mem::release(dst);
+    return fails;
+}
+
+/** The layout arithmetic of `BcImage`, and every way it refuses a description or its data. */
+fn checkImage() : i32 {
+    var fails : i32 = 0;
+    // 8 x 8, 2 layers, 4 levels, BC1: level sides 8, 4, 2, 1 -> blocks 2 x 2, 1, 1, 1 -> 4, 1, 1, 1
+    // blocks of 8 bytes: per layer 32, 8, 8, 8; two layers: 64, 16, 16, 16 = 112 bytes.
+    let a = BcImage::zeroed(BcFormat::Bc1, 8, 8, 2, 4);
+    fails += expect(
+        a.isValid() && a.ownsData(),
+        "8 x 8 x 2 BC1 with 4 levels is valid and owns its bytes"
+    );
+    fails += expect(a.totalBytes() == 112, "that is 112 bytes");
+    fails += expect(
+        a.levelBytes(0) == 32 && a.levelBytes(1) == 8 && a.levelBytes(2) == 8
+            && a.levelBytes(3) == 8,
+        "one layer of levels 0 to 3 is 32, 8, 8, 8 bytes"
+    );
+    fails += expect(
+        a.levelOffset(0) == 0 && a.levelOffset(1) == 64 && a.levelOffset(2) == 80
+            && a.levelOffset(3) == 96,
+        "levels start at 0, 64, 80, 96 (level-major)"
+    );
+    fails += expect(
+        a.layerOffset(0, 1) == 32 && a.layerOffset(1, 1) == 72,
+        "layer 1 follows layer 0 inside a level"
+    );
+    // 5 x 3, 3 levels (5x3, 2x1, 1x1), BC3: blocks (2 x 1), (1 x 1), (1 x 1) of 16 bytes.
+    fails += expect(
+        BcImage::bytesFor(BcFormat::Bc3, 5, 3, 1, 3) == 32 + 16 + 16,
+        "5 x 3 BC3 with 3 levels is 64 bytes"
+    );
+    // A level below 4 x 4 is one whole block: 1 x 1 BC1 is 8 bytes, BC2 16.
+    fails += expect(
+        BcImage::bytesFor(BcFormat::Bc1, 1, 1, 1, 1) == 8
+            && BcImage::bytesFor(BcFormat::Bc2, 1, 1, 1, 1) == 16,
+        "a 1 x 1 level still takes one block"
+    );
+
+    // Refusals: each leaves the image invalid, with a reason, and no abort.
+    let zero = new BcImage(BcFormat::Bc1, 0, 8, 1, 1);
+    fails += expect(
+        !zero.isValid() && zero.problem() != "" && !zero.allocate(),
+        "width 0 is refused"
+    );
+    let neg = new BcImage(BcFormat::Bc1, 8, -4, 1, 1);
+    fails += expect(!neg.isValid() && neg.problem() != "", "a negative height is refused");
+    let many = new BcImage(BcFormat::Bc1, 8, 8, 1, 5);
+    fails += expect(
+        !many.isValid() && many.problem() != "",
+        "5 levels of an 8 x 8 image (4 fit) is refused"
+    );
+    let none = new BcImage(BcFormat::Bc1, 8, 8, 1, 0);
+    fails += expect(!none.isValid(), "0 levels is refused");
+    let layers = new BcImage(BcFormat::Bc1, 8, 8, 257, 1);
+    fails += expect(!layers.isValid(), "257 layers is refused");
+    let huge = new BcImage(BcFormat::Bc3, 16384, 16384, 8, 1);
+    fails += expect(
+        !huge.isValid() && huge.problem() != "",
+        "an image past the byte limit is refused"
+    );
+    let wide = new BcImage(BcFormat::Bc1, 16385, 8, 1, 1);
+    fails += expect(!wide.isValid(), "a side past 16384 is refused");
+
+    let short = new BcImage(BcFormat::Bc1, 8, 8, 1, 1);
+    let tooShort : i8[] = new i8[31];
+    fails += expect(
+        !short.adopt(tooShort) && !short.isValid() && short.problem() != "",
+        "31 bytes where 32 are needed is refused"
+    );
+    let longer = new BcImage(BcFormat::Bc1, 8, 8, 1, 1);
+    let tooLong : i8[] = new i8[33];
+    fails += expect(
+        !longer.adopt(tooLong) && !longer.isValid(),
+        "33 bytes where 32 are needed is refused"
+    );
+    let exact = new BcImage(BcFormat::Bc1, 8, 8, 1, 1);
+    let right : i8[] = new i8[32];
+    fails += expect(
+        exact.adopt(right) && exact.isValid() && exact.problem() == "",
+        "32 bytes are taken"
+    );
+    let nothing = new BcImage(BcFormat::Bc1, 8, 8, 1, 1);
+    fails += expect(
+        !nothing.isValid() && nothing.problem() != "",
+        "an image with no data is invalid"
+    );
+    let nullBase = new BcImage(BcFormat::Bc1, 8, 8, 1, 1);
+    fails += expect(!nullBase.borrow(0, 32) && !nullBase.isValid(), "a null address is refused");
+    let block : i64 = Mem::takeZeroed(32);
+    let viewed = BcImage::over(BcFormat::Bc1, 8, 8, 1, 1, block, 32);
+    fails += expect(
+        viewed.isValid() && !viewed.ownsData() && viewed.base() == block,
+        "a borrowed block is valid and not owned"
+    );
+    viewed.putByte(0, 7);
+    fails += expect(Mem::byteAt(block, 0) == 0, "a borrowed image is read-only through putByte");
+    let wrongLen = BcImage::over(BcFormat::Bc1, 8, 8, 1, 1, block, 31);
+    fails += expect(
+        !wrongLen.isValid() && wrongLen.problem() != "",
+        "a borrowed block of the wrong length is refused"
+    );
+    Mem::release(block);
+    return fails;
+}
+
+/** All the checks that need no window. */
+pub fn unitChecks() : i32 {
+    var fails : i32 = 0;
+    let src : i64 = Mem::takeZeroed(64);
+    let out : i64 = Mem::takeZeroed(64);
+    fails += checkBc1(src, out);
+    fails += checkBc2(src, out);
+    fails += checkBc3(src, out);
+    fails += checkClip(src);
+    fails += checkImage();
+    Mem::release(src);
+    Mem::release(out);
+    return fails;
+}

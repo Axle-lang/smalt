@@ -1,0 +1,20 @@
+[package]
+name = "bc_check"
+version = "0.1.0"
+axle = ">=0.24"
+
+[dependencies]
+smalt = { path = "../.." }
+calx = { path = "../../vendor/calx" }
+
+[profile.dev]
+opt-level = 3
+
+# The memory counters are per-OS, so they sit in a port directory (see smalt's axle.toml).
+[port.win32]
+when = { os = "windows" }
+dirs = ["win32"]
+
+[port.posix]
+when = { os = "linux" }
+dirs = ["posix"]

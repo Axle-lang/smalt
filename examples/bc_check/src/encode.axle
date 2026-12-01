@@ -1,0 +1,173 @@
+// encode — a small BC1 encoder and the textures the checks are made of.
+//
+// The encoder is what a test needs and no more: for each 4 x 4 block, the endpoints are the
+// bounding box's two corners (the largest and the smallest of each channel, quantised to 5-6-5),
+// and each texel takes the nearest of the four colours between them. Good enough to look like a
+// real texture; not a good encoder.
+
+use smalt::{BcDecode, BcFormat, BcImage, Image, Mem};
+
+/** A 5-6-5 word from three 0..255 channels. */
+fn encPack565(r : i32, g : i32, b : i32) : i32 {
+    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+}
+
+/** The squared distance between two colours, each as `r, g, b` bytes in a word. */
+fn encDist(a : i32, b : i32) : i32 {
+    let dr : i32 = ((a >> 16) & 255) - ((b >> 16) & 255);
+    let dg : i32 = ((a >> 8) & 255) - ((b >> 8) & 255);
+    let db : i32 = (a & 255) - (b & 255);
+    return dr * dr + dg * dg + db * db;
+}
+
+/** The 0x00RRGGBB colour a 5-6-5 word reads as. */
+fn encExpand(c : i32) : i32 {
+    return (BcDecode::expand5((c >> 11) & 31) << 16) | (BcDecode::expand6((c >> 5) & 63) << 8)
+        | BcDecode::expand5(c & 31);
+}
+
+/**
+ * Encode the 4 x 4 texels at block (`bx`, `by`) of the `w` x `h` plane of words at `plane`
+ * (a byte address) into the BC1 block at byte `off` of `out`. Texels past the edge repeat it.
+ */
+fn encBlock(
+    mut out : BcImage,
+    off : i64,
+    plane : i64,
+    w : i32,
+    h : i32,
+    bx : i32,
+    by : i32
+) : void {
+    var lo : i32 = 255;
+    var hi : i32 = 0;
+    var loR : i32 = 255;
+    var loG : i32 = 255;
+    var loB : i32 = 255;
+    var hiR : i32 = 0;
+    var hiG : i32 = 0;
+    var hiB : i32 = 0;
+    for (i of 0..16) {
+        let x : i32 = (bx * 4 + (i & 3)).min(w - 1);
+        let y : i32 = (by * 4 + (i >> 2)).min(h - 1);
+        let t : i32 = Mem::wordOf(plane, (y as i64) * (w as i64) + (x as i64));
+        let r : i32 = (t >> 16) & 255;
+        let g : i32 = (t >> 8) & 255;
+        let b : i32 = t & 255;
+        loR = loR.min(r);
+        loG = loG.min(g);
+        loB = loB.min(b);
+        hiR = hiR.max(r);
+        hiG = hiG.max(g);
+        hiB = hiB.max(b);
+    }
+    var c0 : i32 = encPack565(hiR, hiG, hiB);
+    var c1 : i32 = encPack565(loR, loG, loB);
+    if (c0 < c1) {
+        let swap : i32 = c0;
+        c0 = c1;
+        c1 = swap;
+    }
+    out.putByte(off, c0 & 255);
+    out.putByte(off + 1, (c0 >> 8) & 255);
+    out.putByte(off + 2, c1 & 255);
+    out.putByte(off + 3, (c1 >> 8) & 255);
+    var bits : i32 = 0;
+    if (c0 > c1) {
+        let e0 : i32 = encExpand(c0);
+        let e1 : i32 = encExpand(c1);
+        let p2 : i32 = ((((e0 >> 16) & 255) * 2 + ((e1 >> 16) & 255)) / 3 << 16)
+            | ((((e0 >> 8) & 255) * 2 + ((e1 >> 8) & 255)) / 3 << 8)
+            | (((e0 & 255) * 2 + (e1 & 255)) / 3);
+        let p3 : i32 = ((((e0 >> 16) & 255) + ((e1 >> 16) & 255) * 2) / 3 << 16)
+            | ((((e0 >> 8) & 255) + ((e1 >> 8) & 255) * 2) / 3 << 8)
+            | ((e0 & 255) + (e1 & 255) * 2) / 3;
+        for (i of 0..16) {
+            let x : i32 = (bx * 4 + (i & 3)).min(w - 1);
+            let y : i32 = (by * 4 + (i >> 2)).min(h - 1);
+            let t : i32 = Mem::wordOf(plane, (y as i64) * (w as i64) + (x as i64)) & 0xFFFFFF;
+            var best : i32 = 0;
+            var bestD : i32 = encDist(t, e0);
+            let d1 : i32 = encDist(t, e1);
+            if (d1 < bestD) {
+                best = 1;
+                bestD = d1;
+            }
+            let d2 : i32 = encDist(t, p2);
+            if (d2 < bestD) {
+                best = 2;
+                bestD = d2;
+            }
+            let d3 : i32 = encDist(t, p3);
+            if (d3 < bestD) {
+                best = 3;
+            }
+            bits = bits | (best << (i * 2));
+        }
+    }
+    out.putByte(off + 4, bits & 255);
+    out.putByte(off + 5, (bits >> 8) & 255);
+    out.putByte(off + 6, (bits >> 16) & 255);
+    out.putByte(off + 7, (bits >> 24) & 255);
+}
+
+/**
+ * Fill `out` (a `zeroed` BC1 image of `src`'s size and layers, with `levels` levels) from `src`:
+ * level 0 from the image, the rest from the mip chain smalt builds for the uncompressed path
+ * (`Image::mipTail`), so the two uploads show the same texture.
+ */
+pub fn encodeBc1(src : Image, mut out : BcImage) : void {
+    let levels : i32 = out.levelCount();
+    let tail : i32[] = src.mipTail(levels, 0.0);
+    let tailBase : i64 = Mem::addressOf(tail);
+    var tailWords : i64 = 0;
+    for (m of 0..levels) {
+        let lw : i32 = Image::levelSide(src.width(), m);
+        let lh : i32 = Image::levelSide(src.height(), m);
+        let plane : i64 = (lw as i64) * (lh as i64);
+        for (l of 0..src.layerCount()) {
+            var at : i64 = src.base() + (l as i64) * src.layerWords() * 4;
+            if (m > 0) {
+                at = tailBase + (tailWords + (l as i64) * plane) * 4;
+            }
+            for (by of 0..BcImage::blocksOf(lh)) {
+                for (bx of 0..BcImage::blocksOf(lw)) {
+                    let block : i64 = ((by as i64) * (BcImage::blocksOf(lw) as i64) + (bx as i64))
+                        * 8;
+                    encBlock(mut out, out.layerOffset(m, l) + block, at, lw, lh, bx, by);
+                }
+            }
+        }
+        if (m > 0) {
+            tailWords += plane * (src.layerCount() as i64);
+        }
+    }
+}
+
+/** A `side` x `side` opaque image of `layers` layers: a red-green gradient under a blue 8-texel checker. */
+pub fn gradientChecker(side : i32, layers : i32) : Image {
+    let img = new Image(side, side, layers);
+    for (l of 0..layers) {
+        for (y of 0..side) {
+            for (x of 0..side) {
+                let r : i32 = (x * 255) / (side - 1).max(1);
+                let g : i32 = (y * 255) / (side - 1).max(1);
+                var b : i32 = 40 + l * 20;
+                if ((((x >> 3) + (y >> 3)) & 1) == 1) {
+                    b = 220;
+                }
+                img.put(x, y, l, Image::pack(r, g, b, 255));
+            }
+        }
+    }
+    return img;
+}
+
+/** Fill `bytes` bytes at `base` with a repeatable pattern (a linear congruential sequence). */
+pub fn fillPattern(base : i64, bytes : i64) : void {
+    var s : i64 = 12345;
+    for (i of 0..bytes) {
+        s = (s * 1103515245 + 12345) & 0x7FFFFFFF;
+        Mem::putByte(base, i, ((s >> 16) & 255) as i32);
+    }
+}

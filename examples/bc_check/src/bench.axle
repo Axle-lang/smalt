@@ -1,0 +1,253 @@
+// bench — upload timings, the bytes each path sends, and the memory loop.
+//
+// The content is 64 layers of 512 x 512 with a full mip chain, the shape of a streamed texture
+// array: RGBA8 with the chain built on the CPU (the existing path), BC1 and BC3 with their
+// chains in the data. Memory is read from the process (`platform/*/procmem`, Windows only): the working
+// set and the private bytes, which a leak would grow by the size of one array a cycle.
+
+use calx::{Mat4d, Vec3d};
+use smalt::{
+    BcFormat, BcImage, Clock, Color, Image, Material, Mem, MeshBuilder, Renderer, SamplerDesc,
+    Scene, TextureHandle, Window
+};
+
+use crate::encode::fillPattern;
+use crate::platform::procmem::procmemBytes;
+use crate::unit::expect;
+
+/** Side and layers of the content. */
+const SIDE : i32 = 512;
+const LAYERS : i32 = 64;
+
+/** Cycles of the memory loop, and the cycle the growth is measured from. */
+const CYCLES : i32 = 30;
+const SETTLED : i32 = 10;
+
+/** The growth in private bytes over the cycles after `SETTLED` that still counts as flat, in MiB. */
+const FLAT_MIB : i64 = 8;
+
+/** The process's working set (0) or private bytes (1), in bytes; 0 where the target does not measure it. */
+fn processBytes(which : i32) : i64 {
+    return procmemBytes(which);
+}
+
+/** A quad filling the window, so a frame can hold the textures in flight. */
+fn benchQuad() : MeshBuilder {
+    let b = new MeshBuilder(4, 6);
+    let white : i32 = MeshBuilder::white();
+    let a = b.vertex(-1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, white, 0);
+    let c = b.vertex(1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, white, 0);
+    let d = b.vertex(1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, white, 0);
+    let e = b.vertex(-1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, white, 0);
+    b.quad(a, c, d, e);
+    return b;
+}
+
+/** `ms` as text with one decimal. */
+fn ms(micros : i64) : string {
+    let whole : i64 = micros / 1000;
+    let tenth : i64 = (micros % 1000) / 100;
+    return "${whole}.${tenth}";
+}
+
+/** One timed upload of `img` (RGBA8) or `bc`, in microseconds; the handle is released. */
+fn timeRgba(mut gfx : Renderer, mut clock : Clock, img : Image) : i64 {
+    let t0 : i64 = clock.micros();
+    let h : TextureHandle = gfx.uploadTexture(img, SamplerDesc {});
+    let t1 : i64 = clock.micros();
+    gfx.releaseTexture(h);
+    if (h.isNone()) {
+        return -1;
+    }
+    return t1 - t0;
+}
+
+fn timeBc(mut gfx : Renderer, mut clock : Clock, bc : BcImage, mips : bool) : i64 {
+    let t0 : i64 = clock.micros();
+    let h : TextureHandle = gfx.uploadCompressedTexture(bc, SamplerDesc { mipmaps: mips });
+    let t1 : i64 = clock.micros();
+    gfx.releaseTexture(h);
+    if (h.isNone()) {
+        return -1;
+    }
+    return t1 - t0;
+}
+
+/** Upload `runs` times, answer the first and the best, in microseconds, as one line. */
+fn timings(mut gfx : Renderer, mut clock : Clock) : i32 {
+    var fails : i32 = 0;
+    let levels : i32 = Image::mipLevels(SIDE, SIDE);
+    let img = new Image(SIDE, SIDE, LAYERS);
+    fillPattern(img.base(), img.byteCount());
+    let rgbaBytes : i64 = img.byteCount() + img.mipTailWords(levels) * 4;
+
+    let bc1Bytes : i64 = BcImage::bytesFor(BcFormat::Bc1, SIDE, SIDE, LAYERS, levels);
+    let bc3Bytes : i64 = BcImage::bytesFor(BcFormat::Bc3, SIDE, SIDE, LAYERS, levels);
+    let bc1Mem : i64 = Mem::takeZeroed(bc1Bytes);
+    let bc3Mem : i64 = Mem::takeZeroed(bc3Bytes);
+    fillPattern(bc1Mem, bc1Bytes);
+    fillPattern(bc3Mem, bc3Bytes);
+    let bc1 = BcImage::over(BcFormat::Bc1, SIDE, SIDE, LAYERS, levels, bc1Mem, bc1Bytes);
+    let bc3 = BcImage::over(BcFormat::Bc3, SIDE, SIDE, LAYERS, levels, bc3Mem, bc3Bytes);
+    fails += expect(
+        bc1.isValid() && bc3.isValid(),
+        "the 64 x 512 x 512 benchmark images are valid"
+    );
+
+    println("     ${LAYERS} layers of ${SIDE} x ${SIDE}, ${levels} levels, backend ${gfx.backendName()}");
+    println("     path                         first ms    best of 5 ms    bytes sent");
+    var best : i64 = 0;
+    var first : i64 = 0;
+    for (run of 0..5) {
+        let t : i64 = timeRgba(mut gfx, mut clock, img);
+        if (run == 0) {
+            first = t;
+            best = t;
+        }
+        best = best.min(t);
+    }
+    println("     RGBA8, CPU mip chain         ${ms(first)}    ${ms(best)}    ${rgbaBytes}");
+    for (run of 0..5) {
+        let t : i64 = timeBc(mut gfx, mut clock, bc1, true);
+        if (run == 0) {
+            first = t;
+            best = t;
+        }
+        best = best.min(t);
+    }
+    println("     BC1, chain in the data       ${ms(first)}    ${ms(best)}    ${bc1Bytes}");
+    for (run of 0..5) {
+        let t : i64 = timeBc(mut gfx, mut clock, bc3, true);
+        if (run == 0) {
+            first = t;
+            best = t;
+        }
+        best = best.min(t);
+    }
+    println("     BC3, chain in the data       ${ms(first)}    ${ms(best)}    ${bc3Bytes}");
+    let level0 : i64 = bc1.levelBytes(0) * (LAYERS as i64);
+    for (run of 0..5) {
+        let t : i64 = timeBc(mut gfx, mut clock, bc1, false);
+        if (run == 0) {
+            first = t;
+            best = t;
+        }
+        best = best.min(t);
+    }
+    println("     BC1, level 0 only            ${ms(first)}    ${ms(best)}    ${level0}");
+    Mem::release(bc1Mem);
+    Mem::release(bc3Mem);
+    return fails;
+}
+
+/** Draw `n` frames of `scene`. */
+fn frames(mut gfx : Renderer, mut scene : Scene, win : Window, n : i32) : void {
+    for (i of 0..n) {
+        gfx.render(mut scene, win);
+    }
+}
+
+/**
+ * The memory loop: each cycle uploads a BC1 array and a BC3 array of 64 layers 512 x 512 with a full
+ * chain, draws two frames with them, releases them and draws two more so the release lands. The
+ * private bytes after `SETTLED` cycles must not grow by `FLAT_MIB`.
+ */
+fn memoryLoop(mut gfx : Renderer, win : Window, mut scene : Scene) : i32 {
+    let levels : i32 = Image::mipLevels(SIDE, SIDE);
+    let bc1Bytes : i64 = BcImage::bytesFor(BcFormat::Bc1, SIDE, SIDE, LAYERS, levels);
+    let bc3Bytes : i64 = BcImage::bytesFor(BcFormat::Bc3, SIDE, SIDE, LAYERS, levels);
+    let bc1Mem : i64 = Mem::takeZeroed(bc1Bytes);
+    let bc3Mem : i64 = Mem::takeZeroed(bc3Bytes);
+    fillPattern(bc1Mem, bc1Bytes);
+    fillPattern(bc3Mem, bc3Bytes);
+    let quad = gfx.uploadMesh(benchQuad());
+    var flat = Material::baked();
+    flat.cullBackface = false;
+    frames(mut gfx, mut scene, win, 3);
+    println("     cycle    working set MiB    private MiB");
+    println("     start    ${processBytes(0) / 1048576}    ${processBytes(1) / 1048576}");
+    var atSettled : i64 = 0;
+    var atEnd : i64 = 0;
+    for (c of 1..(CYCLES + 1)) {
+        let one = BcImage::over(BcFormat::Bc1, SIDE, SIDE, LAYERS, levels, bc1Mem, bc1Bytes);
+        let two = BcImage::over(BcFormat::Bc3, SIDE, SIDE, LAYERS, levels, bc3Mem, bc3Bytes);
+        let a = gfx.uploadCompressedTexture(one, SamplerDesc {});
+        let b = gfx.uploadCompressedTexture(two, SamplerDesc {});
+        scene.reset();
+        scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
+        scene.add(quad, a, flat, Mat4d::identity());
+        scene.add(quad, b, flat, Mat4d::identity());
+        frames(mut gfx, mut scene, win, 2);
+        gfx.releaseTexture(a);
+        gfx.releaseTexture(b);
+        scene.reset();
+        frames(mut gfx, mut scene, win, 2);
+        if (c == SETTLED) {
+            atSettled = processBytes(1);
+        }
+        if (c == CYCLES) {
+            atEnd = processBytes(1);
+        }
+        if (c % 5 == 0 || c == 1) {
+            println("     ${c}    ${processBytes(0) / 1048576}    ${processBytes(1) / 1048576}");
+        }
+    }
+    gfx.releaseMesh(quad);
+    Mem::release(bc1Mem);
+    Mem::release(bc3Mem);
+    if (processBytes(1) == 0) {
+        println("     memory is not measured on this target: the flatness check is skipped");
+        return 0;
+    }
+    let grown : i64 = (atEnd - atSettled) / 1048576;
+    return expect(
+        grown <= FLAT_MIB,
+        "memory is flat: private bytes grew ${grown} MiB from cycle ${SETTLED} to ${CYCLES} (limit ${FLAT_MIB})"
+    );
+}
+
+/** The uncompressed path's loop, for comparison: 10 cycles of the 64-layer RGBA8 array. */
+fn rgbaLoop(mut gfx : Renderer, win : Window, mut scene : Scene) : i32 {
+    let img = new Image(SIDE, SIDE, LAYERS);
+    img.fill(Image::pack(40, 120, 200, 255));
+    frames(mut gfx, mut scene, win, 3);
+    println("     RGBA8 cycle    working set MiB    private MiB");
+    var atFive : i64 = 0;
+    var atEnd : i64 = 0;
+    for (c of 1..11) {
+        let h = gfx.uploadTexture(img, SamplerDesc {});
+        scene.reset();
+        frames(mut gfx, mut scene, win, 2);
+        gfx.releaseTexture(h);
+        frames(mut gfx, mut scene, win, 2);
+        if (c == 5) {
+            atFive = processBytes(1);
+        }
+        if (c == 10) {
+            atEnd = processBytes(1);
+        }
+        println("     ${c}    ${processBytes(0) / 1048576}    ${processBytes(1) / 1048576}");
+    }
+    if (processBytes(1) == 0) {
+        return 0;
+    }
+    let grown : i64 = (atEnd - atFive) / 1048576;
+    return expect(
+        grown <= FLAT_MIB,
+        "the uncompressed path is flat too: grew ${grown} MiB from cycle 5 to 10"
+    );
+}
+
+/** The timings and the memory loops. */
+pub fn benchmarks(mut gfx : Renderer, win : Window) : i32 {
+    var fails : i32 = 0;
+    let scene = new Scene(8);
+    scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
+    scene.setClear(Color::rgb(0.0, 0.0, 0.0));
+    let clock = new Clock();
+    defer clock.close();
+    fails += timings(mut gfx, mut clock);
+    fails += memoryLoop(mut gfx, win, mut scene);
+    fails += rgbaLoop(mut gfx, win, mut scene);
+    return fails;
+}

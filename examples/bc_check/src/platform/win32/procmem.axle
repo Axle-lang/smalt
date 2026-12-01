@@ -1,0 +1,32 @@
+// procmem — the process's memory counters, Windows.
+//
+// The working set and the private bytes, read with `K32GetProcessMemoryInfo`, which is what the
+// memory loop of `bench` compares from one cycle to the next. The OS import lives here, in a
+// port directory, so the Linux build never links it.
+
+use std::text::{addrAsPtr, bufferAddr};
+
+extern "C" from "kernel32" {
+    fn GetCurrentProcess() : ptr;
+    fn K32GetProcessMemoryInfo(process : ptr, out : ptr, cb : i32) : i32;
+}
+
+/** Little-endian 64-bit field `k` of a byte buffer. */
+fn procmemField(buf : i8[], k : i64) : i64 {
+    var v : i64 = 0;
+    for (b of 0..8) {
+        v = v | (((buf[k * 8 + (7 - b)] as i64) & 255) << ((7 - b) * 8));
+    }
+    return v;
+}
+
+/** The process's working set (0) or private bytes (1), in bytes. */
+pub fn procmemBytes(which : i32) : i64 {
+    let buf : i8[] = new i8[80];
+    buf[0] = 80 as i8;
+    K32GetProcessMemoryInfo(GetCurrentProcess(), addrAsPtr(bufferAddr(buf)), 80);
+    if (which == 0) {
+        return procmemField(buf, 2);
+    }
+    return procmemField(buf, 9);
+}
