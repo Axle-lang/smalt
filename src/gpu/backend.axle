@@ -16,6 +16,7 @@
 // A backend, like the window it presents to, belongs to the thread that made it.
 // Vulkan itself would allow more; the window system underneath does not.
 
+use crate::gpu::bc_image::BcImage;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::Scene;
@@ -71,6 +72,13 @@ pub struct RendererDesc {
 
     /** Ask the Vulkan loader for its validation layer (a debugging aid; needs it installed). */
     pub validation : bool = false;
+
+    /**
+     * Let the GPU sample block-compressed textures (BC1, BC2, BC3) as they are, when it can
+     * (`textureCompressionBC`). False makes `uploadCompressedTexture` decode on the CPU
+     * and upload RGBA8, as it does on a device without the feature — a way to test that path.
+     */
+    pub compressedTextures : bool = true;
 
     /** The application's name, as the driver is told it. */
     pub appName : string = "smalt";
@@ -153,6 +161,23 @@ trait GpuBackend {
 
     /** Upload `image` to be sampled as `sampler` says; the backend's slot, or -1. */
     fn createTexture(mut self, image : Image, sampler : SamplerDesc) : i32;
+
+    /**
+     * Upload block-compressed `image` to be sampled as `sampler` says; the backend's slot, or
+     * -1 (and `textureProblem` says why). The data is copied before this returns. A backend
+     * that cannot sample the format as it is decodes it, so this works wherever `createTexture` does.
+     */
+    fn createCompressedTexture(mut self, image : BcImage, sampler : SamplerDesc) : i32;
+
+    /**
+     * Whether `createCompressedTexture` keeps the blocks compressed (the GPU samples BC1, BC2
+     * and BC3 as they are, in both UNORM and sRGB). False where it decodes: a device without
+     * `textureCompressionBC`, a renderer asked not to use it, or the CPU rasteriser.
+     */
+    fn takesCompressed(self) : bool;
+
+    /** Why the last `createCompressedTexture` answered -1, in words; empty after one that worked. */
+    fn textureProblem(self) : string;
 
     /** Release the texture in `slot`. Safe while frames that read it are in flight. */
     fn destroyTexture(mut self, slot : i32) : void;

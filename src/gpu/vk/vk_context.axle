@@ -20,9 +20,10 @@
 // queues are an optimisation for a renderer with far more to do than this one; a
 // single queue is the shape with no cross-queue ownership to get wrong.
 //
-// The only optional **feature** requested is sampler anisotropy, and only when the
-// device has it. The validation layer a `RendererDesc` may ask for is enabled only
-// when the loader lists it: a debugging aid that is not installed is not a reason
+// The optional **features** requested are sampler anisotropy and `textureCompressionBC`
+// (BC1, BC2 and BC3 textures: `vk_textures` uploads them as they are), each only when the
+// device has it; `RendererDesc.compressedTextures` false leaves the second off. The
+// validation layer a `RendererDesc` may ask for is enabled only when the loader lists it: a debugging aid that is not installed is not a reason
 // to lose the GPU.
 //
 // # Output blocks
@@ -48,12 +49,15 @@ use crate::platform::sys_gpu_loader::SysGpuLoader;
 use crate::sys::vk::vk_const::{
     VK_API_VERSION_1_0, VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_SWAPCHAIN_EXTENSION_NAME,
     VK_PHYSICAL_DEVICE_TYPE_CPU, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
-    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VK_QUEUE_GRAPHICS_BIT, VK_SUCCESS
+    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VK_QUEUE_GRAPHICS_BIT, VK_SUCCESS,
+    VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT
 };
 use crate::sys::vk::vk_layout_check::VkLayout;
 use crate::sys::vk::vk_out::{
     VKO_MEMORY_TYPE_PROPERTY_FLAGS, VKO_MEMORY_TYPE_BYTES,
     VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY, VKO_PHYSICAL_DEVICE_FEATURES_BYTES,
+    VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC,
+    VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES,
     VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPES,
     VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPE_COUNT,
     VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_BYTES, VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_TYPE,
@@ -181,6 +185,9 @@ pub(crate) class VkContext {
     /** Whether sampler anisotropy was enabled on the device. */
     pub(crate) anisotropy : bool = false;
 
+    /** Whether `textureCompressionBC` was enabled on the device (BC1, BC2 and BC3 may be sampled). */
+    pub(crate) bcTextures : bool = false;
+
     /** The device's `maxSamplerAnisotropy`. */
     pub(crate) maxAniso : f64 = 1.0;
 
@@ -267,7 +274,7 @@ pub(crate) class VkContext {
         // window left holding a Vulkan surface cannot then be drawn to by the CPU fallback.
         try {
             self.pickDevice(desc);
-            self.createDevice();
+            self.createDevice(desc);
         } catch e : PlatformError {
             self.close();
             throw PlatformError(e.message);
@@ -523,7 +530,7 @@ pub(crate) class VkContext {
     }
 
     /** Create the logical device with the swapchain extension and, if present, anisotropy. */
-    pub(file) fn createDevice(mut self) : void ! PlatformError {
+    pub(file) fn createDevice(mut self, desc : RendererDesc) : void ! PlatformError {
         let features : i64 = Mem::takeZeroed(VKO_PHYSICAL_DEVICE_FEATURES_BYTES);
         if (features == 0) {
             throw PlatformError("vulkan: out of memory reading the device features");
@@ -534,11 +541,20 @@ pub(crate) class VkContext {
             VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY
         )
             != 0;
+        let canBc : bool = Mem::dwordAt(
+            features,
+            VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC
+        )
+            != 0
+            && desc.compressedTextures;
         Mem::release(features);
 
         var want : VkPhysicalDeviceFeatures = VkInit::physicalDeviceFeatures();
         if (canAniso) {
             want.samplerAnisotropy = 1;
+        }
+        if (canBc) {
+            want.textureCompressionBC = 1;
         }
         var featureArr : VkPhysicalDeviceFeatures[] = new VkPhysicalDeviceFeatures[1];
         featureArr[0] = want;
@@ -570,8 +586,30 @@ pub(crate) class VkContext {
         }
         self.device = Mem::qwordAt(self.scratch, 0);
         self.anisotropy = canAniso;
+        self.bcTextures = canBc;
         self.table.getDeviceQueue(self.device, self.family, 0, Raw::at(self.scratch));
         self.queue = Mem::qwordAt(self.scratch, 0);
+    }
+
+    /** The optimal-tiling features the device gives `format` (`VkFormatProperties`). */
+    pub(crate) fn formatFeatures(self, format : i32) : i32 {
+        let out : i64 = self.scratch + CTX_SCRATCH_FORMAT;
+        self.table.getPhysicalDeviceFormatProperties(self.physical, format, Raw::at(out));
+        return Mem::dwordAt(out, VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES);
+    }
+
+    /**
+     * Whether a texture of block-compressed `format` can be sampled with linear filtering:
+     * the device enabled `textureCompressionBC` and says the format has the sampled-image
+     * and linear-filter features. False when `RendererDesc.compressedTextures` was off.
+     */
+    pub(crate) fn takesBc(self, format : i32) : bool {
+        if (!self.bcTextures) {
+            return false;
+        }
+        let need : i32 = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+            | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        return (self.formatFeatures(format) & need) == need;
     }
 
     /** The `propertyFlags` of memory type `i`. */

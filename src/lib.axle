@@ -39,7 +39,8 @@ use std::numeric::math;
 
 use crate::audio::{clip, mixer, bank};
 use crate::core::{error, init, timer, pool, event, keyboard, mouse, pump};
-use crate::gpu::{handle, light, image, mesh_builder, scene, shader, backend, renderer};
+use crate::gpu::{backend, renderer};
+use crate::gpu::{handle, light, image, bc_image, bc_decode, mesh_builder, scene, shader};
 use crate::gpu::soft::backend_soft;
 use crate::gpu::vk::{spirv, vk_error, vk_frame, vk_context, vk_heap, vk_mem, vk_graveyard};
 use crate::gpu::vk::{vk_backend, vk_check};

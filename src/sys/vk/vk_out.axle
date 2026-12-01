@@ -52,6 +52,9 @@ pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_BYTES : i64 = 220;
 /** `offsetof(VkPhysicalDeviceFeatures, samplerAnisotropy)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY : i64 = 76;
 
+/** `offsetof(VkPhysicalDeviceFeatures, textureCompressionBC)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC : i64 = 88;
+
 /** `sizeof(VkPhysicalDeviceMemoryProperties)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_BYTES : i64 = 520;
 

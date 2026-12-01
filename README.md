@@ -233,6 +233,7 @@ A textured cube on a tiled floor, lit and depth-tested, at a locked 60 fps. `WAS
 |---|---|
 | `spinning_cube` | the full 3D pipeline — camera, meshes, textures, lights, the rasteriser |
 | `gpu_cube` | the same through `Renderer` — a scene, baked vertex light, a lamp, fog, glass, a 2-D overlay — on a GPU or on the CPU fallback (`--software`, `--gpu`); R releases and re-uploads the crate, a lost GPU carries on on the CPU, and `--smoke` draws 120 frames and checks the teardown |
+| `bc_check` | block-compressed textures (BC1, BC2, BC3) — the decoders against hand-computed blocks, a small array uploaded and read back level by level, the cube against the same texture as RGBA8; `--bench` adds timings and a memory loop, `--nofeature` the decode fallback, `--software` the CPU path |
 | `gpu_shaders` | a program's own shading through `Renderer` — a background whose texture is rewritten every frame, a mesh shader, two full-screen passes — and checks the frame it reads back; exits 0 with nothing to check on a machine with no GPU |
 | `ui_panel` | the 2-D surface — a clipped card, rounded corners, anti-aliased text, a live figure, `Events::wait`, and `F12` to a BMP |
 | `donut3d` | **its own** renderer, over `SoftDevice::pixels()` — smalt is only the window |

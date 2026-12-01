@@ -80,6 +80,7 @@
 
 use crate::core::error::PlatformError;
 use crate::gpu::backend::{Backend, FramePixels, GpuBackend, OverlayView, RendererDesc};
+use crate::gpu::bc_image::BcImage;
 use crate::gpu::handle::{HandleTable, MeshHandle, ShaderHandle, TextureHandle};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
@@ -123,6 +124,9 @@ pub class Renderer : Closeable {
 
     reason : string = "";
     closed : bool = false;
+
+    /** Why the last `uploadCompressedTexture` gave none, in words. */
+    problem : string = "";
 
     /**
      * Pick a backend and open it on `win`.
@@ -359,6 +363,73 @@ pub class Renderer : Closeable {
             return TextureHandle::none();
         }
         return TextureHandle { index: index, gen: self.textures.generation(index) };
+    }
+
+    /**
+     * Upload block-compressed texels (BC1, BC2, BC3) as a texture array; a handle, or
+     * `TextureHandle::none()` with the reason in `textureProblem()`. Never aborts on bad data.
+     *
+     * The handle is used like any other (`Scene::add`) and released with `releaseTexture`.
+     * `image`'s bytes are copied to the GPU's staging memory before this returns, so a
+     * borrowed block (`BcImage::over`) may be released at once. The first upload waits for the
+     * GPU, like `uploadTexture`.
+     *
+     * `sampler`: `nearest`, `anisotropy` and `repeat` are honoured. `mipmaps` means "use the
+     * levels the image has" — nothing is built, and false uses level 0 alone. `srgb` picks the
+     * sRGB variant of the format. `cutout` is *not* applied: the mip levels are the
+     * data's, and their alpha is not recomputed.
+     *
+     * A GPU without `textureCompressionBC` (or a renderer made with
+     * `RendererDesc.compressedTextures` false) gets the blocks decoded to RGBA8 on the CPU and
+     * the usual `Image` upload, mips built from level 0 when the image has more than one
+     * level — the same picture at four to eight times the memory and the decode's time.
+     * The software backend decodes layer 0, level 0 only. A compressed texture cannot be
+     * rewritten with `updateTexture`.
+     */
+    pub fn uploadCompressedTexture(
+        mut self,
+        image : BcImage,
+        sampler : SamplerDesc
+    ) : TextureHandle {
+        if (self.closed) {
+            self.problem = "the renderer is closed";
+            return TextureHandle::none();
+        }
+        if (!image.isValid()) {
+            self.problem = image.problem();
+            return TextureHandle::none();
+        }
+        let b : GpuBackend = self.backends[0];
+        let slot : i32 = b.createCompressedTexture(image, sampler);
+        if (slot < 0) {
+            self.problem = b.textureProblem();
+            return TextureHandle::none();
+        }
+        let index : i32 = self.textures.acquire(slot);
+        if (index < 0) {
+            b.destroyTexture(slot);
+            self.problem = "no free texture handle (RendererDesc.maxTextures)";
+            return TextureHandle::none();
+        }
+        self.problem = "";
+        return TextureHandle { index: index, gen: self.textures.generation(index) };
+    }
+
+    /**
+     * Whether `uploadCompressedTexture` keeps the blocks compressed on the GPU (BC1, BC2 and BC3,
+     * UNORM and sRGB, all sampled with linear filtering). False when it decodes them to RGBA8 —
+     * a GPU without `textureCompressionBC`, `RendererDesc.compressedTextures` off, or the CPU
+     * rasteriser — and then the mip levels in the data are not used: level 0 is decoded and
+     * (on a GPU) a chain is built from it.
+     */
+    pub fn compressedNative(self) : bool {
+        let b : GpuBackend = self.backends[0];
+        return b.takesCompressed();
+    }
+
+    /** Why the last `uploadCompressedTexture` gave none, in words; empty after one that worked. */
+    pub fn textureProblem(self) : string {
+        return self.problem;
     }
 
     /** Release a texture. A stale or none handle, and `whiteTexture()`, are ignored. */

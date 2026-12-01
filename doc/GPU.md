@@ -63,6 +63,7 @@ while (running) {
 | `Scene` | One frame, *described*: camera, sun, ambient, fog, clear colour, up to eight `PointLight`s, and a list of draws. Reused every frame (`reset()` keeps the storage), so a frame allocates nothing. |
 | `MeshBuilder` | Triangles, assembled in the GPU's vertex format (below). `clear()` keeps capacity, so re-meshing a chunk is allocation-free after the first few. |
 | `Image` / `SamplerDesc` | RGBA texels with **layers** (a texture array) and how to sample them: nearest or linear, mip chain, anisotropy, repeat or clamp, and `cutout` — the alpha-test threshold a texture is drawn with, so its mip levels keep their coverage. |
+| `BcImage` | Block-compressed texels — BC1, BC2, BC3 (DXT1, DXT3, DXT5) — as a texture array with the mip levels in the data, uploaded as they are with `uploadCompressedTexture`. See [Compressed textures](#compressed-textures). |
 | `MeshHandle` / `TextureHandle` | What a program holds in place of a GPU object. Index plus generation: a released handle resolves to nothing, even after its index is reused, and a handle from a renderer that was closed does not resolve in the next one (each numbers its generations from its own seed). |
 | `Material` | The existing struct, five fields richer: `opacity`, `cutoff` (alpha test), `directLight` (the sun), `lampLight` (the point lights) and `skyLight`. `Material::baked()` shades from vertex colour alone; `Material::voxel()` reads the vertex colour as baked light with a sky channel (below) and is lit by point lights. |
 | `renderer.overlay()` | The 2-D layer: a `Frame` over a CPU buffer composited on top of the 3-D frame, one pixel per pixel from the top-left. A HUD written for `Surface::frame()` runs on it unchanged — except that a word of zero is transparent, so black is drawn as `0x010101`. |
@@ -93,6 +94,72 @@ Two of those fields are what a voxel mesher needs and a model loader does not. T
 **colour** is per vertex and multiplies the albedo and the texel — it is where a mesh's
 baked light lives. The **layer** picks the tile of a texture array, so a whole world is one
 texture and one bind.
+
+## Compressed textures
+
+`gfx.uploadCompressedTexture(image, SamplerDesc)` takes a `BcImage` and answers a `TextureHandle`
+(or none, with the reason in `gfx.textureProblem()`). The handle goes to `Scene::add` like any other
+and is released with `releaseTexture`. The blocks reach the GPU as they are: BC1 is 8 bytes for each
+4 x 4 texels, BC2 and BC3 are 16, so a texture takes an eighth (BC1) or a quarter (BC2, BC3) of its RGBA8
+size, and nothing is decoded or averaged on the CPU — the mip chain is part of the data.
+
+```rs
+let bc = BcImage::over(BcFormat::Bc1, 512, 512, 64, 10, segmentAddress, segmentBytes);
+let tex = gfx.uploadCompressedTexture(bc, SamplerDesc { srgb: false });
+if (tex.isNone()) { println(gfx.textureProblem()); }
+```
+
+**Layout.** One block of bytes, level-major and then layer-major, the order `Image::mipTail` uses:
+all the layers of level 0, then all the layers of level 1, and so on. A layer of a level is
+`max(1, (w + 3) / 4) * max(1, (h + 3) / 4)` blocks (a level is the side halved, at least 1, and a
+level below 4 texels still takes one block), row of blocks 0 first, no padding. `levelBytes(m)` is one
+layer of level `m`, `levelOffset(m)` where the level starts, `totalBytes()` the whole. Level-major is
+what a Vulkan upload reads with one copy region per level over all the layers, so the upload is a single
+`memcpy` into staging and a single `vkCmdCopyBufferToImage`; a level starts at a multiple of the block
+size, which is what the copy needs (the device's `optimalBufferCopyOffsetAlignment` is a speed hint,
+not a rule).
+
+**Who owns the bytes.** Three ways in, each with one owner: `BcImage::zeroed(...)` (the image
+owns a block it made; fill it with `putByte` or through `base()`), `BcImage::fromBytes(..., i8[])` (the
+image holds the caller's array, not a copy, for as long as it lives), and `BcImage::over(..., address,
+length)` (the caller's memory — a loader's segment — which the image neither copies nor frees). The
+upload copies to staging before `uploadCompressedTexture` returns, as `uploadTexture` does, so the
+caller may release a borrowed block at once. The first upload waits for the GPU, as any texture's does.
+
+**Refusal.** Nothing aborts on bad data. A side below 1 or above 16384, layers outside 1 to 256, more
+levels than `floor(log2(max(w, h))) + 1`, an image past 1 GiB, a data length that is not exactly
+`totalBytes()`, a null address: the `BcImage` is invalid (`isValid()`, `problem()`), the upload answers a
+none handle, and `Renderer::textureProblem()` holds the reason.
+
+**Sampler.** `nearest`, `anisotropy` and `repeat` are honoured. `mipmaps` means "use the levels in the
+data" — nothing is built; false uploads level 0 alone. `srgb` selects the `_SRGB_BLOCK` format, so the
+sampler decodes to linear light before it filters. `cutout` is **not** applied: the levels are the
+data, and their alpha is not recomputed (a cut-out texture's levels must be made with the coverage
+kept when they are encoded).
+
+**Formats.** `VK_FORMAT_BC1_RGBA_UNORM_BLOCK` / `_SRGB_BLOCK` (133, 134), `BC2` (135, 136), `BC3` (137,
+138). The device is asked for `textureCompressionBC` when it is created, and each format is checked
+for the sampled-image and linear-filter features before it is used. BC1 here is the RGBA variant: with
+`c0 <= c1` index 3 is transparent black, so a cut-out texture can use it.
+
+**Without the feature.** When the GPU lacks `textureCompressionBC` (or the renderer was made with
+`RendererDesc.compressedTextures` false) `uploadCompressedTexture` decodes level 0 of every layer to
+RGBA8 on the CPU and uploads that as an ordinary texture, building a mip chain from it when the image
+has more than one level — the same picture, at the memory and the decode time compressed upload avoids,
+and the data's own levels are not used. `Renderer::compressedNative()` says which happened. Such a
+texture is an ordinary one, so `updateTexture` accepts it; a native compressed texture refuses it.
+
+The decoders (`BcDecode`) are the standard ones: BC1 in four-colour mode when `c0 > c1` and
+three-colour with a transparent index 3 otherwise, BC2 with explicit 4-bit alpha, BC3 with its two
+alpha modes; BC2 and BC3 colour blocks are always four-colour. The thirds round down. They are
+covered by hand-computed answers in `examples/bc_check`.
+
+**The CPU rasteriser** decodes layer 0, level 0 to opaque RGB and shows that, like any texture it is
+given (nearest, one layer, no alpha); the other layers and levels are not decoded. A compressed
+texture there refuses `updateTexture`.
+
+**Not supported:** BC4, BC5, BC6H, BC7; building mip levels for compressed data; `updateTexture` on a
+native compressed texture; recomputing `cutout` coverage.
 
 ## A program's own shading
 
@@ -230,6 +297,7 @@ can predict it:
 | `directLight` between 0 and 1 | scales the sun, highlight included | on below 0.5, off above |
 | A program's shaders (`uploadShader`) | yes | **none**: the handle is none, a mesh shader's draws take the built-in shading, a background or pass is not drawn |
 | `updateTexture`, `captureNext` | yes | yes |
+| Compressed textures (`uploadCompressedTexture`) | sampled as they are (with `textureCompressionBC`), levels from the data | layer 0, level 0 decoded to opaque RGB |
 
 Both shade in the same space: the swapchain and textures are `B8G8R8A8_UNORM` (unless a sampler
 asks for `srgb`), so the built-in lighting and mip averaging run on the gamma-encoded values, as
@@ -318,12 +386,13 @@ All of it is Axle, plus `check_seam.sh`:
 | `axle build` / `axle check` (the examples; Windows, Linux X11, Linux Wayland) | The Axle compiles for every target `axle.toml` promises. |
 | `examples/gpu_check` | Run in Axle, headless: the vertex layout byte by byte at the shader's offsets and what a vertex refuses; handles, including empty ones and two tables seeded apart; images, their size clamps and their mip chains (alpha-weighted colour, coverage kept for a cut-out at level 3); draw order — 3 000 blended draws sorted far to near, ties stable — and culling, with and without a camera; every member of both shader blocks at the byte the GLSL gives it, `lampLight`, the inverse view-projection and the `user` vectors included; a raw vertex's program bits; the shader and draw vector a draw takes, and the passes a scene accepts and refuses; `Mat4d::inverseChecked` both ways; an sRGB mip level averaged in linear light; the facts written twice agreeing (`GpuCheck::constants`); the Vulkan records' and this port's surface record's layouts; each SPIR-V module's header and size. |
 | `examples/gpu_cube --gpu --smoke` / `--software --smoke` | A real device (or the CPU) opens, draws 120 frames with a mesh and a texture released and re-uploaded halfway — while the frames that drew them are in flight — reads one frame back, then the renderer is closed twice and a closed renderer is shown to refuse a frame and an upload. Exit code 0 when all held. |
+| `examples/bc_check` | Block-compressed upload: the BC1, BC2 and BC3 decoders against hand-computed blocks; the layout arithmetic and every refusal a `BcImage` makes; a BC1 array of 8 x 8, two layers and four levels uploaded and read back, every level and layer (nearest and linear, UNORM and sRGB) within 3 of what the blocks decode to; BC2 and BC3 colour and alpha read back through an alpha test; the textured cube against the same texture uploaded as RGBA8 (the maximum and mean per-channel difference are printed); and, with `--bench`, the upload times, the bytes sent and a 30-cycle memory loop that must stay flat. `--nofeature` runs the decode fallback on a GPU that has the feature, `--software` the CPU rasteriser. |
 | `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
 | `VkContext` at start-up | The record layouts again, on the machine that is about to use them, before any reaches a driver. |
 | `check_seam.sh` (`--selftest`) | The OS stays inside the port directories — an `extern "C" from`, a bare `extern "C" fn`, a `native fn` or an `@link` outside a port is refused, and so is a `use` that crosses into another port. |
 
-**Not checked:** that the built-in shading's picture is right (gpu_cube has run on one Windows
+**Not checked:** `bc_check` under the validation layer, and on any device but the one it ran on; that the built-in shading's picture is right (gpu_cube has run on one Windows
 discrete GPU; its pixels are read back, not asserted); the program shaders, passes, texture
 updates and read-back under the validation layer (gpu_shaders checks their pixels, without it); the sub-allocator under random traffic; that the
 embedded SPIR-V is what the GLSL compiles to (see [Changing a shader](#changing-a-shader)); X11

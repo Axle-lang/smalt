@@ -23,6 +23,11 @@
 // failed: the copy may then still be running, and the buffer and the image go to the
 // graveyard instead of being destroyed under it.
 //
+// A block-compressed texture (`createCompressed`, from a `BcImage`) takes the same road with the
+// blocks as they are: one copy region a level, over all layers, from where the image keeps
+// each level (level-major, then layer-major), into `BC1_RGBA`, `BC2` or `BC3` (UNORM or sRGB).
+// No level is built or decoded here; the chain is the data's.
+//
 // # Descriptor sets
 //
 // The pool holds a set per texture slot plus a margin, and a released texture's set
@@ -48,6 +53,7 @@
 // its four objects are buried and the graveyard frees them when no frame can name them.
 // `destroyAll`, for teardown after the device has gone idle, frees at once.
 
+use crate::gpu::bc_image::{BcFormat, BcImage};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::vk::vk_cmd::VkCmd;
 use crate::gpu::vk::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
@@ -59,10 +65,11 @@ use crate::gpu::vk::vk_pipelines::VkPipelines;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
-    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_FORMAT_BC1_RGBA_SRGB_BLOCK,
+    VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_SRGB_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK,
+    VK_FORMAT_BC3_SRGB_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_FILTER_LINEAR,
+    VK_FILTER_NEAREST, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_SUCCESS, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -88,6 +95,9 @@ pub(crate) class VkTextures {
     /** Per slot: the size, the layers and the mip levels it was made with. */
     dims : i32[];
 
+    /** Per slot: 1 for a block-compressed texture (`createCompressed`), which an update in place cannot rewrite. */
+    packed : i32[];
+
     /** Live textures, each holding one descriptor set of the pool. */
     count : i32 = 0;
 
@@ -108,11 +118,13 @@ pub(crate) class VkTextures {
         self.samplers = new i64[n];
         self.sets = new i64[n];
         self.dims = new i32[n * 4];
+        self.packed = new i32[n];
         for (i of 0..(n * 4)) {
             self.dims[i] = 0;
         }
         for (i of 0..n) {
             self.live[i] = 0;
+            self.packed[i] = 0;
             self.images[i] = GpuImage::none();
             self.views[i] = 0;
             self.samplers[i] = 0;
@@ -151,7 +163,8 @@ pub(crate) class VkTextures {
      * chain — what an update in place (`VkUploads`) can rewrite.
      */
     pub(crate) fn takesUpdate(self, slot : i32, w : i32, h : i32, layers : i32) : bool {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
+        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0
+            || self.packed[slot as i64] != 0) {
             return false;
         }
         let at : i64 = (slot as i64) * 4;
@@ -231,6 +244,60 @@ pub(crate) class VkTextures {
         return set;
     }
 
+    /** Barrier: every level and layer of `image` from nothing to a copy destination. */
+    pub(file) fn toCopyTarget(
+        self,
+        ctx : VkContext,
+        mut cmd : VkCmd,
+        cb : i64,
+        image : i64,
+        mips : i32,
+        layers : i32
+    ) : void {
+        cmd.imageBarrier(
+            ctx,
+            cb,
+            image,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            0,
+            mips,
+            layers,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            0,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT
+        );
+    }
+
+    /** Barrier: the copies into `image` finish before any fragment shader samples it. */
+    pub(file) fn toSampled(
+        self,
+        ctx : VkContext,
+        mut cmd : VkCmd,
+        cb : i64,
+        image : i64,
+        mips : i32,
+        layers : i32
+    ) : void {
+        cmd.imageBarrier(
+            ctx,
+            cb,
+            image,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            0,
+            mips,
+            layers,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+        );
+    }
+
     /**
      * Record the upload of `staging` into `image`: each of `mips` levels, all `layers`
      * at once, from where `Image::mipTail` laid it out, leaving every level in
@@ -249,21 +316,7 @@ pub(crate) class VkTextures {
         mips : i32
     ) : void {
         let color : i32 = VK_IMAGE_ASPECT_COLOR_BIT;
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            color,
-            0,
-            mips,
-            layers,
-            VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            0,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT
-        );
+        self.toCopyTarget(ctx, mut cmd, cb, image, mips, layers);
 
         // One region per level; a level's layers follow one another in the buffer, which
         // is what a region with `layerCount` > 1 and a tight row length reads.
@@ -295,21 +348,81 @@ pub(crate) class VkTextures {
             mips,
             VkAddr::bufferImageCopy(regions)
         );
-        cmd.imageBarrier(
-            ctx,
+        self.toSampled(ctx, mut cmd, cb, image, mips, layers);
+    }
+
+    /**
+     * Record the upload of the blocks in `staging` into `image`: the first `mips` levels of
+     * `img`'s layout, one copy region a level over all its layers.
+     *
+     * The region's extent is the level's size in texels, not rounded up to blocks: a level
+     * of 2 x 2 texels is copied as 2 x 2, which Vulkan takes where the extent reaches the
+     * level's edge. Its buffer offset is the level's start, a multiple of the block size
+     * and so of 4, as a copy needs (`optimalBufferCopyOffsetAlignment` is a speed hint, not a
+     * rule). A tight row and image length (0) read the blocks of a layer one after another,
+     * and layer `l` of a level follows layer `l - 1` by the bytes of one layer of that level.
+     */
+    pub(file) fn recordUploadBc(
+        self,
+        ctx : VkContext,
+        mut cmd : VkCmd,
+        cb : i64,
+        staging : GpuBuffer,
+        image : i64,
+        img : BcImage,
+        mips : i32
+    ) : void {
+        let layers : i32 = img.layerCount();
+        self.toCopyTarget(ctx, mut cmd, cb, image, mips, layers);
+        var regions : VkBufferImageCopy[] = new VkBufferImageCopy[mips as i64];
+        for (m of 0..mips) {
+            regions[m as i64] = VkBufferImageCopy {
+                bufferOffset: img.levelOffset(m),
+                bufferRowLength: 0,
+                bufferImageHeight: 0,
+                imageSubresource: VkImageSubresourceLayers {
+                    aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                    mipLevel: m,
+                    baseArrayLayer: 0,
+                    layerCount: layers,
+                },
+                imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+                imageExtent: VkExtent3D {
+                    width: Image::levelSide(img.width(), m),
+                    height: Image::levelSide(img.height(), m),
+                    depth: 1,
+                },
+            };
+        }
+        ctx.table.cmdCopyBufferToImage(
             cb,
+            staging.buffer,
             image,
-            color,
-            0,
-            mips,
-            layers,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            mips,
+            VkAddr::bufferImageCopy(regions)
         );
+        self.toSampled(ctx, mut cmd, cb, image, mips, layers);
+    }
+
+    /** The Vulkan format of a block-compressed texture: the UNORM one or, with `srgb`, the sRGB one. */
+    pub(crate) static fn bcFormat(format : BcFormat, srgb : bool) : i32 {
+        if (format == BcFormat::Bc1) {
+            if (srgb) {
+                return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+            }
+            return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        }
+        if (format == BcFormat::Bc2) {
+            if (srgb) {
+                return VK_FORMAT_BC2_SRGB_BLOCK;
+            }
+            return VK_FORMAT_BC2_UNORM_BLOCK;
+        }
+        if (srgb) {
+            return VK_FORMAT_BC3_SRGB_BLOCK;
+        }
+        return VK_FORMAT_BC3_UNORM_BLOCK;
     }
 
     /**
@@ -410,6 +523,28 @@ pub(crate) class VkTextures {
         }
         VkMem::destroyBuffer(ctx, mut heap, staging);
 
+        return self.finish(ctx, mut heap, pipes, image, format, slot, w, h, layers, mips, desc, 0);
+    }
+
+    /**
+     * Make the view, the sampler and the descriptor set of an uploaded `image` and enter it
+     * in `slot`; the slot, or -1 with everything unwound. `packed` is 1 for a block-compressed one.
+     */
+    pub(file) fn finish(
+        mut self,
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        pipes : VkPipelines,
+        image : GpuImage,
+        format : i32,
+        slot : i32,
+        w : i32,
+        h : i32,
+        layers : i32,
+        mips : i32,
+        desc : SamplerDesc,
+        packed : i32
+    ) : i32 {
         let view : i64 = VkMem::makeView(
             ctx,
             image.image,
@@ -437,6 +572,7 @@ pub(crate) class VkTextures {
 
         let s : i64 = slot as i64;
         self.live[s] = 1;
+        self.packed[s] = packed;
         self.images[s] = image;
         self.views[s] = view;
         self.samplers[s] = sampler;
@@ -447,6 +583,86 @@ pub(crate) class VkTextures {
         self.dims[s * 4 + 3] = mips;
         self.count += 1;
         return slot;
+    }
+
+    /**
+     * Upload block-compressed `img` as a texture sampled as `desc` says; the slot, or -1.
+     *
+     * The caller has checked that the device takes the format (`VkContext::takesBc`). The
+     * blocks go to staging as they are, in one copy, and the levels the image holds are the
+     * texture's levels: `desc.mipmaps` false uploads level 0 alone. Nothing is built or
+     * decoded. Failures unwind as in `create`.
+     */
+    pub(crate) fn createCompressed(
+        mut self,
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        mut cmd : VkCmd,
+        pipes : VkPipelines,
+        mut grave : VkGraveyard,
+        frame : i64,
+        img : BcImage,
+        desc : SamplerDesc
+    ) : i32 {
+        self.lastError = VK_SUCCESS;
+        let slot : i32 = self.freeSlot();
+        if (slot < 0 || self.count + grave.setsWaiting() >= pipes.textureSets) {
+            return -1;
+        }
+        let w : i32 = img.width();
+        let h : i32 = img.height();
+        if (w > ctx.maxImage2D || h > ctx.maxImage2D || !img.isValid()) {
+            return -1;
+        }
+        let layers : i32 = img.layerCount();
+        var mips : i32 = 1;
+        if (desc.mipmaps) {
+            mips = img.levelCount();
+        }
+        // Level-major, so the levels uploaded are the first bytes of the data.
+        let bytes : i64 = img.levelOffset(mips);
+        let format : i32 = VkTextures::bcFormat(img.format(), desc.srgb);
+
+        let staging : GpuBuffer = VkMem::makeBuffer(
+            ctx,
+            mut heap,
+            bytes,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            MemUse::Staging
+        );
+        if (staging.isNone() || staging.mapped() == 0) {
+            VkMem::destroyBuffer(ctx, mut heap, staging);
+            return -1;
+        }
+        Mem::copy(staging.mapped(), img.base(), bytes);
+
+        let usage : i32 = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        let image : GpuImage = VkMem::makeImage(ctx, mut heap, format, w, h, mips, layers, usage);
+        if (image.isNone()) {
+            VkMem::destroyBuffer(ctx, mut heap, staging);
+            return -1;
+        }
+        let cb : i64 = cmd.oneShotBegin(ctx);
+        if (cb == 0) {
+            VkMem::destroyBuffer(ctx, mut heap, staging);
+            VkMem::destroyImage(ctx, mut heap, image);
+            return -1;
+        }
+        self.recordUploadBc(ctx, mut cmd, cb, staging, image.image, img, mips);
+        let sent : i32 = cmd.oneShotEnd(ctx, cb);
+        if (sent != VK_SUCCESS) {
+            self.lastError = sent;
+            if (cmd.pending) {
+                grave.buryBuffer(staging, frame);
+                grave.buryImage(image, frame);
+            } else {
+                VkMem::destroyBuffer(ctx, mut heap, staging);
+                VkMem::destroyImage(ctx, mut heap, image);
+            }
+            return -1;
+        }
+        VkMem::destroyBuffer(ctx, mut heap, staging);
+        return self.finish(ctx, mut heap, pipes, image, format, slot, w, h, layers, mips, desc, 1);
     }
 
     /**

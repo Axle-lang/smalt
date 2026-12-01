@@ -38,6 +38,8 @@
 // second free list to get wrong.
 
 use crate::gpu::backend::{FramePixels, GpuBackend, OverlayView};
+use crate::gpu::bc_decode::BcDecode;
+use crate::gpu::bc_image::BcImage;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
@@ -63,6 +65,9 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
     meshCap  : i32;
     texCap   : i32;
     released : bool = false;
+
+    /** Why the last compressed upload was refused, in words. */
+    problem : string = "";
 
     /** Whether the next frame is read back, and the pixels it was read into. */
     wantRead : bool = false;
@@ -190,6 +195,43 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
             self.texDims[at + 3] = Image::mipLevels(image.width(), image.height());
         }
         return slot;
+    }
+
+    /**
+     * Keep level 0 of layer 0 of `image`, decoded to opaque RGB, as a CPU texture. The other
+     * layers and levels are not decoded: this rasteriser shows layer 0, nearest. An update
+     * in place is refused for it, as on the GPU.
+     */
+    pub(crate) fn createCompressedTexture(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
+        self.problem = "";
+        let slot : i32 = self.freeTextureSlot();
+        if (slot < 0) {
+            self.problem = "no free texture slot";
+            return -1;
+        }
+        var tex = new Texture(image.width(), image.height());
+        if (!BcDecode::intoTexture(image, 0, mut tex)) {
+            self.problem = "the blocks could not be decoded";
+            return -1;
+        }
+        self.textures[slot as i64] = tex;
+        self.texLive[slot as i64] = 1;
+        let at : i64 = (slot as i64) * 4;
+        self.texDims[at] = image.width();
+        self.texDims[at + 1] = image.height();
+        self.texDims[at + 2] = image.layerCount();
+        self.texDims[at + 3] = 0;
+        return slot;
+    }
+
+    /** Always false: the CPU decodes. */
+    pub(crate) fn takesCompressed(self) : bool {
+        return false;
+    }
+
+    /** Why the last compressed upload was refused; empty after one that worked. */
+    pub(crate) fn textureProblem(self) : string {
+        return self.problem;
     }
 
     /** Free the slot, and the CPU texture with it (swapped for a one-texel one). */
