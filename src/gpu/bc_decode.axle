@@ -1,0 +1,246 @@
+// bc_decode — BC1, BC2 and BC3 blocks, decoded to RGBA8 on the CPU.
+//
+// What a texture does without the GPU's help: the software backend samples RGBA8 only, and a
+// Vulkan device that lacks `textureCompressionBC` cannot take the blocks either. Both turn a
+// `BcImage` into the `0xAARRGGBB` words an `Image` holds, here.
+//
+// The decode is the standard one, the same a GPU's:
+//
+//   * **Colour**: two 5-6-5 endpoints `c0`, `c1` (little-endian, in the first 4 bytes of a BC1
+//     block and the last 8 of a BC2 or BC3 one), each channel widened to 8 bits by repeating
+//     its top bits (`(r << 3) | (r >> 2)`, `(g << 2) | (g >> 4)`), then 2 bits an index for each
+//     texel, row 0 in the lowest bits, texel (x, y) at bit `2 * (4 * y + x)`.
+//   * **BC1** with `c0 > c1` (compared as the 16-bit numbers) has four colours: `c0`, `c1`,
+//     `(2 c0 + c1) / 3` and `(c0 + 2 c1) / 3`. With `c0 <= c1` it has three — `c0`, `c1`,
+//     `(c0 + c1) / 2` — and index 3 is transparent black (0, 0, 0, 0). Every division is the
+//     integer one, rounding down, on the 8-bit values.
+//   * **BC2** and **BC3** always use the four-colour form, whatever the order of the endpoints:
+//     their alpha is a block of its own, so there is no punch-through.
+//   * **BC2 alpha**: the first 8 bytes, a 4-bit value for each texel, row 0 first, texel
+//     (x, y) at bit `4 * (4 * y + x)`, widened to 8 bits by `n * 17`.
+//   * **BC3 alpha**: bytes `a0`, `a1`, then 3 bits an index for each texel in the next 6 bytes,
+//     texel `i` (= 4 y + x) at bit `3 i`. With `a0 > a1` the eight values are `a0`, `a1` and six
+//     steps between them, `((8 - k) a0 + (k - 1) a1) / 7` for k = 2 .. 7. With `a0 <= a1` they
+//     are `a0`, `a1`, four steps `((6 - k) a0 + (k - 1) a1) / 5` for k = 2 .. 5, then 0 and 255.
+//
+// Rounding is the one place two decoders may differ by a step (a GPU may round the thirds
+// otherwise); the figures above are what the checks in `examples/bc_check` expect.
+
+use crate::gpu::bc_image::{BcFormat, BcImage};
+use crate::gpu::image::Image;
+use crate::kernel::mem::Mem;
+use crate::render::texture::Texture;
+
+/** Decoders for block-compressed texels. */
+pub class BcDecode {
+    /** Widen a 5-bit channel to 8 bits. */
+    pub static fn expand5(v : i32) : i32 {
+        return (v << 3) | (v >> 2);
+    }
+
+    /** Widen a 6-bit channel to 8 bits. */
+    pub static fn expand6(v : i32) : i32 {
+        return (v << 2) | (v >> 4);
+    }
+
+    /** The BC3 alpha for index `k` of the block whose end values are `a0` and `a1`. */
+    pub static fn alpha3(a0 : i32, a1 : i32, k : i32) : i32 {
+        if (k == 0) {
+            return a0;
+        }
+        if (k == 1) {
+            return a1;
+        }
+        if (a0 > a1) {
+            return ((8 - k) * a0 + (k - 1) * a1) / 7;
+        }
+        if (k == 6) {
+            return 0;
+        }
+        if (k == 7) {
+            return 255;
+        }
+        return ((6 - k) * a0 + (k - 1) * a1) / 5;
+    }
+
+    /** The 0x00RRGGBB colour of palette entry `i` between `c0` and `c1` (565 values). */
+    pub(file) static fn palette(c0 : i32, c1 : i32, i : i32, four : bool) : i32 {
+        let r0 : i32 = BcDecode::expand5((c0 >> 11) & 31);
+        let g0 : i32 = BcDecode::expand6((c0 >> 5) & 63);
+        let b0 : i32 = BcDecode::expand5(c0 & 31);
+        let r1 : i32 = BcDecode::expand5((c1 >> 11) & 31);
+        let g1 : i32 = BcDecode::expand6((c1 >> 5) & 63);
+        let b1 : i32 = BcDecode::expand5(c1 & 31);
+        var r : i32 = r0;
+        var g : i32 = g0;
+        var b : i32 = b0;
+        if (i == 1) {
+            r = r1;
+            g = g1;
+            b = b1;
+        } else if (i >= 2 && four) {
+            if (i == 2) {
+                r = (2 * r0 + r1) / 3;
+                g = (2 * g0 + g1) / 3;
+                b = (2 * b0 + b1) / 3;
+            } else {
+                r = (r0 + 2 * r1) / 3;
+                g = (g0 + 2 * g1) / 3;
+                b = (b0 + 2 * b1) / 3;
+            }
+        } else if (i == 2) {
+            r = (r0 + r1) / 2;
+            g = (g0 + g1) / 2;
+            b = (b0 + b1) / 2;
+        }
+        return (r << 16) | (g << 8) | b;
+    }
+
+    /**
+     * Decode the block of `format` at byte `off` of `src` into 16 words of `dst` starting at
+     * word `dstAt`: row-major, row 0 first, each `0xAARRGGBB`.
+     */
+    pub static fn block(format : BcFormat, src : i64, off : i64, dst : i64, dstAt : i64) : void {
+        var colorOff : i64 = off;
+        if (format != BcFormat::Bc1) {
+            colorOff = off + 8;
+        }
+        let c0 : i32 = Mem::wordAt(src, colorOff);
+        let c1 : i32 = Mem::wordAt(src, colorOff + 2);
+        let bits : i32 = Mem::dwordAt(src, colorOff + 4);
+        let four : bool = format != BcFormat::Bc1 || c0 > c1;
+        let p0 : i32 = BcDecode::palette(c0, c1, 0, four);
+        let p1 : i32 = BcDecode::palette(c0, c1, 1, four);
+        let p2 : i32 = BcDecode::palette(c0, c1, 2, four);
+        let p3 : i32 = BcDecode::palette(c0, c1, 3, four);
+
+        // The BC3 alpha data, read once: its two end values and its 48 index bits.
+        var a0 : i32 = 0;
+        var a1 : i32 = 0;
+        var aBits : i64 = 0;
+        if (format == BcFormat::Bc3) {
+            a0 = Mem::byteAt(src, off);
+            a1 = Mem::byteAt(src, off + 1);
+            for (b of 0..6) {
+                aBits = aBits
+                    | ((Mem::byteAt(src, off + 2 + (b as i64)) as i64) << ((b * 8) as i64));
+            }
+        }
+        for (i of 0..16) {
+            let idx : i32 = (bits >>> (i * 2)) & 3;
+            var rgb : i32 = p0;
+            if (idx == 1) {
+                rgb = p1;
+            } else if (idx == 2) {
+                rgb = p2;
+            } else if (idx == 3) {
+                rgb = p3;
+            }
+            var a : i32 = 255;
+            if (format == BcFormat::Bc1) {
+                if (!four && idx == 3) {
+                    rgb = 0;
+                    a = 0;
+                }
+            } else if (format == BcFormat::Bc2) {
+                let byte : i32 = Mem::byteAt(src, off + ((i >> 1) as i64));
+                var nibble : i32 = byte & 15;
+                if ((i & 1) == 1) {
+                    nibble = (byte >> 4) & 15;
+                }
+                a = nibble * 17;
+            } else {
+                a = BcDecode::alpha3(a0, a1, ((aBits >> ((i * 3) as i64)) & 7) as i32);
+            }
+            Mem::putWordOf(
+                dst,
+                dstAt + (i as i64),
+                Image::pack((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, a)
+            );
+        }
+    }
+
+    /**
+     * Decode mip level `level` of layer `layer` of `img` into the words at `dst` (an address),
+     * `stride` words a row: the level's own `w` x `h` texels, the part of an edge block that
+     * lies outside the level left out. Whatever is outside the level is not written.
+     */
+    pub static fn level(img : BcImage, level : i32, layer : i32, dst : i64, stride : i64) : void {
+        let lw : i32 = Image::levelSide(img.width(), level);
+        let lh : i32 = Image::levelSide(img.height(), level);
+        let across : i32 = BcImage::blocksOf(lw);
+        let down : i32 = BcImage::blocksOf(lh);
+        let scratch : i64 = Mem::takeZeroed(64);
+        if (scratch == 0) {
+            return;
+        }
+        let block : i64 = img.blockBytes() as i64;
+        let first : i64 = img.layerOffset(level, layer);
+        for (by of 0..down) {
+            for (bx of 0..across) {
+                let at : i64 = first + (((by as i64) * (across as i64) + (bx as i64)) * block);
+                BcDecode::block(img.format(), img.base(), at, scratch, 0);
+                for (ty of 0..4) {
+                    let y : i32 = by * 4 + ty;
+                    if (y >= lh) {
+                        break;
+                    }
+                    for (tx of 0..4) {
+                        let x : i32 = bx * 4 + tx;
+                        if (x >= lw) {
+                            break;
+                        }
+                        Mem::putWordOf(
+                            dst,
+                            (y as i64) * stride + (x as i64),
+                            Mem::wordOf(scratch, (ty * 4 + tx) as i64)
+                        );
+                    }
+                }
+            }
+        }
+        Mem::release(scratch);
+    }
+
+    /**
+     * Decode level 0 of every layer of `img` into `out`, which must be the same size and
+     * layer count; whether it did. Mip levels past 0 are not decoded: the fallbacks build their
+     * own, or have none.
+     */
+    pub static fn intoImage(img : BcImage, out : Image) : bool {
+        if (!img.isValid() || out.width() != img.width() || out.height() != img.height()
+            || out.layerCount() != img.layerCount()) {
+            return false;
+        }
+        let words : i64 = out.layerWords();
+        for (l of 0..img.layerCount()) {
+            BcDecode::level(img, 0, l, out.base() + (l as i64) * words * 4, img.width() as i64);
+        }
+        return true;
+    }
+
+    /**
+     * Decode level 0 of layer `layer` of `img` into `out` (the same size) as opaque
+     * `0x00RRGGBB` texels — what the software rasteriser samples, alpha dropped. Whether it did.
+     */
+    pub static fn intoTexture(img : BcImage, layer : i32, mut out : Texture) : bool {
+        if (!img.isValid() || layer < 0 || layer >= img.layerCount() || out.width() != img.width()
+            || out.height() != img.height()) {
+            return false;
+        }
+        let words : i64 = (img.width() as i64) * (img.height() as i64);
+        let plane : i64 = Mem::takeZeroed(words * 4);
+        if (plane == 0) {
+            return false;
+        }
+        BcDecode::level(img, 0, layer, plane, img.width() as i64);
+        for (y of 0..img.height()) {
+            for (x of 0..img.width()) {
+                let word : i32 = Mem::wordOf(plane, (y as i64) * (img.width() as i64) + (x as i64));
+                out.put(x, y, word & 0xFFFFFF);
+            }
+        }
+        Mem::release(plane);
+        return true;
+    }
+}

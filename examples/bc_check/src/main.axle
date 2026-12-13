@@ -1,0 +1,78 @@
+// bc_check — block-compressed texture upload (BC1, BC2, BC3), checked and measured.
+//
+//   bc_check                     the window-free checks, then the renderer checks on `Auto`
+//   bc_check --gpu               the same, refusing to fall back to the CPU
+//   bc_check --software          the same on the CPU rasteriser
+//   bc_check --nofeature         the GPU with `RendererDesc.compressedTextures` off: the
+//                                decode-to-RGBA8 path a device without BC would take
+//   bc_check --bench             also the timings, the bytes uploaded and the memory loop
+//
+// A hidden window is enough: the frames are read back (`captureNext`), not shown. The exit code
+// is the number of checks that failed. Everything is made up in the program; no file is read.
+
+use std::lang::IndexOutOfBoundsException;
+use std::sys::process::{argc, argAt};
+
+use smalt::{Platform, PlatformError, Window, Renderer, RendererDesc, Backend};
+
+use crate::bench::benchmarks;
+use crate::render_checks::renderChecks;
+use crate::unit::unitChecks;
+
+/** Whether `flag` is on the command line. */
+fn hasFlag(flag : string) : bool {
+    for (i of 1..argc()) {
+        try {
+            if (argAt(i) == flag) {
+                return true;
+            }
+        } catch e : IndexOutOfBoundsException {
+            return false;
+        }
+    }
+    return false;
+}
+
+/** The backend the command line asks for. */
+fn pickBackend() : Backend {
+    if (hasFlag("--software")) {
+        return Backend::Software;
+    }
+    if (hasFlag("--gpu") || hasFlag("--nofeature")) {
+        return Backend::Gpu;
+    }
+    return Backend::Auto;
+}
+
+fn run() : i32 ! PlatformError {
+    var fails : i32 = unitChecks();
+    let platform = new Platform();
+    defer platform.close();
+    let win = platform.createWindow("bc_check", 320, 200, Window::HIDDEN);
+    defer win.close();
+    let gfx = new Renderer(win, RendererDesc {
+        backend: pickBackend(),
+        compressedTextures: !hasFlag("--nofeature"),
+        validation: hasFlag("--validate"),
+    });
+    defer gfx.close();
+    println("renderer: ${gfx.backendName()}");
+    if (gfx.fallbackReason() != "") {
+        println("fallback: ${gfx.fallbackReason()}");
+    }
+    fails += renderChecks(mut gfx, win, hasFlag("--nofeature"));
+    if (hasFlag("--bench")) {
+        fails += benchmarks(mut gfx, win);
+    }
+    println("bc_check: ${fails} failure(s)");
+    return fails;
+}
+
+fn main() : i32 {
+    try {
+        return run();
+    } catch e : PlatformError {
+        println(e.message);
+        return 1;
+    }
+}

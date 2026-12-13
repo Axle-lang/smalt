@@ -51,6 +51,8 @@
 
 use crate::core::error::PlatformError;
 use crate::gpu::backend::{FramePixels, GpuBackend, OverlayView, RendererDesc};
+use crate::gpu::bc_decode::BcDecode;
+use crate::gpu::bc_image::{BcFormat, BcImage};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, PassItem, Scene};
@@ -211,6 +213,9 @@ pub(crate) class VkBackend : GpuBackend {
     reqH    : i32 = 0;
     vsync   : bool = true;
 
+    /** Why the last compressed upload was refused, in words. */
+    problem : string = "";
+
     /**
      * Whether the swapchain must be rebuilt before the next frame. Set by `resize`, by an
      * out-of-date or (resized) suboptimal acquire or present, and by `abandon`; cleared
@@ -311,7 +316,13 @@ pub(crate) class VkBackend : GpuBackend {
                 0
             );
             if (r == VK_SUCCESS) {
-                r = self.targets.build(self.ctx, mut self.heap, self.pipes, self.swap.w, self.swap.h);
+                r = self.targets.build(
+                    self.ctx,
+                    mut self.heap,
+                    self.pipes,
+                    self.swap.w,
+                    self.swap.h
+                );
             }
             if (r == VK_SUCCESS) {
                 self.dirty = false;
@@ -499,7 +510,14 @@ pub(crate) class VkBackend : GpuBackend {
         if (self.finished()) {
             return false;
         }
-        if (self.meshes.update(self.ctx, mut self.heap, mut self.grave, slot, mesh, self.burialFrame())) {
+        if (self.meshes.update(
+            self.ctx,
+            mut self.heap,
+            mut self.grave,
+            slot,
+            mesh,
+            self.burialFrame()
+        )) {
             return true;
         }
         if (self.grave.waiting() > 0) {
@@ -561,6 +579,89 @@ pub(crate) class VkBackend : GpuBackend {
             slot = self.tryTexture(image, sampler);
         }
         return slot;
+    }
+
+    /** One try at a compressed upload; the slot or -1, leaving the backend lost on a device failure. */
+    pub(file) fn tryCompressed(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
+        let slot : i32 = self.textures.createCompressed(
+            self.ctx,
+            mut self.heap,
+            mut self.cmd,
+            self.pipes,
+            mut self.grave,
+            self.burialFrame(),
+            image,
+            sampler
+        );
+        self.note(self.textures.lastError);
+        return slot;
+    }
+
+    /**
+     * Upload block-compressed `image` as it is when the device samples its format
+     * (`VkContext::takesBc`); otherwise decode level 0 to RGBA8 on the CPU and upload that
+     * as an ordinary texture, with a mip chain built from it when the image has levels past 0.
+     * The slot or -1, with the reason in `textureProblem`.
+     */
+    pub(crate) fn createCompressedTexture(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
+        self.problem = "";
+        if (self.finished()) {
+            self.problem = "the renderer is closed or its device is lost";
+            return -1;
+        }
+        let format : i32 = VkTextures::bcFormat(image.format(), sampler.srgb);
+        if (!self.ctx.takesBc(format)) {
+            return self.createDecoded(image, sampler);
+        }
+        var slot : i32 = self.tryCompressed(image, sampler);
+        if (slot < 0 && !self.lost && self.grave.waiting() > 0) {
+            self.drain();
+            slot = self.tryCompressed(image, sampler);
+        }
+        if (slot < 0) {
+            self.problem = "the GPU could not take the texture (no free slot or descriptor set, larger than the device allows, or out of memory)";
+        }
+        return slot;
+    }
+
+    /** The fallback of `createCompressedTexture`: the blocks decoded to an `Image`, uploaded the ordinary way. */
+    pub(file) fn createDecoded(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
+        let img = new Image(image.width(), image.height(), image.layerCount());
+        if (img.layerCount() != image.layerCount() || img.width() != image.width()
+            || img.height() != image.height()) {
+            self.problem = "the decoded image would be too large for an RGBA8 texture";
+            return -1;
+        }
+        BcDecode::intoImage(image, img);
+        let decoded : SamplerDesc = SamplerDesc {
+            nearest: sampler.nearest,
+            mipmaps: sampler.mipmaps && image.levelCount() > 1,
+            cutout: sampler.cutout,
+            anisotropy: sampler.anisotropy,
+            repeat: sampler.repeat,
+            srgb: sampler.srgb,
+        };
+        let slot : i32 = self.createTexture(img, decoded);
+        if (slot < 0) {
+            self.problem = "the GPU could not take the decoded texture";
+        }
+        return slot;
+    }
+
+    /** Whether every BC format is sampled as it is: the feature is on and each format has its features. */
+    pub(crate) fn takesCompressed(self) : bool {
+        let c : VkContext = self.ctx;
+        return c.takesBc(VkTextures::bcFormat(BcFormat::Bc1, false))
+            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc1, true))
+            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc2, false))
+            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc2, true))
+            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc3, false))
+            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc3, true));
+    }
+
+    /** Why the last compressed upload was refused; empty after one that worked. */
+    pub(crate) fn textureProblem(self) : string {
+        return self.problem;
     }
 
     /** Release a texture; safe while frames that sampled it are in flight. See `destroyMesh`. */
@@ -1066,7 +1167,12 @@ pub(crate) class VkBackend : GpuBackend {
             self.lost = true;
             return false;
         }
-        self.grave.sweep(self.ctx, mut self.heap, self.pipes.pool, frame - (FRAMES_IN_FLIGHT as i64));
+        self.grave.sweep(
+            self.ctx,
+            mut self.heap,
+            self.pipes.pool,
+            frame - (FRAMES_IN_FLIGHT as i64)
+        );
 
         let ar : i32 = self.ctx.table.acquireNextImageKHR(
             self.ctx.device,

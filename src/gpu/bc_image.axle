@@ -1,0 +1,357 @@
+// bc_image — block-compressed texels (BC1, BC2, BC3) on their way to a GPU.
+//
+// An `Image` is RGBA8: four bytes a texel. A texture streamed in bulk is better kept as the
+// blocks a GPU samples as they are — 8 bytes for each 4 x 4 texels in BC1 (DXT1), 16 in BC2
+// (DXT3) and BC3 (DXT5) — which is a quarter to a half of RGBA8 for BC3 and an eighth for
+// BC1, and needs neither a decode on the CPU nor a mip chain built there: the chain is part
+// of the data.
+//
+// # Layout
+//
+// One block of `data`, **level-major, then layer-major** — the order `Image::mipTail` uses
+// for its levels, and the one a Vulkan upload reads with a single copy region per level:
+//
+//     level 0: layer 0, layer 1, ... layer L-1
+//     level 1: layer 0, layer 1, ... layer L-1
+//     ...
+//
+// A layer of a level is `blocksAcross * blocksDown` blocks, row 0 of blocks first, with
+// no padding; `blocksAcross = max(1, (w + 3) / 4)` for the level's width `w` (a level is
+// the side halved, at least 1), and the same down. A level smaller than 4 texels still
+// occupies one whole block. So a layer of a level is `levelBytes(level)` bytes, and level
+// `m` starts at `levelOffset(m)`. Every offset is a multiple of the block size, which
+// is what a buffer-to-image copy needs.
+//
+// # Who owns the bytes
+//
+// Three ways to give an image its data, and each says whose the memory is:
+//
+//   * `allocate` — the image owns a zeroed block it made; fill it through `base()`.
+//   * `adopt` — the image keeps the caller's `i8[]` (the same array, not a copy), alive for
+//     as long as the image.
+//   * `borrow` — the image holds only an address and a length of memory the *caller* owns
+//     (a loader's segment). Nothing is copied and nothing is freed. The memory must stay valid
+//     for the call that uses it: `Renderer::uploadCompressedTexture` copies to staging
+//     before it returns, as `uploadTexture` does, so it may be released as soon as that
+//     call is done.
+//
+// # Refusal
+//
+// Nothing here aborts on bad data. A size, a level count or a length that does not fit leaves
+// the image invalid: `isValid()` is false and `problem()` says why, in words. The renderer
+// reads the same reason and hands it back (`Renderer::textureProblem`).
+
+use std::text::bufferAddr;
+
+use crate::gpu::image::Image;
+use crate::kernel::mem::Mem;
+
+/** The block-compressed formats smalt uploads. */
+pub enum BcFormat as i8 {
+    /** BC1, also called DXT1: 8 bytes a block, 5-6-5 colours, and a 1-bit alpha when the first colour is not above the second. */
+    Bc1 = 1,
+
+    /** BC2, also called DXT3: 16 bytes a block, a 4-bit alpha for each texel and a BC1 colour block. */
+    Bc2 = 2,
+
+    /** BC3, also called DXT5: 16 bytes a block, an interpolated 8-bit alpha block and a BC1 colour block. */
+    Bc3 = 3,
+}
+
+/** A texture array of block-compressed texels, with its mip levels. */
+pub class BcImage {
+    /** The widest or tallest image, as `Image::MAX_SIDE`. */
+    pub static MAX_SIDE : i32 = 16384;
+
+    /** The most layers, as `Image::MAX_LAYERS`. */
+    pub static MAX_LAYERS : i32 = 256;
+
+    /** The most bytes of data an image may describe: 1 GiB. */
+    pub static MAX_BYTES : i64 = 1073741824;
+
+    fmt    : BcFormat;
+    w      : i32;
+    h      : i32;
+    layers : i32;
+    levels : i32;
+
+    /** The exact byte count the layout needs, or 0 when the description is not valid. */
+    need : i64 = 0;
+
+    /** The owned or adopted array; empty (one byte) when the image holds none. */
+    data : i8[];
+
+    /** The address of the first byte and the length behind it; 0 when there is no data. */
+    at     : i64 = 0;
+    length : i64 = 0;
+
+    /** Whether `at` is storage the image owns, rather than the caller's. */
+    owns : bool = false;
+
+    /** Why the image is not valid; empty when it is. */
+    why : string = "";
+
+    /**
+     * An image of `w` x `h` texels, `layers` layers and `levels` mip levels (1 means level 0
+     * alone), without data yet — give it some with `allocate`, `adopt` or `borrow`.
+     *
+     * Never aborts: a description that does not fit leaves `isValid()` false and
+     * `problem()` says why.
+     */
+    constructor(format : BcFormat, w : i32, h : i32, layers : i32, levels : i32) {
+        self.fmt = format;
+        self.w = w;
+        self.h = h;
+        self.layers = layers;
+        self.levels = levels;
+        self.data = new i8[1];
+        if (w < 1 || h < 1) {
+            self.why = "width and height must be at least 1 (got ${w} x ${h})";
+        } else if (w > BcImage::MAX_SIDE || h > BcImage::MAX_SIDE) {
+            self.why = "width and height are at most ${BcImage::MAX_SIDE} (got ${w} x ${h})";
+        } else if (layers < 1 || layers > BcImage::MAX_LAYERS) {
+            self.why = "layers must be 1 to ${BcImage::MAX_LAYERS} (got ${layers})";
+        } else if (levels < 1 || levels > Image::mipLevels(w, h)) {
+            self.why = "levels must be 1 to ${Image::mipLevels(w, h)} for ${w} x ${h} (got ${levels})";
+        } else {
+            let bytes : i64 = BcImage::bytesFor(format, w, h, layers, levels);
+            if (bytes > BcImage::MAX_BYTES) {
+                self.why = "the image would be ${bytes} bytes, past the ${BcImage::MAX_BYTES} limit";
+            } else {
+                self.need = bytes;
+            }
+        }
+    }
+
+    /** Bytes in one 4 x 4 block of `format`: 8 for BC1, 16 for BC2 and BC3. */
+    pub static fn blockBytesOf(format : BcFormat) : i32 {
+        if (format == BcFormat::Bc1) {
+            return 8;
+        }
+        return 16;
+    }
+
+    /** Blocks across a side of `side` texels: `max(1, (side + 3) / 4)`. */
+    pub static fn blocksOf(side : i32) : i32 {
+        return ((side + 3) / 4).max(1);
+    }
+
+    /**
+     * The bytes of the whole layout for a description, without making an image: every level,
+     * every layer. The description is taken as given; `new BcImage` is what checks it.
+     */
+    pub static fn bytesFor(format : BcFormat, w : i32, h : i32, layers : i32, levels : i32) : i64 {
+        var total : i64 = 0;
+        let block : i64 = BcImage::blockBytesOf(format) as i64;
+        for (m of 0..levels) {
+            let across : i64 = BcImage::blocksOf(Image::levelSide(w, m)) as i64;
+            let down : i64 = BcImage::blocksOf(Image::levelSide(h, m)) as i64;
+            total += across * down * block * (layers as i64);
+        }
+        return total;
+    }
+
+    /** An image that owns a zeroed block of the right size; invalid when the description is. */
+    pub static fn zeroed(
+        format : BcFormat,
+        w : i32,
+        h : i32,
+        layers : i32,
+        levels : i32
+    ) : BcImage {
+        let img = new BcImage(format, w, h, layers, levels);
+        img.allocate();
+        return img;
+    }
+
+    /** An image over the caller's `i8[]`, kept for as long as the image (see `adopt`). */
+    pub static fn fromBytes(
+        format : BcFormat,
+        w : i32,
+        h : i32,
+        layers : i32,
+        levels : i32,
+        bytes : i8[]
+    ) : BcImage {
+        let img = new BcImage(format, w, h, layers, levels);
+        img.adopt(bytes);
+        return img;
+    }
+
+    /** An image over `length` bytes of the caller's memory at `base` (see `borrow`). */
+    pub static fn over(
+        format : BcFormat,
+        w : i32,
+        h : i32,
+        layers : i32,
+        levels : i32,
+        base : i64,
+        length : i64
+    ) : BcImage {
+        let img = new BcImage(format, w, h, layers, levels);
+        img.borrow(base, length);
+        return img;
+    }
+
+    /** The format. */
+    pub fn format(self) : BcFormat {
+        return self.fmt;
+    }
+
+    /** Width of level 0, in texels. */
+    pub fn width(self) : i32 {
+        return self.w;
+    }
+
+    /** Height of level 0, in texels. */
+    pub fn height(self) : i32 {
+        return self.h;
+    }
+
+    /** Layers. */
+    pub fn layerCount(self) : i32 {
+        return self.layers;
+    }
+
+    /** Mip levels the data holds, level 0 included. */
+    pub fn levelCount(self) : i32 {
+        return self.levels;
+    }
+
+    /** Bytes in one 4 x 4 block. */
+    pub fn blockBytes(self) : i32 {
+        return BcImage::blockBytesOf(self.fmt);
+    }
+
+    /** Bytes of one layer of mip level `level`: its blocks, no padding. 0 for a level that is not there. */
+    pub fn levelBytes(self, level : i32) : i64 {
+        if (level < 0 || level >= self.levels) {
+            return 0;
+        }
+        let across : i64 = BcImage::blocksOf(Image::levelSide(self.w, level)) as i64;
+        let down : i64 = BcImage::blocksOf(Image::levelSide(self.h, level)) as i64;
+        return across * down * (self.blockBytes() as i64);
+    }
+
+    /** Where mip level `level` starts in the data. 0 for a level that is not there. */
+    pub fn levelOffset(self, level : i32) : i64 {
+        var at : i64 = 0;
+        for (m of 0..level.min(self.levels)) {
+            at += self.levelBytes(m) * (self.layers as i64);
+        }
+        return at;
+    }
+
+    /** Where layer `layer` of level `level` starts in the data. */
+    pub fn layerOffset(self, level : i32, layer : i32) : i64 {
+        return self.levelOffset(level) + self.levelBytes(level) * (layer as i64);
+    }
+
+    /** Bytes of data the layout needs: every level, every layer. 0 when the description is not valid. */
+    pub fn totalBytes(self) : i64 {
+        return self.need;
+    }
+
+    /**
+     * Give the image a zeroed block of its own; whether it did. False (and `problem()` says
+     * why) for an invalid description or when memory is out. Fill it through `base()`.
+     */
+    pub fn allocate(mut self) : bool {
+        if (self.need == 0) {
+            return false;
+        }
+        self.data = new i8[self.need];
+        self.at = bufferAddr(self.data);
+        self.length = self.need;
+        self.owns = true;
+        self.why = "";
+        return true;
+    }
+
+    /**
+     * Use the caller's array as the data; whether it fits. The image keeps this array, not a
+     * copy, so writes to it are seen here. Its length must be `totalBytes()` exactly.
+     */
+    pub fn adopt(mut self, bytes : i8[]) : bool {
+        if (self.need == 0) {
+            return false;
+        }
+        if (bytes.length != self.need) {
+            self.why = "the data is ${bytes.length} bytes, the layout needs ${self.need}";
+            return false;
+        }
+        self.data = bytes;
+        self.at = bufferAddr(self.data);
+        self.length = self.need;
+        self.owns = true;
+        self.why = "";
+        return true;
+    }
+
+    /**
+     * Use `length` bytes at `base` — the caller's memory — as the data; whether they fit.
+     * Nothing is copied or freed. The memory must hold `totalBytes()` bytes exactly and stay
+     * valid until the call that uses the image has returned; an upload copies it to staging
+     * before it does.
+     */
+    pub fn borrow(mut self, base : i64, length : i64) : bool {
+        if (self.need == 0) {
+            return false;
+        }
+        if (base == 0) {
+            self.why = "the data address is null";
+            return false;
+        }
+        if (length != self.need) {
+            self.why = "the data is ${length} bytes, the layout needs ${self.need}";
+            return false;
+        }
+        self.at = base;
+        self.length = length;
+        self.owns = false;
+        self.why = "";
+        return true;
+    }
+
+    /** Whether the description is sound and the data is there at the exact length. */
+    pub fn isValid(self) : bool {
+        return self.need > 0 && self.at != 0 && self.length == self.need;
+    }
+
+    /** Why the image is not valid, in words; empty when it is. */
+    pub fn problem(self) : string {
+        if (self.isValid()) {
+            return "";
+        }
+        if (self.why != "") {
+            return self.why;
+        }
+        return "the image has no data";
+    }
+
+    /** Whether the image owns its bytes (`allocate`, `adopt`) rather than looking at the caller's (`borrow`). */
+    pub fn ownsData(self) : bool {
+        return self.owns;
+    }
+
+    /** The address of the first data byte, or 0; valid as long as the storage is. Read it, copy from it, do not keep it. */
+    pub fn base(self) : i64 {
+        return self.at;
+    }
+
+    /** One data byte, or 0 outside the data. */
+    pub fn byteAt(self, offset : i64) : i32 {
+        if (self.at == 0 || offset < 0 || offset >= self.length) {
+            return 0;
+        }
+        return Mem::byteAt(self.at, offset);
+    }
+
+    /** Write one data byte; ignored outside the data or when the image looks at the caller's memory. */
+    pub fn putByte(mut self, offset : i64, value : i32) : void {
+        if (self.at == 0 || !self.owns || offset < 0 || offset >= self.length) {
+            return;
+        }
+        Mem::putByte(self.at, offset, value);
+    }
+}

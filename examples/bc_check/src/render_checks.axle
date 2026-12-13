@@ -1,0 +1,561 @@
+// render_checks — the checks that go through a `Renderer`: validation refusals, the round trip of a
+// small BC1 array through the GPU (or the CPU rasteriser) read back pixel by pixel, and the
+// textured cube compared against the same texture uploaded uncompressed.
+
+use calx::{Mat4d, Vec3d};
+use smalt::{
+    BcDecode, BcFormat, BcImage, Camera, Color, DirectionalLight, FramePixels, Image, Material, Mem,
+    MeshBuilder, MeshHandle, Renderer, SamplerDesc, Scene, TextureHandle, Window, Bmp
+};
+
+use crate::encode::{encodeBc1, gradientChecker};
+use crate::unit::expect;
+
+/** The window's size; the round trip's quads are laid out in these pixels. */
+const VIEW_W : i32 = 320;
+const VIEW_H : i32 = 200;
+
+/** How far a read-back channel may be from the decoded one: 8-bit rounding in the pipeline. */
+const TOLERANCE : i32 = 3;
+
+/** The side of a round-trip quad, in pixels: 5 pixels a texel of the 8 x 8 level 0. */
+const QUAD : i32 = 40;
+
+/** Colour `k` of the 5-6-5 texels the round trip is made of, for layer `l` and level `m`. */
+fn rtColor(l : i32, m : i32, k : i32) : i32 {
+    let r : i32 = (3 + 7 * m + 11 * l + 5 * k) & 31;
+    let g : i32 = (9 + 13 * m + 17 * l + 9 * k) & 63;
+    let b : i32 = (20 - 5 * m + 9 * l + 3 * k) & 31;
+    return (r << 11) | (g << 5) | b;
+}
+
+/** Write one BC1 block at the start of layer `l` of level `m`, block number `blk`. */
+fn rtBlock(mut img : BcImage, m : i32, l : i32, blk : i32, c0 : i32, c1 : i32, bits : i32) : void {
+    let at : i64 = img.layerOffset(m, l) + (blk as i64) * 8;
+    img.putByte(at, c0 & 255);
+    img.putByte(at + 1, (c0 >> 8) & 255);
+    img.putByte(at + 2, c1 & 255);
+    img.putByte(at + 3, (c1 >> 8) & 255);
+    img.putByte(at + 4, bits & 255);
+    img.putByte(at + 5, (bits >> 8) & 255);
+    img.putByte(at + 6, (bits >> 16) & 255);
+    img.putByte(at + 7, (bits >> 24) & 255);
+}
+
+/**
+ * The 8 x 8 BC1 array, 2 layers, 4 levels, the round trip uploads: every level of every layer is
+ * a flat colour of its own except level 0, whose four blocks differ — and block 3 of layer 1 is an
+ * interpolated one (red to blue, four colours, every row 0, 1, 2, 3) so the hardware's blend is
+ * compared with ours.
+ */
+fn rtImage() : BcImage {
+    let img = BcImage::zeroed(BcFormat::Bc1, 8, 8, 2, 4);
+    for (l of 0..2) {
+        for (m of 0..4) {
+            var blocks : i32 = 1;
+            if (m == 0) {
+                blocks = 4;
+            }
+            for (k of 0..blocks) {
+                let c : i32 = rtColor(l, m, k);
+                rtBlock(mut img, m, l, k, c, c, 0);
+            }
+        }
+    }
+    // -454761244 is 0xE4E4E4E4: each of the four rows reads indices 0, 1, 2, 3.
+    rtBlock(mut img, 0, 1, 3, 0xF800, 0x001F, -454761244);
+    return img;
+}
+
+/** The mesh of the 8 quads: layer `l` in row `l`, level `m` in column `m`, each `QUAD` pixels square. */
+fn rtMesh() : MeshBuilder {
+    let b = new MeshBuilder(32, 48);
+    let white : i32 = MeshBuilder::white();
+    for (l of 0..2) {
+        for (m of 0..4) {
+            let x0 : f64 = ((20 + m * 70) as f64) / ((VIEW_W / 2) as f64) - 1.0;
+            let y0 : f64 = ((20 + l * 90) as f64) / ((VIEW_H / 2) as f64) - 1.0;
+            let x1 : f64 = x0 + (QUAD as f64) / ((VIEW_W / 2) as f64);
+            // +y is up in smalt's clip space on both backends: the layout is mirrored so row 0
+            // of the pixels is the top row of quads.
+            let yTop : f64 = -y0;
+            let y1 : f64 = -(y0 + (QUAD as f64) / ((VIEW_H / 2) as f64));
+            // The uv range that makes the quad read level `m`: texels a pixel = 8 R / 40 = 2^m.
+            var r : f64 = 1.0;
+            if (m > 0) {
+                r = 5.0 * ((1 << m) as f64);
+            }
+            let a = b.vertex(x0, yTop, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, white, l);
+            let c = b.vertex(x1, yTop, 0.0, 0.0, 0.0, 1.0, r, 0.0, white, l);
+            let d = b.vertex(x1, y1, 0.0, 0.0, 0.0, 1.0, r, r, white, l);
+            let e = b.vertex(x0, y1, 0.0, 0.0, 0.0, 1.0, 0.0, r, white, l);
+            b.quad(a, c, d, e);
+        }
+    }
+    return b;
+}
+
+/** Draw `n` frames of `scene` and read the last one back. */
+fn drawAndRead(mut gfx : Renderer, mut scene : Scene, win : Window, n : i32) : FramePixels {
+    for (i of 0..n) {
+        if (i == n - 1) {
+            gfx.captureNext();
+        }
+        gfx.render(mut scene, win);
+    }
+    return gfx.captured();
+}
+
+/** The largest per-channel difference between two `0x00RRGGBB` words. */
+fn chanDiff(a : i32, b : i32) : i32 {
+    let dr : i32 = ((a >> 16) & 255) - ((b >> 16) & 255);
+    let dg : i32 = ((a >> 8) & 255) - ((b >> 8) & 255);
+    let db : i32 = (a & 255) - (b & 255);
+    return dr.abs().max(dg.abs()).max(db.abs());
+}
+
+/** One 0..255 sRGB-encoded channel as the 0..255 linear value a sampler of an sRGB format returns. */
+fn linearChannel(c : i32) : i32 {
+    let v : f64 = (c as f64) / 255.0;
+    if (v <= 0.04045) {
+        return ((v / 12.92) * 255.0 + 0.5).floorToInt() as i32;
+    }
+    return ((((v + 0.055) / 1.055).pow(2.4)) * 255.0 + 0.5).floorToInt() as i32;
+}
+
+/** The colour a texel reads as: itself, or with `srgb` each channel decoded to linear light. */
+fn linearOf(word : i32, srgb : bool) : i32 {
+    if (!srgb) {
+        return word;
+    }
+    return (linearChannel((word >> 16) & 255) << 16) | (linearChannel((word >> 8) & 255) << 8)
+        | linearChannel(word & 255);
+}
+
+/**
+ * Upload the round-trip image with `nearest` sampling or linear, draw the 8 quads, read the frame
+ * back, and compare the pixels with what the blocks decode to, for the first `layerCount` layers and
+ * `levelCount` levels (the CPU rasteriser shows layer 0, level 0 only).
+ */
+fn roundTrip(
+    mut gfx : Renderer,
+    win : Window,
+    nearest : bool,
+    layerCount : i32,
+    levelCount : i32,
+    srgb : bool,
+    tag : string
+) : i32 {
+    var fails : i32 = 0;
+    let img = rtImage();
+    let tex = gfx.uploadCompressedTexture(img, SamplerDesc {
+        nearest: nearest,
+        mipmaps: true,
+        repeat: true,
+        srgb: srgb,
+    });
+    fails += expect(!tex.isNone(), "${tag}: the BC1 array uploads (${gfx.textureProblem()})");
+    if (tex.isNone()) {
+        return fails;
+    }
+    let mesh = gfx.uploadMesh(rtMesh());
+    var flat = Material::baked();
+    flat.cullBackface = false;
+    let scene = new Scene(4);
+    scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
+    scene.setClear(Color::rgb(0.0, 0.0, 0.0));
+    scene.add(mesh, tex, flat, Mat4d::identity());
+    let px = drawAndRead(mut gfx, mut scene, win, 3);
+    fails += expect(!px.isEmpty(), "${tag}: a frame was read back");
+    if (px.isEmpty()) {
+        gfx.releaseTexture(tex);
+        gfx.releaseMesh(mesh);
+        return fails;
+    }
+    let f = px.frame();
+
+    // What the blocks decode to, per layer and level, by our decoder (checked on its own in unit.axle).
+    let plane : i64 = Mem::takeZeroed(8 * 8 * 4);
+    var worst : i32 = 0;
+    var checked : i32 = 0;
+    var bad : i32 = 0;
+    for (l of 0..layerCount) {
+        for (m of 0..levelCount) {
+            let side : i32 = Image::levelSide(8, m);
+            BcDecode::level(img, m, l, plane, side as i64);
+            let x0 : i32 = 20 + m * 70;
+            let y0 : i32 = 20 + l * 90;
+            if (m == 0) {
+                // Every texel of level 0: 5 pixels a texel, sampled at the texel's centre pixel.
+                for (ty of 0..8) {
+                    for (tx of 0..8) {
+                        let got : i32 = f.at(x0 + tx * 5 + 2, y0 + ty * 5 + 2);
+                        let exp : i32 = linearOf(
+                            Mem::wordOf(plane, (ty * 8 + tx) as i64) & 0xFFFFFF,
+                            srgb
+                        );
+                        let d : i32 = chanDiff(got, exp);
+                        worst = worst.max(d);
+                        checked += 1;
+                        if (d > TOLERANCE) {
+                            bad += 1;
+                            println("  layer ${l} level 0 texel (${tx}, ${ty}): read ${got}, decoded ${exp}");
+                        }
+                    }
+                }
+            } else {
+                let got : i32 = f.at(x0 + QUAD / 2, y0 + QUAD / 2);
+                let exp : i32 = linearOf(Mem::wordOf(plane, 0) & 0xFFFFFF, srgb);
+                let d : i32 = chanDiff(got, exp);
+                worst = worst.max(d);
+                checked += 1;
+                if (d > TOLERANCE) {
+                    bad += 1;
+                    println("  layer ${l} level ${m}: read ${got}, decoded ${exp}");
+                }
+            }
+        }
+    }
+    Mem::release(plane);
+    fails += expect(
+        bad == 0,
+        "${tag}: ${checked} pixels match the decoded blocks within ${TOLERANCE} (largest channel difference ${worst})"
+    );
+    if (bad > 0) {
+        Bmp::write("bc_check_roundtrip.bmp", f);
+    }
+    gfx.releaseTexture(tex);
+    gfx.releaseMesh(mesh);
+    return fails;
+}
+
+/**
+ * A 4 x 4 BC2 or BC3 image whose left two columns are opaque and right two transparent, with the
+ * colour block red, blue, (170, 0, 85), (85, 0, 170) along every row (c0 = 0xF800 > c1 = 0x001F,
+ * indices 0xE4 a row). BC2 alpha is the nibbles 0xF, 0xF, 0, 0 a row; BC3's is a0 = 255, a1 = 0
+ * with index 0 on the left and 1 on the right.
+ */
+fn alphaImage(format : BcFormat) : BcImage {
+    let img = BcImage::zeroed(format, 4, 4, 1, 1);
+    for (y of 0..4) {
+        if (format == BcFormat::Bc2) {
+            img.putByte((2 * y) as i64, 0xFF);
+        }
+        img.putByte(8 + 4 + y as i64, 0xE4);
+    }
+    img.putByte(8, 0x00);
+    img.putByte(9, 0xF8);
+    img.putByte(10, 0x1F);
+    img.putByte(11, 0x00);
+    if (format == BcFormat::Bc3) {
+        img.putByte(0, 255);
+        img.putByte(1, 0);
+        var bits : i64 = 0;
+        for (i of 0..16) {
+            if ((i & 3) >= 2) {
+                bits = bits | ((1 as i64) << ((i * 3) as i64));
+            }
+        }
+        for (b of 0..6) {
+            img.putByte((2 + b) as i64, ((bits >> ((b * 8) as i64)) & 255) as i32);
+        }
+    }
+    return img;
+}
+
+/**
+ * BC2 and BC3 on the GPU: the colour block is read (red and blue texels on the left) and the
+ * alpha is read (the right half is discarded by an alpha test at 0.5, so it shows the clear colour).
+ */
+fn alphaChecks(mut gfx : Renderer, win : Window) : i32 {
+    var fails : i32 = 0;
+    let mesh = gfx.uploadMesh(rtMesh());
+    var test = Material::baked();
+    test.cullBackface = false;
+    test.cutoff = 0.5;
+    let scene = new Scene(4);
+    scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
+    scene.setClear(Color::rgb(0.0, 0.0, 0.0));
+    for (k of 0..2) {
+        var format : BcFormat = BcFormat::Bc2;
+        var tag : string = "BC2";
+        if (k == 1) {
+            format = BcFormat::Bc3;
+            tag = "BC3";
+        }
+        let tex = gfx.uploadCompressedTexture(alphaImage(format), SamplerDesc {
+            nearest: true,
+            mipmaps: false,
+        });
+        fails += expect(!tex.isNone(), "${tag}: a 4 x 4 image uploads (${gfx.textureProblem()})");
+        if (tex.isNone()) {
+            continue;
+        }
+        scene.reset();
+        scene.add(mesh, tex, test, Mat4d::identity());
+        let px = drawAndRead(mut gfx, mut scene, win, 3);
+        let f = px.frame();
+        // The quad is at pixels 20 .. 60: 10 pixels a texel, sampled at their centres.
+        let red : i32 = f.at(25, 25);
+        let blue : i32 = f.at(35, 25);
+        let gone : i32 = f.at(45, 25);
+        let gone2 : i32 = f.at(55, 55);
+        fails += expect(
+            chanDiff(red, 0xFF0000) <= TOLERANCE && chanDiff(blue, 0x0000FF) <= TOLERANCE,
+            "${tag}: the opaque texels read their colours (${red}, ${blue})"
+        );
+        fails += expect(
+            gone == 0 && gone2 == 0,
+            "${tag}: the transparent texels are discarded by the alpha test (${gone}, ${gone2})"
+        );
+        gfx.releaseTexture(tex);
+    }
+    gfx.releaseMesh(mesh);
+    return fails;
+}
+
+/** Every way an upload is refused: a none handle, a reason, and the renderer carries on. */
+fn refusals(mut gfx : Renderer) : i32 {
+    var fails : i32 = 0;
+    let sampler : SamplerDesc = SamplerDesc {};
+
+    let noData = new BcImage(BcFormat::Bc1, 8, 8, 1, 1);
+    var h : TextureHandle = gfx.uploadCompressedTexture(noData, sampler);
+    fails += expect(
+        h.isNone() && gfx.textureProblem() != "",
+        "an image with no data gives none, and says why"
+    );
+
+    let shortBytes : i8[] = new i8[31];
+    let wrongLen = BcImage::fromBytes(BcFormat::Bc1, 8, 8, 1, 1, shortBytes);
+    h = gfx.uploadCompressedTexture(wrongLen, sampler);
+    fails += expect(
+        h.isNone() && gfx.textureProblem() != "",
+        "data of the wrong length gives none (${gfx.textureProblem()})"
+    );
+
+    let tooMany = BcImage::zeroed(BcFormat::Bc3, 8, 8, 1, 5);
+    h = gfx.uploadCompressedTexture(tooMany, sampler);
+    fails += expect(
+        h.isNone() && gfx.textureProblem() != "",
+        "too many levels gives none (${gfx.textureProblem()})"
+    );
+
+    let zeroSize = BcImage::zeroed(BcFormat::Bc2, 0, 0, 1, 1);
+    h = gfx.uploadCompressedTexture(zeroSize, sampler);
+    fails += expect(
+        h.isNone() && gfx.textureProblem() != "",
+        "a zero size gives none (${gfx.textureProblem()})"
+    );
+
+    let nullView = BcImage::over(BcFormat::Bc1, 4, 4, 1, 1, 0, 8);
+    h = gfx.uploadCompressedTexture(nullView, sampler);
+    fails += expect(
+        h.isNone() && gfx.textureProblem() != "",
+        "a null address gives none (${gfx.textureProblem()})"
+    );
+
+    let good = BcImage::zeroed(BcFormat::Bc1, 4, 4, 1, 1);
+    h = gfx.uploadCompressedTexture(good, sampler);
+    fails += expect(
+        !h.isNone() && gfx.textureProblem() == "",
+        "a valid 4 x 4 BC1 image uploads after the refusals"
+    );
+    gfx.releaseTexture(h);
+    fails += expect(
+        !gfx.updateTexture(h, new Image(4, 4, 1)),
+        "a released handle is not updatable"
+    );
+
+    // An update in place is refused for a compressed texture, whatever its size.
+    let kept = gfx.uploadCompressedTexture(good, SamplerDesc { mipmaps: false });
+    fails += expect(!kept.isNone(), "a 4 x 4 BC1 image uploads with mipmaps off");
+    if (gfx.compressedNative()) {
+        fails += expect(
+            !gfx.updateTexture(kept, new Image(4, 4, 1)),
+            "updateTexture refuses a compressed texture"
+        );
+    }
+    gfx.releaseTexture(kept);
+    return fails;
+}
+
+/** The cube: six faces of a 2-unit cube about the origin, uv 0..1 on each. */
+fn cubeMesh() : MeshBuilder {
+    let b = new MeshBuilder(24, 36);
+    let white : i32 = MeshBuilder::white();
+    // Each face: its normal, then two edge vectors from the face's corner; corner = n + (-u - v).
+    let axes : f64[] = [
+        1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0,
+        0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+    ];
+    for (f of 0..6) {
+        let o : i64 = (f * 9) as i64;
+        let nx : f64 = axes[o];
+        let ny : f64 = axes[o + 1];
+        let nz : f64 = axes[o + 2];
+        let ux : f64 = axes[o + 3];
+        let uy : f64 = axes[o + 4];
+        let uz : f64 = axes[o + 5];
+        let vx : f64 = axes[o + 6];
+        let vy : f64 = axes[o + 7];
+        let vz : f64 = axes[o + 8];
+        let a = b.vertex(nx - ux - vx, ny - uy - vy, nz - uz - vz, nx, ny, nz, 0.0, 1.0, white, 0);
+        let c = b.vertex(nx + ux - vx, ny + uy - vy, nz + uz - vz, nx, ny, nz, 1.0, 1.0, white, 0);
+        let d = b.vertex(nx + ux + vx, ny + uy + vy, nz + uz + vz, nx, ny, nz, 1.0, 0.0, white, 0);
+        let e = b.vertex(nx - ux + vx, ny - uy + vy, nz - uz + vz, nx, ny, nz, 0.0, 0.0, white, 0);
+        b.quad(a, c, d, e);
+    }
+    return b;
+}
+
+/** Draw the cube with `tex` and read the frame back as a copy (the next read overwrites it). */
+fn cubeFrame(
+    mut gfx : Renderer,
+    win : Window,
+    mesh : MeshHandle,
+    tex : TextureHandle,
+    copy : i64
+) : bool {
+    let cam = new Camera();
+    cam.moveTo(Vec3d::make(2.6, 2.0, 3.4));
+    cam.lookAt(Vec3d::zero());
+    cam.setViewport(VIEW_W, VIEW_H);
+    let scene = new Scene(4);
+    scene.setCamera(cam);
+    scene.setSun(DirectionalLight::noon());
+    scene.setClear(Color::rgb(0.1, 0.2, 0.3));
+    var m = Material::textured();
+    m.cullBackface = false;
+    scene.add(mesh, tex, m, Mat4d::identity());
+    let px = drawAndRead(mut gfx, mut scene, win, 3);
+    if (px.isEmpty()) {
+        return false;
+    }
+    Mem::copy(copy, px.base, (VIEW_W as i64) * (VIEW_H as i64) * 4);
+    return true;
+}
+
+/** Compare two read-back frames over the pixels `reference` shows the cube on; prints and answers the figures. */
+fn compareFrames(a : i64, b : i64, clear : i32, label : string, meanLimit : f64) : i32 {
+    var covered : i64 = 0;
+    var sum : i64 = 0;
+    var worst : i32 = 0;
+    for (i of 0..((VIEW_W * VIEW_H) as i64)) {
+        let wa : i32 = Mem::wordOf(a, i) & 0xFFFFFF;
+        let wb : i32 = Mem::wordOf(b, i) & 0xFFFFFF;
+        if (wa == clear && wb == clear) {
+            continue;
+        }
+        covered += 1;
+        let dr : i32 = (((wa >> 16) & 255) - ((wb >> 16) & 255)).abs();
+        let dg : i32 = (((wa >> 8) & 255) - ((wb >> 8) & 255)).abs();
+        let db : i32 = ((wa & 255) - (wb & 255)).abs();
+        sum += (dr + dg + db) as i64;
+        worst = worst.max(dr).max(dg).max(db);
+    }
+    var mean : f64 = 0.0;
+    if (covered > 0) {
+        mean = (sum as f64) / ((covered * 3) as f64);
+    }
+    println("     ${label}: ${covered} pixels, max channel difference ${worst}, mean ${mean}");
+    return expect(
+        covered > 1000 && mean <= meanLimit,
+        "${label}: the cube is drawn and the mean difference is at most ${meanLimit}"
+    );
+}
+
+/**
+ * The textured cube three ways: the gradient-and-checker texture uploaded as RGBA8 with the CPU mip
+ * chain; the same encoded to BC1 (full chain) and uploaded compressed; and the BC1 blocks decoded by
+ * smalt to RGBA8 (level 0, no chain) against the BC1 blocks sampled natively with level 0 alone —
+ * which isolates the hardware's decode from the encoder's loss.
+ */
+fn cubeChecks(mut gfx : Renderer, win : Window) : i32 {
+    var fails : i32 = 0;
+    let src = gradientChecker(64, 1);
+    let bc = BcImage::zeroed(BcFormat::Bc1, 64, 64, 1, Image::mipLevels(64, 64));
+    encodeBc1(src, mut bc);
+    let mesh = gfx.uploadMesh(cubeMesh());
+    let bytes : i64 = (VIEW_W as i64) * (VIEW_H as i64) * 4;
+    let ref : i64 = Mem::takeZeroed(bytes);
+    let got : i64 = Mem::takeZeroed(bytes);
+    let clear : i32 = Color::rgb(0.1, 0.2, 0.3).packed() & 0xFFFFFF;
+
+    let plain = gfx.uploadTexture(src, SamplerDesc {});
+    let packed = gfx.uploadCompressedTexture(bc, SamplerDesc {});
+    fails += expect(
+        !plain.isNone() && !packed.isNone(),
+        "the cube textures upload (${gfx.textureProblem()})"
+    );
+    if (!plain.isNone() && !packed.isNone()) {
+        let a : bool = cubeFrame(mut gfx, win, mesh, plain, ref);
+        let b : bool = cubeFrame(mut gfx, win, mesh, packed, got);
+        fails += expect(a && b, "both cube frames were read back");
+        if (a && b) {
+            fails += compareFrames(
+                ref,
+                got,
+                clear,
+                "RGBA8 with CPU mips against BC1 with its own mips",
+                8.0
+            );
+        }
+    }
+    gfx.releaseTexture(plain);
+    gfx.releaseTexture(packed);
+
+    // Level 0 alone, natively and decoded by smalt: the same blocks, so the picture should agree.
+    let bc0 = BcImage::zeroed(BcFormat::Bc1, 64, 64, 1, 1);
+    encodeBc1(src, mut bc0);
+    let decoded = new Image(64, 64, 1);
+    BcDecode::intoImage(bc0, decoded);
+    let native = gfx.uploadCompressedTexture(bc0, SamplerDesc { mipmaps: false });
+    let soft = gfx.uploadTexture(decoded, SamplerDesc { mipmaps: false });
+    if (!native.isNone() && !soft.isNone()) {
+        let a : bool = cubeFrame(mut gfx, win, mesh, soft, ref);
+        let b : bool = cubeFrame(mut gfx, win, mesh, native, got);
+        if (a && b) {
+            fails += compareFrames(
+                ref,
+                got,
+                clear,
+                "BC1 decoded by smalt against BC1 sampled natively (level 0)",
+                1.0
+            );
+        }
+    }
+    gfx.releaseTexture(native);
+    gfx.releaseTexture(soft);
+    gfx.releaseMesh(mesh);
+    Mem::release(ref);
+    Mem::release(got);
+    return fails;
+}
+
+/** Everything that needs a renderer. */
+pub fn renderChecks(mut gfx : Renderer, win : Window, hasNoFeature : bool) : i32 {
+    var fails : i32 = refusals(mut gfx);
+    fails += expect(
+        gfx.compressedNative() == (gfx.isGpu() && !hasNoFeature),
+        "compressedNative says whether the blocks stay compressed"
+    );
+    if (gfx.compressedNative()) {
+        fails += roundTrip(mut gfx, win, true, 2, 4, false, "nearest");
+        fails += roundTrip(mut gfx, win, false, 2, 4, false, "linear");
+        fails += roundTrip(mut gfx, win, true, 2, 4, true, "sRGB, nearest");
+    } else if (gfx.isGpu()) {
+        // Decoded on the CPU: level 0 of both layers; the chain is rebuilt, not the data's.
+        fails += roundTrip(mut gfx, win, true, 2, 1, false, "decoded, nearest");
+        fails += roundTrip(mut gfx, win, false, 2, 1, false, "decoded, linear");
+        fails += roundTrip(mut gfx, win, true, 2, 1, true, "decoded, sRGB, nearest");
+    } else {
+        fails += roundTrip(mut gfx, win, true, 1, 1, false, "software");
+    }
+    if (gfx.compressedNative() || gfx.isGpu()) {
+        fails += alphaChecks(mut gfx, win);
+    }
+    fails += cubeChecks(mut gfx, win);
+    return fails;
+}
