@@ -120,6 +120,12 @@ pub class MeshBuilder {
     maxY    : f64 = 0.0;
     maxZ    : f64 = 0.0;
 
+    /** Address of adopted vertex memory (`over`); 0 when the builder owns its storage. */
+    extV    : i64 = 0;
+
+    /** Address of adopted index memory (`over`); 0 when the builder owns its storage. */
+    extI    : i64 = 0;
+
     /** A builder with room for `vertices` corners and `indices` index slots to start with. */
     constructor(vertices : i32, indices : i32) {
         self.vcap = vertices.max(4).min(MeshBuilder::MAX_VERTICES);
@@ -150,11 +156,17 @@ pub class MeshBuilder {
 
     /** The vertex storage's address, for the upload to read. Valid until the next append. */
     pub fn vertexBase(self) : i64 {
+        if (self.extV != 0) {
+            return self.extV;
+        }
         return Mem::addressOf(self.verts);
     }
 
     /** The index storage's address, for the upload to read. Valid until the next append. */
     pub fn indexBase(self) : i64 {
+        if (self.extI != 0) {
+            return self.extI;
+        }
         return Mem::addressOf(self.indices);
     }
 
@@ -182,6 +194,8 @@ pub class MeshBuilder {
      * The call a re-meshing loop makes before each build.
      */
     pub fn clear(mut self) : void {
+        self.extV = 0;
+        self.extI = 0;
         self.vcount = 0;
         self.icount = 0;
         self.minX = 0.0;
@@ -336,6 +350,9 @@ pub class MeshBuilder {
      * The layer word is taken whole, so it is not checked against `MAX_LAYER`.
      */
     pub fn vertexRaw(mut self, raw : RawVertex) : i32 {
+        if (self.extV != 0) {
+            return -1;
+        }
         let p : Vec3d = raw.pos;
         if (!MeshBuilder::finite(p.x) || !MeshBuilder::finite(p.y) || !MeshBuilder::finite(p.z)) {
             return -1;
@@ -392,6 +409,9 @@ pub class MeshBuilder {
      * device loss rather than a wrong picture.
      */
     pub fn triangle(mut self, a : i32, b : i32, c : i32) : bool {
+        if (self.extI != 0) {
+            return false;
+        }
         if (a < 0 || b < 0 || c < 0 || a >= self.vcount || b >= self.vcount || c >= self.vcount) {
             return false;
         }
@@ -415,6 +435,9 @@ pub class MeshBuilder {
      * triangles is made first, so a full builder never keeps half a quad.
      */
     pub fn quad(mut self, a : i32, b : i32, c : i32, d : i32) : bool {
+        if (self.extI != 0) {
+            return false;
+        }
         if (a < 0 || b < 0 || c < 0 || d < 0 || a >= self.vcount || b >= self.vcount
             || c >= self.vcount
             || d >= self.vcount) {
@@ -536,13 +559,67 @@ pub class MeshBuilder {
         return b;
     }
 
+    /**
+     * A builder that *views* vertex and index memory it does not own, copying nothing: the
+     * 32-byte vertices (`VERTEX_BYTES`, the layout in the header) at `vertexBase`, the 32-bit
+     * indices at `indexBase`. `null` when an address is 0, a count is negative or past
+     * `MAX_VERTICES` / `MAX_INDICES`, `indexSlots` is not a multiple of 3, or an index
+     * names a vertex that does not exist (one pass over the indices: an out-of-range index
+     * is a device loss on the GPU). `bounds` is the caller's, which is trusted for culling.
+     *
+     * The memory must stay alive and unchanged for as long as the builder, or anything
+     * uploaded from it, is in use; the builder never writes or frees it. Appending to a
+     * view is refused (`vertexRaw` answers -1, `triangle` and `quad` false); `clear` lets go
+     * of the view and makes the builder an ordinary empty one.
+     */
+    pub static fn over(
+        vertexBase : i64,
+        vertexCount : i32,
+        indexBase : i64,
+        indexSlots : i32,
+        bounds : Aabb3d
+    ) : MeshBuilder | null {
+        if (vertexBase == 0 || indexBase == 0 || vertexCount < 0 || indexSlots < 0
+            || vertexCount > MeshBuilder::MAX_VERTICES
+            || indexSlots > MeshBuilder::MAX_INDICES
+            || indexSlots % 3 != 0) {
+            return null;
+        }
+        let lo : Vec3d = bounds.min;
+        let hi : Vec3d = bounds.max;
+        if (!MeshBuilder::finite(lo.x) || !MeshBuilder::finite(lo.y) || !MeshBuilder::finite(lo.z)
+            || !MeshBuilder::finite(hi.x)
+            || !MeshBuilder::finite(hi.y)
+            || !MeshBuilder::finite(hi.z)) {
+            return null;
+        }
+        for (k of 0..indexSlots) {
+            let ix : i32 = Mem::wordOf(indexBase, k as i64);
+            if (ix < 0 || ix >= vertexCount) {
+                return null;
+            }
+        }
+        var b = new MeshBuilder(4, 6);
+        b.extV = vertexBase;
+        b.extI = indexBase;
+        b.vcount = vertexCount;
+        b.icount = indexSlots;
+        b.minX = lo.x;
+        b.minY = lo.y;
+        b.minZ = lo.z;
+        b.maxX = hi.x;
+        b.maxY = hi.y;
+        b.maxZ = hi.z;
+        return b;
+    }
+
     /** The vertex at `i` as a CPU `Vertex`, for the software device; an empty one out of range. */
     pub fn vertexOut(self, i : i32) : Vertex {
         if (i < 0 || i >= self.vcount) {
             return Vertex::empty();
         }
         let at : i64 = (i as i64) * (MeshBuilder::VERTEX_WORDS as i64);
-        let base : i64 = Mem::addressOf(self.verts);
+        let base : i64 = self.vertexBase();
         let packed : i32 = Mem::wordOf(base, at + 5);
         return Vertex::make(
             Vec3d::make(
@@ -573,7 +650,7 @@ pub class MeshBuilder {
         if (i < 0 || i >= self.icount) {
             return 0;
         }
-        return Mem::wordOf(Mem::addressOf(self.indices), i as i64);
+        return Mem::wordOf(self.indexBase(), i as i64);
     }
 
     /** This geometry as a CPU `Mesh` — position, normal and uv; the colour and layer are dropped. */

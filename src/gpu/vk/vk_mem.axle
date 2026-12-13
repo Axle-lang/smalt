@@ -210,13 +210,38 @@ pub(crate) class VkMem {
         layers : i32,
         usage : i32
     ) : GpuImage {
+        return VkMem::makeImageSamples(
+            ctx,
+            mut heap,
+            format,
+            w,
+            h,
+            mips,
+            layers,
+            usage,
+            VK_SAMPLE_COUNT_1_BIT
+        );
+    }
+
+    /** `makeImage` with `samples` samples per texel (a power of two the device supports). */
+    pub(crate) static fn makeImageSamples(
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        format : i32,
+        w : i32,
+        h : i32,
+        mips : i32,
+        layers : i32,
+        usage : i32,
+        samples : i32
+    ) : GpuImage {
         var info : VkImageCreateInfo = VkInit::imageCreateInfo();
         info.imageType = VK_IMAGE_TYPE_2D;
         info.format = format;
         info.extent = VkExtent3D { width: w, height: h, depth: 1 };
         info.mipLevels = mips;
         info.arrayLayers = layers;
-        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.samples = samples;
         info.tiling = VK_IMAGE_TILING_OPTIMAL;
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;

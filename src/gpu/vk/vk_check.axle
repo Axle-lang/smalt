@@ -30,6 +30,7 @@ use crate::gpu::vk::vk_frame::{
     FRAME_SUN_COLOR, FRAME_SUN_DIR, FRAME_VIEW_PROJ, FRAMES_IN_FLIGHT, VkFrame, FRAME_INV_VIEW_PROJ,
     FRAME_TARGET, FRAME_USER, DRAW_USER
 };
+use crate::gpu::vk::vk_msaa::VkMsaa;
 use crate::gpu::vk::vk_overlay::VkOverlay;
 use crate::kernel::mem::Mem;
 use crate::sys::vk::vk_layout_check::VkLayout;
@@ -175,8 +176,28 @@ pub class GpuCheck {
      */
     pub static fn frameBlock(scene : Scene, w : i32, h : i32) : i32[] {
         let words : i32[] = new i32[FRAME_BYTES / 4];
-        VkFrame::writeFrame(Mem::addressOf(words), scene, w, h);
+        VkFrame::writeFrame(Mem::addressOf(words), scene, w, h, false);
         return words;
+    }
+
+    /** `frameBlock` as the backend writes it with `RendererDesc.reverseDepth` on. */
+    pub static fn frameBlockReversed(scene : Scene, w : i32, h : i32) : i32[] {
+        let words : i32[] = new i32[FRAME_BYTES / 4];
+        VkFrame::writeFrame(Mem::addressOf(words), scene, w, h, true);
+        return words;
+    }
+
+    /** The matrix `RendererDesc.reverseDepth` applies: depth [-1, 1] to [1, 0], Y flipped. */
+    pub static fn clipFixReversed() : Mat4d {
+        return VkFrame::clipFixReversed();
+    }
+
+    /**
+     * The sample count the backend draws with for a request of `want` on a device whose
+     * colour and depth sample-count masks are `colorMask` and `depthMask`.
+     */
+    pub static fn chooseSamples(want : i32, colorMask : i32, depthMask : i32) : i32 {
+        return VkMsaa::chooseSamples(want, colorMask, depthMask);
     }
 
     /** The `Draw` push block for `item`, as the backend writes it per draw: 128 bytes as words. */

@@ -61,6 +61,7 @@ use crate::gpu::vk::spirv::Spirv;
 use crate::gpu::vk::vk_context::{CTX_SCRATCH_ENTRY, CTX_SCRATCH_FORMAT, VkContext};
 use crate::gpu::vk::vk_error::VkErr;
 use crate::gpu::vk::vk_frame::DRAW_BYTES;
+use crate::gpu::vk::vk_msaa::VkMsaa;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
@@ -71,7 +72,7 @@ use crate::sys::vk::vk_const::{
     VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ZERO,
     VK_ACCESS_TRANSFER_READ_BIT, VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_A_BIT,
     VK_COLOR_COMPONENT_B_BIT, VK_COLOR_COMPONENT_G_BIT, VK_COLOR_COMPONENT_R_BIT,
-    VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_LESS, VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_NONE,
+    VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_GREATER, VK_COMPARE_OP_LESS, VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_NONE,
     VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_VIEWPORT,
     VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT,
@@ -200,6 +201,18 @@ pub(crate) class VkPipelines {
     /** The pass that draws into the window's image. */
     pub(crate) presentPass : i64 = 0;
 
+    /**
+     * With multisampling, the empty pass that clears the one-sample depth image a program's
+     * pass samples (`vk_msaa`); 0 without it.
+     */
+    pub(crate) depthClearPass : i64 = 0;
+
+    /** Samples per pixel of the scene pass: 1, 2, 4 or 8 (`VkMsaa::chooseSamples`). */
+    pub(crate) samples : i32 = 1;
+
+    /** Whether depth is reversed: 1 at the near plane, 0 at the far one, compared with "greater". */
+    pub(crate) reverseZ : bool = false;
+
     /** The depth attachment's format. */
     pub(crate) depthFormat : i32 = 0;
 
@@ -244,7 +257,13 @@ pub(crate) class VkPipelines {
      * Returns with something unmade (and everything made so far still to be destroyed)
      * when the driver refused a step; `isReady` says whether it all worked.
      */
-    constructor(ctx : VkContext, colorFormat : i32, textureSlots : i32) {
+    constructor(
+        ctx : VkContext,
+        colorFormat : i32,
+        textureSlots : i32,
+        wantSamples : i32,
+        reverseZ : bool
+    ) {
         self.pipelines = new i64[PIPE_BUILTIN as i64];
         self.modules = new i64[PIPE_MODULES as i64];
         for (i of 0..PIPE_BUILTIN) {
@@ -254,6 +273,8 @@ pub(crate) class VkPipelines {
             self.modules[i as i64] = 0;
         }
         self.depthFormat = self.pickDepthFormat(ctx);
+        self.reverseZ = reverseZ;
+        self.samples = VkMsaa::chooseSamples(wantSamples, ctx.colorSamples, ctx.depthSamples);
         self.targetFormat = self.pickTargetFormat(ctx, colorFormat);
         // Each step runs only if the one before it worked.
         if (self.depthFormat != 0 && colorFormat != 0
@@ -273,6 +294,9 @@ pub(crate) class VkPipelines {
             if (self.pipelines[i as i64] == 0) {
                 return false;
             }
+        }
+        if (self.samples > 1 && self.depthClearPass == 0) {
+            return false;
         }
         return self.scenePass != 0 && self.postPass != 0 && self.presentPass != 0
             && self.layout != 0
@@ -558,13 +582,23 @@ pub(crate) class VkPipelines {
 
     /** The scene, pass and present render passes. */
     pub(file) fn makeRenderPasses(mut self, ctx : VkContext, colorFormat : i32) : bool {
-        self.scenePass = self.makePass(ctx, PassSpec {
-            colorFormat: self.targetFormat,
-            clearColor: true,
-            colorFinal: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            withDepth: true,
-            sampledOut: true,
-        });
+        if (self.samples > 1) {
+            self.scenePass = VkMsaa::scenePass(
+                ctx,
+                self.targetFormat,
+                self.depthFormat,
+                self.samples
+            );
+            self.depthClearPass = VkMsaa::depthClearPass(ctx, self.depthFormat);
+        } else {
+            self.scenePass = self.makePass(ctx, PassSpec {
+                colorFormat: self.targetFormat,
+                clearColor: true,
+                colorFinal: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                withDepth: true,
+                sampledOut: true,
+            });
+        }
         self.postPass = self.makePass(ctx, PassSpec {
             colorFormat: self.targetFormat,
             clearColor: false,
@@ -579,7 +613,8 @@ pub(crate) class VkPipelines {
             withDepth: false,
             sampledOut: false,
         });
-        return self.scenePass != 0 && self.postPass != 0 && self.presentPass != 0;
+        return self.scenePass != 0 && self.postPass != 0 && self.presentPass != 0
+            && (self.samples == 1 || self.depthClearPass != 0);
     }
 
     /** One graphics pipeline, as `spec` says; 0 on failure. */
@@ -676,6 +711,11 @@ pub(crate) class VkPipelines {
 
         var ms : VkPipelineMultisampleStateCreateInfo = VkInit::pipelineMultisampleStateCreateInfo();
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        if (spec.renderPass == self.scenePass) {
+            // Whatever draws in the scene pass — meshes, backgrounds, a program's shaders —
+            // has to match the samples of its attachments.
+            ms.rasterizationSamples = self.samples;
+        }
         var mss : VkPipelineMultisampleStateCreateInfo[] = new VkPipelineMultisampleStateCreateInfo[1];
         mss[0] = ms;
 
@@ -687,6 +727,9 @@ pub(crate) class VkPipelines {
             ds.depthWriteEnable = 1;
         }
         ds.depthCompareOp = VK_COMPARE_OP_LESS;
+        if (self.reverseZ) {
+            ds.depthCompareOp = VK_COMPARE_OP_GREATER;
+        }
         if (!spec.depthTest) {
             ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
         }
@@ -836,8 +879,13 @@ pub(crate) class VkPipelines {
                 self.pipelines[k] = 0;
             }
         }
-        let passes : i64[] = [self.scenePass, self.postPass, self.presentPass];
-        for (i of 0..3) {
+        let passes : i64[] = [
+            self.scenePass,
+            self.postPass,
+            self.presentPass,
+            self.depthClearPass,
+        ];
+        for (i of 0..4) {
             if (passes[i] != 0) {
                 ctx.table.destroyRenderPass(ctx.device, passes[i]);
             }
@@ -845,6 +893,7 @@ pub(crate) class VkPipelines {
         self.scenePass = 0;
         self.postPass = 0;
         self.presentPass = 0;
+        self.depthClearPass = 0;
         for (i of 0..PIPE_MODULES) {
             let k : i64 = i as i64;
             if (self.modules[k] != 0) {

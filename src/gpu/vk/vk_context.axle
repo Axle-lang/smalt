@@ -64,6 +64,8 @@ use crate::sys::vk::vk_out::{
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION2D,
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PUSH_CONSTANTS_SIZE,
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_SAMPLER_ANISOTROPY,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_COLOR_SAMPLE_COUNTS,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS,
     VKO_PHYSICAL_DEVICE_PROPERTIES_BYTES, VKO_QUEUE_FAMILY_PROPERTIES_QUEUE_FLAGS,
     VKO_QUEUE_FAMILY_PROPERTIES_BYTES
 };
@@ -190,6 +192,12 @@ pub(crate) class VkContext {
 
     /** The device's `maxSamplerAnisotropy`. */
     pub(crate) maxAniso : f64 = 1.0;
+
+    /** The device's `framebufferColorSampleCounts`: a bit per sample count (1, 2, 4, 8 ...) it can draw into. */
+    pub(crate) colorSamples : i32 = 1;
+
+    /** The device's `framebufferDepthSampleCounts`, the same for a depth attachment. */
+    pub(crate) depthSamples : i32 = 1;
 
     /** The device's `maxImageDimension2D`: the widest or tallest texture it takes. */
     pub(crate) maxImage2D : i32 = 4096;
@@ -519,6 +527,14 @@ pub(crate) class VkContext {
         self.maxAniso = Mem::floatOf(
             props,
             VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_SAMPLER_ANISOTROPY / 4
+        );
+        self.colorSamples = Mem::dwordAt(
+            props,
+            VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_COLOR_SAMPLE_COUNTS
+        );
+        self.depthSamples = Mem::dwordAt(
+            props,
+            VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS
         );
         // 4096 is the least every Vulkan device guarantees; a lower answer is a broken one.
         self.maxImage2D = Mem::dwordAt(

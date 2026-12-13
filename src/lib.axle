@@ -45,7 +45,7 @@ use crate::gpu::soft::backend_soft;
 use crate::gpu::vk::{spirv, vk_error, vk_frame, vk_context, vk_heap, vk_mem, vk_graveyard};
 use crate::gpu::vk::{vk_backend, vk_check};
 use crate::gpu::vk::{vk_cmd, vk_pipelines, vk_textures, vk_meshes, vk_swapchain, vk_overlay};
-use crate::gpu::vk::{vk_targets, vk_shaders, vk_uploads, vk_readback};
+use crate::gpu::vk::{vk_targets, vk_shaders, vk_uploads, vk_readback, vk_msaa};
 use crate::io::{file, fmt, bmp, folder, sys_dir};
 use crate::kernel::{raw, blob, mem, store, codec};
 use crate::platform::audio_format;

@@ -117,6 +117,16 @@ pub(crate) class VkFrame {
         return Mat4d { m11: -1.0, m22: 0.5, m23: 0.5 };
     }
 
+    /**
+     * The same, with the depth reversed: z' = (w - z) / 2, so the near plane is 1 and the far
+     * one 0. It is applied to the matrix in `f64` before the rows are rounded to `f32`, which
+     * is what keeps the precision: the shader computes `A + B * distance` and divides by
+     * `distance`, a value that is small and exact at range, instead of `1 - small`.
+     */
+    pub(crate) static fn clipFixReversed() : Mat4d {
+        return Mat4d { m11: -1.0, m22: -0.5, m23: 0.5 };
+    }
+
     /** Four floats at byte offset `off` of the block at `base`. */
     pub(crate) static fn putVec4(base : i64, off : i64, x : f64, y : f64, z : f64, w : f64) : void {
         let i : i64 = off / 4;
@@ -146,11 +156,21 @@ pub(crate) class VkFrame {
 
     /**
      * Fill the `Frame` block at `base` (at least `FRAME_BYTES` long) from `scene`, for
-     * a target of `w` x `h` pixels.
+     * a target of `w` x `h` pixels, with the depth reversed when `reversed`.
      */
-    pub(crate) static fn writeFrame(base : i64, scene : Scene, w : i32, h : i32) : void {
+    pub(crate) static fn writeFrame(
+        base : i64,
+        scene : Scene,
+        w : i32,
+        h : i32,
+        reversed : bool
+    ) : void {
         Mem::clear(base, FRAME_BYTES);
-        let clip : Mat4d = VkFrame::clipFix().times(scene.viewProjection());
+        var fix : Mat4d = VkFrame::clipFix();
+        if (reversed) {
+            fix = VkFrame::clipFixReversed();
+        }
+        let clip : Mat4d = fix.times(scene.viewProjection());
         VkFrame::putMat4(base, FRAME_VIEW_PROJ, clip);
         let inv = clip.inverseChecked();
         if (inv == null) {

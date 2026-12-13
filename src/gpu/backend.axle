@@ -80,6 +80,33 @@ pub struct RendererDesc {
      */
     pub compressedTextures : bool = true;
 
+    /**
+     * Samples per pixel for the 3-D scene (multisample anti-aliasing): 1 is off (the
+     * default), 2, 4 or 8 ask for that many, and the GPU backend takes the largest count the
+     * device supports that does not exceed the request (`Renderer::sampleCount` says what
+     * it took). The scene is drawn multisampled and resolved into the colour target, so
+     * a program's passes and the overlay see an ordinary one-sample image.
+     *
+     * With more than one sample the scene's depth is *not* resolved (Vulkan 1.0 cannot), so
+     * a pass that reads `sceneDepth` sees the far value everywhere. The CPU rasteriser
+     * ignores this.
+     */
+    pub samples : i32 = 1;
+
+    /**
+     * Draw the scene with a reversed depth range (the GPU backend): 1 at the near plane
+     * and 0 at the far one, compared with "greater". A float depth buffer is densest near
+     * zero, so this spends its precision where a perspective projection has the least — at
+     * 12 km far and 0.1 m near the smallest gap a 32-bit depth tells apart falls, at 1 km,
+     * from about 0.35 m to under a millimetre, and at 11 km from about 60 m to under a
+     * millimetre (`examples/render_quality_check` measures it), which is what stops distant
+     * coplanar surfaces from flickering.
+     *
+     * Off by default because `sceneDepth` (what a program's pass reads) turns around: 1
+     * near, 0 far. The CPU rasteriser ignores this.
+     */
+    pub reverseDepth : bool = false;
+
     /** The application's name, as the driver is told it. */
     pub appName : string = "smalt";
 }
@@ -140,6 +167,9 @@ trait GpuBackend {
      * or the driver ran out of memory mid-frame. Once true, `render` only answers false.
      */
     fn isLost(self) : bool;
+
+    /** Samples per pixel the 3-D scene is drawn with: 1 unless `RendererDesc.samples` was granted. */
+    fn sampleCount(self) : i32;
 
     /** Framebuffer width, in pixels. */
     fn width(self) : i32;
