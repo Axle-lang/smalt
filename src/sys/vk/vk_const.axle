@@ -155,6 +155,7 @@ pub(crate) const VK_FRONT_FACE_COUNTER_CLOCKWISE : i32 = 0;
 pub(crate) const VK_FRONT_FACE_CLOCKWISE : i32 = 1;
 pub(crate) const VK_COMPARE_OP_LESS : i32 = 1;
 pub(crate) const VK_COMPARE_OP_LESS_OR_EQUAL : i32 = 3;
+pub(crate) const VK_COMPARE_OP_GREATER : i32 = 4;
 pub(crate) const VK_COMPARE_OP_ALWAYS : i32 = 7;
 pub(crate) const VK_COMPARE_OP_NEVER : i32 = 0;
 pub(crate) const VK_STENCIL_OP_KEEP : i32 = 0;

@@ -252,6 +252,15 @@ pub class Renderer : Closeable {
         return b.isLost();
     }
 
+    /**
+     * Samples per pixel the 3-D scene is drawn with: what `RendererDesc.samples` asked for,
+     * lowered to what the device supports; 1 on the CPU or when it was not asked for.
+     */
+    pub fn sampleCount(self) : i32 {
+        let b : GpuBackend = self.backends[0];
+        return b.sampleCount();
+    }
+
     /** Why `Auto` did not get a GPU; empty when it did or was not asked to try. */
     pub fn fallbackReason(self) : string {
         return self.reason;

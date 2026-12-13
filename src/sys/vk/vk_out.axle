@@ -25,6 +25,18 @@ pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_NAME : i64 = 20;
 /** `offsetof(VkPhysicalDeviceProperties, limits.maxImageDimension2D)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION2D : i64 = 300;
 
+/**
+ * `offsetof(VkPhysicalDeviceProperties, limits.framebufferColorSampleCounts)`; the depth
+ * counts follow it by four bytes. Derived from the registry's field order, anchored on the
+ * three limits above and below that were measured (`maxSamplerAnisotropy` 568,
+ * `minUniformBufferOffsetAlignment` 616, `nonCoherentAtomSize` 792); `gpu_check` does not
+ * read it back from a driver.
+ */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_COLOR_SAMPLE_COUNTS : i64 = 672;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.framebufferDepthSampleCounts)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS : i64 = 676;
+
 /** `offsetof(VkPhysicalDeviceProperties, limits.maxImageArrayLayers)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_ARRAY_LAYERS : i64 = 312;
 

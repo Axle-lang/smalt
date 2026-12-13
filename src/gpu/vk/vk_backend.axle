@@ -284,7 +284,13 @@ pub(crate) class VkBackend : GpuBackend {
         }
         // Always built, so the field is always set: with a format of 0 the constructor
         // makes nothing and `isReady` says so.
-        self.pipes = new VkPipelines(self.ctx, format, textureSlots + 1);
+        self.pipes = new VkPipelines(
+            self.ctx,
+            format,
+            textureSlots + 1,
+            desc.samples,
+            desc.reverseDepth
+        );
         if (reason.byteLength == 0 && !self.pipes.isReady()) {
             reason = "vulkan: could not build the pipelines (the device may lack a depth format)";
         }
@@ -434,6 +440,19 @@ pub(crate) class VkBackend : GpuBackend {
      */
     pub(crate) fn isLost(self) : bool {
         return self.lost;
+    }
+
+    /** The depth value of the far plane: 1, or 0 when the depth is reversed. */
+    pub(file) fn farDepth(self) : f64 {
+        if (self.pipes.reverseZ) {
+            return 0.0;
+        }
+        return 1.0;
+    }
+
+    /** The scene's samples per pixel, as granted by the device. */
+    pub(crate) fn sampleCount(self) : i32 {
+        return self.pipes.samples;
     }
 
     /** Whether nothing more can be done: lost, or released. */
@@ -919,7 +938,7 @@ pub(crate) class VkBackend : GpuBackend {
         Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 1, begin.clear.g);
         Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 2, begin.clear.b);
         Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 3, 1.0);
-        Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 4, 1.0);
+        Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 4, self.farDepth());
         Mem::putDword(self.block, BLK_CLEAR + 20, 0);
 
         var info : VkRenderPassBeginInfo = VkInit::renderPassBeginInfo();
@@ -954,6 +973,17 @@ pub(crate) class VkBackend : GpuBackend {
 
     /** The scene pass: the background, then every draw, into colour target 0 and the depth. */
     pub(file) fn recordScene(mut self, rec : FrameRec, scene : Scene) : void {
+        if (self.pipes.samples > 1) {
+            // The scene's depth is multisampled and not kept; this empty pass gives a
+            // program's pass a one-sample depth that is defined (the far value) and in the
+            // layout its descriptor names. Its clear value is the red of the "colour".
+            self.beginPass(rec, PassBegin {
+                pass: self.pipes.depthClearPass,
+                framebuffer: self.targets.depthClearFrame,
+                clear: Color { r: self.farDepth(), g: 0.0, b: 0.0 },
+            });
+            self.ctx.table.cmdEndRenderPass(rec.cb);
+        }
         self.beginPass(rec, PassBegin {
             pass: self.pipes.scenePass,
             framebuffer: self.targets.sceneFrame,
@@ -1215,7 +1245,13 @@ pub(crate) class VkBackend : GpuBackend {
             return self.abandon(f);
         }
 
-        VkFrame::writeFrame(self.ubos[k].mapped(), scene, self.swap.w, self.swap.h);
+        VkFrame::writeFrame(
+            self.ubos[k].mapped(),
+            scene,
+            self.swap.w,
+            self.swap.h,
+            self.pipes.reverseZ
+        );
         let drawOverlay : bool = overlay.used && self.stageOverlay(f, overlay);
         self.uploads.stage(self.ctx, mut self.heap, f);
         if (self.lost) {

@@ -109,6 +109,11 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
         return false;
     }
 
+    /** Always 1: the CPU rasteriser does not multisample. */
+    pub(crate) fn sampleCount(self) : i32 {
+        return 1;
+    }
+
     /** Framebuffer width. */
     pub(crate) fn width(self) : i32 {
         return self.device.width();

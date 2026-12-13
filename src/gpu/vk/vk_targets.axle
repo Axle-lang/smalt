@@ -63,6 +63,17 @@ pub(crate) class VkTargets {
     /** Colour target 0 and the depth, in the scene render pass. */
     pub(crate) sceneFrame : i64 = 0;
 
+    /**
+     * With multisampling (`VkPipelines::samples` above 1): the multisampled colour and depth
+     * the scene is drawn into, their views, and the framebuffer of the empty pass that clears
+     * the one-sample depth. Unused (none, 0) with one sample.
+     */
+    msColor        : GpuImage;
+    msColorView    : i64 = 0;
+    msDepth        : GpuImage;
+    msDepthView    : i64 = 0;
+    pub(crate) depthClearFrame : i64 = 0;
+
     linear  : i64 = 0;
     nearest : i64 = 0;
 
@@ -81,6 +92,8 @@ pub(crate) class VkTargets {
             self.postFrames[i] = 0;
         }
         self.depth = GpuImage::none();
+        self.msColor = GpuImage::none();
+        self.msDepth = GpuImage::none();
         self.sets = new i64[n * n];
         for (i of 0..(n * n)) {
             self.sets[i] = 0;
@@ -151,6 +164,106 @@ pub(crate) class VkTargets {
             return 0;
         }
         return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** A framebuffer of the three views of a multisampled scene pass (`vk_msaa`); 0 on failure. */
+    pub(file) fn makeMsFrame(
+        self,
+        ctx : VkContext,
+        pass : i64,
+        colorMs : i64,
+        depthMs : i64,
+        resolve : i64
+    ) : i64 {
+        var at : i64[] = new i64[3];
+        at[0] = colorMs;
+        at[1] = depthMs;
+        at[2] = resolve;
+        var fi : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
+        fi.renderPass = pass;
+        fi.attachmentCount = 3;
+        fi.pAttachments = VkAddr::handles(at);
+        fi.width = self.w;
+        fi.height = self.h;
+        fi.layers = 1;
+        let r : i32 = ctx.table.createFramebuffer(ctx.device, fi, Raw::at(ctx.scratch));
+        if (!VkErr::ok(r)) {
+            return 0;
+        }
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** The multisampled colour and depth, their views, and the depth-clear framebuffer; whether all were made. */
+    pub(file) fn buildMultisampled(
+        mut self,
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        pipes : VkPipelines,
+        w : i32,
+        h : i32
+    ) : bool {
+        self.msColor = VkMem::makeImageSamples(
+            ctx,
+            mut heap,
+            pipes.targetFormat,
+            w,
+            h,
+            1,
+            1,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            pipes.samples
+        );
+        if (self.msColor.isNone()) {
+            return false;
+        }
+        self.msColorView = VkMem::makeView(
+            ctx,
+            self.msColor.image,
+            pipes.targetFormat,
+            VK_IMAGE_VIEW_TYPE_2D,
+            VK_IMAGE_ASPECT_COLOR_BIT,
+            1,
+            1
+        );
+        self.msDepth = VkMem::makeImageSamples(
+            ctx,
+            mut heap,
+            pipes.depthFormat,
+            w,
+            h,
+            1,
+            1,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            pipes.samples
+        );
+        if (self.msColorView == 0 || self.msDepth.isNone()) {
+            return false;
+        }
+        var aspect : i32 = VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (pipes.depthFormat != VK_FORMAT_D32_SFLOAT) {
+            aspect = aspect | VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        self.msDepthView = VkMem::makeView(
+            ctx,
+            self.msDepth.image,
+            pipes.depthFormat,
+            VK_IMAGE_VIEW_TYPE_2D,
+            aspect,
+            1,
+            1
+        );
+        if (self.msDepthView == 0) {
+            return false;
+        }
+        self.sceneFrame = self.makeMsFrame(
+            ctx,
+            pipes.scenePass,
+            self.msColorView,
+            self.msDepthView,
+            self.colorViews[0]
+        );
+        self.depthClearFrame = self.makeFrame(ctx, pipes.depthClearPass, self.depthView, 0);
+        return self.sceneFrame != 0 && self.depthClearFrame != 0;
     }
 
     /** The set that reads `prev`, `kept` and the depth; 0 on failure. */
@@ -278,7 +391,9 @@ pub(crate) class VkTargets {
             ok = self.depthView != 0 && self.depthSample != 0;
         }
 
-        if (ok) {
+        if (ok && pipes.samples > 1) {
+            ok = self.buildMultisampled(ctx, mut heap, pipes, w, h);
+        } else if (ok) {
             self.sceneFrame = self.makeFrame(
                 ctx,
                 pipes.scenePass,
@@ -341,6 +456,22 @@ pub(crate) class VkTargets {
             ctx.table.destroyFramebuffer(ctx.device, self.sceneFrame);
             self.sceneFrame = 0;
         }
+        if (self.depthClearFrame != 0) {
+            ctx.table.destroyFramebuffer(ctx.device, self.depthClearFrame);
+            self.depthClearFrame = 0;
+        }
+        if (self.msColorView != 0) {
+            ctx.table.destroyImageView(ctx.device, self.msColorView);
+            self.msColorView = 0;
+        }
+        if (self.msDepthView != 0) {
+            ctx.table.destroyImageView(ctx.device, self.msDepthView);
+            self.msDepthView = 0;
+        }
+        VkMem::destroyImage(ctx, mut heap, self.msColor);
+        self.msColor = GpuImage::none();
+        VkMem::destroyImage(ctx, mut heap, self.msDepth);
+        self.msDepth = GpuImage::none();
         if (self.depthSample != 0) {
             ctx.table.destroyImageView(ctx.device, self.depthSample);
             self.depthSample = 0;

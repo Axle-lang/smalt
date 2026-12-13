@@ -1,0 +1,223 @@
+// vk_msaa — multisampling for the scene pass: which count, and the two render passes it needs.
+//
+// With one sample the scene pass is the plain one `vk_pipelines` makes. With more, the
+// scene is drawn into a multisampled colour image and a multisampled depth image that
+// nothing else reads, and the subpass *resolves* the colour into colour target 0 — the
+// one-sample image every later pass and the copy already read, so nothing after the scene
+// pass knows. Attachment order is fixed: 0 the multisampled colour, 1 the multisampled
+// depth, 2 the resolve target.
+//
+// Vulkan 1.0 has no depth resolve, so the one-sample depth image a program's pass samples
+// (`sceneDepth`) would never be written. A second, empty pass clears it to the far value
+// each frame (`depthClearPass`) so that the pass reads a defined image in the layout its
+// descriptor promises; with multisampling `sceneDepth` is the far value everywhere. That
+// pass's depth clear value is the first float of the clear block, which `beginPass` fills
+// from the colour's red channel: `VkBackend` passes the far depth there.
+//
+// The counts are decided from the device's own limits; `chooseSamples` is pure, so a
+// program can check the rule without a device.
+
+use crate::gpu::vk::vk_context::VkContext;
+use crate::gpu::vk::vk_error::VkErr;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_SHADER_READ_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+    VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_BIND_POINT_GRAPHICS,
+    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+    VK_SAMPLE_COUNT_1_BIT, VK_SUBPASS_EXTERNAL
+};
+use crate::sys::vk::vk_table::VkAddr;
+use crate::sys::vk::vk_types::{
+    VkAttachmentDescription, VkAttachmentReference, VkInit, VkRenderPassCreateInfo,
+    VkSubpassDependency, VkSubpassDescription
+};
+
+/** The multisampling rules and the passes they need. */
+pub(crate) class VkMsaa {
+    /**
+     * The sample count to draw with: the largest of 8, 4 and 2 that is not above `want`
+     * and is in both `colorMask` and `depthMask` (the device's `framebufferColorSampleCounts`
+     * and `framebufferDepthSampleCounts`, a bit per count); 1 when `want` is below 2 or no
+     * such count exists.
+     */
+    pub(crate) static fn chooseSamples(want : i32, colorMask : i32, depthMask : i32) : i32 {
+        let both : i32 = colorMask & depthMask;
+        let counts : i32[] = [8, 4, 2];
+        for (i of 0..3) {
+            let c : i32 = counts[i];
+            if (c <= want && (both & c) != 0) {
+                return c;
+            }
+        }
+        return 1;
+    }
+
+    /** The two dependencies of a pass that writes colour and depth and is sampled afterwards. */
+    pub(file) static fn dependencies() : VkSubpassDependency[] {
+        let depthStages : i32 = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+            | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        let writes : i32 = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | depthStages;
+        var dep : VkSubpassDependency[] = new VkSubpassDependency[2];
+        // In: wait for every earlier write of these attachments and every earlier read of
+        // them as textures (the frame before this one, still on the queue).
+        dep[0] = VkSubpassDependency {
+            srcSubpass: VK_SUBPASS_EXTERNAL,
+            dstSubpass: 0,
+            srcStageMask: writes | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            dstStageMask: writes,
+            srcAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            dependencyFlags: 0,
+        };
+        // Out: the fragment shaders of what follows read the resolved colour and the depth.
+        dep[1] = VkSubpassDependency {
+            srcSubpass: 0,
+            dstSubpass: VK_SUBPASS_EXTERNAL,
+            srcStageMask: writes,
+            dstStageMask: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            srcAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            dstAccessMask: VK_ACCESS_SHADER_READ_BIT,
+            dependencyFlags: 0,
+        };
+        return dep;
+    }
+
+    /**
+     * The multisampled scene pass: `samples` samples of colour (`colorFormat`) and depth
+     * (`depthFormat`), both cleared and neither kept, resolved into a one-sample colour image
+     * that ends in the layout a pass samples it in. 0 on failure.
+     */
+    pub(crate) static fn scenePass(
+        ctx : VkContext,
+        colorFormat : i32,
+        depthFormat : i32,
+        samples : i32
+    ) : i64 {
+        var at : VkAttachmentDescription[] = new VkAttachmentDescription[3];
+        at[0] = VkAttachmentDescription {
+            flags: 0,
+            format: colorFormat,
+            samples: samples,
+            loadOp: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        };
+        at[1] = VkAttachmentDescription {
+            flags: 0,
+            format: depthFormat,
+            samples: samples,
+            loadOp: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        };
+        at[2] = VkAttachmentDescription {
+            flags: 0,
+            format: colorFormat,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            loadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        var colorRef : VkAttachmentReference[] = new VkAttachmentReference[1];
+        colorRef[0] = VkAttachmentReference {
+            attachment: 0,
+            layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        };
+        var depthRef : VkAttachmentReference[] = new VkAttachmentReference[1];
+        depthRef[0] = VkAttachmentReference {
+            attachment: 1,
+            layout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        };
+        var resolveRef : VkAttachmentReference[] = new VkAttachmentReference[1];
+        resolveRef[0] = VkAttachmentReference {
+            attachment: 2,
+            layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        };
+        var sub : VkSubpassDescription[] = new VkSubpassDescription[1];
+        var sd : VkSubpassDescription = VkInit::subpassDescription();
+        sd.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sd.colorAttachmentCount = 1;
+        sd.pColorAttachments = VkAddr::attachmentReference(colorRef);
+        sd.pResolveAttachments = VkAddr::attachmentReference(resolveRef);
+        sd.pDepthStencilAttachment = VkAddr::attachmentReference(depthRef);
+        sub[0] = sd;
+        let dep : VkSubpassDependency[] = VkMsaa::dependencies();
+
+        var ri : VkRenderPassCreateInfo = VkInit::renderPassCreateInfo();
+        ri.attachmentCount = 3;
+        ri.pAttachments = VkAddr::attachmentDescription(at);
+        ri.subpassCount = 1;
+        ri.pSubpasses = VkAddr::subpassDescription(sub);
+        ri.dependencyCount = 2;
+        ri.pDependencies = VkAddr::subpassDependency(dep);
+        let r : i32 = ctx.table.createRenderPass(ctx.device, ri, Raw::at(ctx.scratch));
+        if (!VkErr::ok(r)) {
+            return 0;
+        }
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /**
+     * The empty pass that clears the one-sample depth image to the value in the first
+     * float of the clear block and leaves it readable by a shader. 0 on failure.
+     */
+    pub(crate) static fn depthClearPass(ctx : VkContext, depthFormat : i32) : i64 {
+        var at : VkAttachmentDescription[] = new VkAttachmentDescription[1];
+        at[0] = VkAttachmentDescription {
+            flags: 0,
+            format: depthFormat,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            loadOp: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp: VK_ATTACHMENT_STORE_OP_STORE,
+            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+            finalLayout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        };
+        var depthRef : VkAttachmentReference[] = new VkAttachmentReference[1];
+        depthRef[0] = VkAttachmentReference {
+            attachment: 0,
+            layout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        };
+        var sub : VkSubpassDescription[] = new VkSubpassDescription[1];
+        var sd : VkSubpassDescription = VkInit::subpassDescription();
+        sd.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sd.pDepthStencilAttachment = VkAddr::attachmentReference(depthRef);
+        sub[0] = sd;
+        let dep : VkSubpassDependency[] = VkMsaa::dependencies();
+
+        var ri : VkRenderPassCreateInfo = VkInit::renderPassCreateInfo();
+        ri.attachmentCount = 1;
+        ri.pAttachments = VkAddr::attachmentDescription(at);
+        ri.subpassCount = 1;
+        ri.pSubpasses = VkAddr::subpassDescription(sub);
+        ri.dependencyCount = 2;
+        ri.pDependencies = VkAddr::subpassDependency(dep);
+        let r : i32 = ctx.table.createRenderPass(ctx.device, ri, Raw::at(ctx.scratch));
+        if (!VkErr::ok(r)) {
+            return 0;
+        }
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+}

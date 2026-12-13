@@ -1,0 +1,7 @@
+[package]
+name = "render_quality_check"
+version = "0.1.0"
+
+[dependencies]
+smalt = { path = "../.." }
+calx = { path = "../../vendor/calx" }
