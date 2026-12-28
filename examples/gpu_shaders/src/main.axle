@@ -18,6 +18,7 @@
 //
 // Shaders: `shaders/`, compiled into `src/shaders.axle` by `build_shaders.sh`.
 
+use std::sys::process::{argc, argAt};
 use calx::{Mat4d, Vec2d, Vec3d, Vec4d};
 use smalt::{
     Platform, PlatformError, Clock, Events, Renderer, RendererDesc, Backend, Scene, MeshBuilder,
@@ -48,6 +49,37 @@ fn main() : i32 {
         println(e.message);
         return 1;
     }
+}
+
+/** Whether `flag` is one of the command line's arguments. */
+fn hasFlag(flag : string) : bool {
+    for (i of 1..argc()) {
+        try {
+            if (argAt(i) == flag) {
+                return true;
+            }
+        } catch e : IndexOutOfBoundsException {
+            return false;
+        }
+    }
+    return false;
+}
+
+/**
+ * What the renderer is opened with. `--software-vulkan` takes a CPU Vulkan and nothing
+ * less: a run meant to prove that path must not pass by finding no GPU.
+ */
+fn rendererDesc() : RendererDesc {
+    let cpuVulkan : bool = hasFlag("--software-vulkan");
+    var backend : Backend = Backend::Auto;
+    if (cpuVulkan) {
+        backend = Backend::Gpu;
+    }
+    return RendererDesc {
+        backend: backend,
+        softwareVulkan: cpuVulkan,
+        validation: hasFlag("--validate"),
+    };
 }
 
 /** The background texture's colour at frame `n`: it changes every frame. */
@@ -133,7 +165,7 @@ fn run() : i32 ! PlatformError {
     let events = new Events();
     defer events.close();
 
-    let gfx = new Renderer(win, RendererDesc { backend: Backend::Auto });
+    let gfx = new Renderer(win, rendererDesc());
     defer gfx.close();
     println("renderer: ${gfx.backendName()}");
     if (!gfx.isGpu()) {

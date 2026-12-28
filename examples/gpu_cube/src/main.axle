@@ -30,6 +30,8 @@
 // to quit.
 //
 // Flags: `--software` forces the CPU, `--gpu` refuses to fall back and says why it failed,
+// `--software-vulkan` is `--gpu` on a Vulkan that may run on the CPU (a CI machine),
+// `--validate` asks for the Khronos validation layer,
 // `--smoke` draws 120 frames (releasing and re-uploading the crate halfway), then closes the
 // renderer twice and checks that a closed renderer refuses to draw — exit code 0 when all
 // held. A GPU that is lost mid-run (`isLost`) is answered the way the documentation says:
@@ -95,28 +97,11 @@ fn main() : i32 {
     }
 }
 
-/** Which backend the command line asks for. */
-fn chooseBackend() : Backend {
+/** Whether `flag` is one of the command line's arguments. */
+fn hasFlag(flag : string) : bool {
     for (i of 1..argc()) {
         try {
-            if (argAt(i) == "--software") {
-                return Backend::Software;
-            }
-            if (argAt(i) == "--gpu") {
-                return Backend::Gpu;
-            }
-        } catch e : IndexOutOfBoundsException {
-            return Backend::Auto;
-        }
-    }
-    return Backend::Auto;
-}
-
-/** Whether `--smoke` was given. */
-fn smokeRun() : bool {
-    for (i of 1..argc()) {
-        try {
-            if (argAt(i) == "--smoke") {
+            if (argAt(i) == flag) {
                 return true;
             }
         } catch e : IndexOutOfBoundsException {
@@ -124,6 +109,26 @@ fn smokeRun() : bool {
         }
     }
     return false;
+}
+
+/** Which backend the command line asks for. */
+fn chooseBackend() : Backend {
+    if (hasFlag("--software")) {
+        return Backend::Software;
+    }
+    if (hasFlag("--gpu") || hasFlag("--software-vulkan")) {
+        return Backend::Gpu;
+    }
+    return Backend::Auto;
+}
+
+/** What the renderer is opened with. */
+fn rendererDesc(backend : Backend) : RendererDesc {
+    return RendererDesc {
+        backend: backend,
+        softwareVulkan: hasFlag("--software-vulkan"),
+        validation: hasFlag("--validate"),
+    };
 }
 
 /** The crate's texture: a checker, sampled nearest. */
@@ -166,8 +171,13 @@ fn run() : i32 ! PlatformError {
     let events = new Events();
     defer events.close();
 
-    let smoke : bool = smokeRun();
+    let smoke : bool = hasFlag("--smoke");
     var end : i32 = session(mut win, mut clock, mut events, chooseBackend(), smoke);
+    if (end == END_LOST && smoke && chooseBackend() == Backend::Gpu) {
+        // A check of the GPU: the CPU drawing well afterwards is not a pass.
+        println("smoke: the GPU was lost");
+        return 1;
+    }
     if (end == END_LOST) {
         // The documented answer to a lost GPU: drop the renderer, carry on with the CPU.
         println("the GPU was lost; carrying on with the CPU");
@@ -192,7 +202,7 @@ fn session(
     smoke : bool
 ) : i32 ! PlatformError {
     // The only place a backend is chosen. `Auto` takes the GPU when there is one.
-    let gfx = new Renderer(win, RendererDesc { backend: backend });
+    let gfx = new Renderer(win, rendererDesc(backend));
     defer gfx.close();
     println("renderer: ${gfx.backendName()}");
     if (gfx.fallbackReason().byteLength != 0) {
@@ -244,7 +254,12 @@ fn session(
     var shownCount : i32 = 0;
 
     while (running) {
-        let dt = pacer.tick(mut clock);
+        var dt = pacer.tick(mut clock);
+        if (smoke) {
+            // The same step on every machine and every run: the frame read back is then
+            // the same picture, and two builds of the library can be compared by it.
+            dt = 1.0 / (FRAME_RATE as f64);
+        }
         events.pump(mut win, mut clock);
         while (events.hasNext()) {
             let e = events.next();
@@ -313,7 +328,9 @@ fn session(
         let hud = gfx.overlay();
         hud.fillRect(Rect::make(10, 10, 300, 44), C_PANEL);
         ui.draw(hud, 20, 28, gfx.backendName(), C_TEXT);
-        ui.draw(hud, 20, 46, "${pacer.fps().round()} fps", C_TEXT);
+        if (!smoke) {
+            ui.draw(hud, 20, 46, "${pacer.fps().round()} fps", C_TEXT);
+        }
 
         if (smoke && frames == SMOKE_CAPTURE) {
             gfx.captureNext();
