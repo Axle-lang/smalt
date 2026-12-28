@@ -1,0 +1,18 @@
+#version 450
+// The 16 squares of the grid, and how to draw them: what `tile.vert` and an indexed draw read.
+layout(local_size_x = 16) in;
+struct Tile { float x; float y; uint color; };
+layout(std430, set = 0, binding = 0) writeonly buffer Tiles { Tile tiles[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Counts { uint counts[5]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    tiles[i] = Tile(float(i % 4u), float(i / 4u), 0xFF000000u | (i * 0x050301u));
+    if (i == 0u) {
+        counts[0] = 6u;
+        counts[1] = 16u;
+        counts[2] = 0u;
+        counts[3] = 0u;
+        counts[4] = 0u;
+    }
+}
