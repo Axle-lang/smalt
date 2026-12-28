@@ -3,8 +3,10 @@
 // The counterpart of `batch_review` for `GpuDevice::kernel`: what a driver would not check,
 // said in words. That a kernel uses the buffers its description lists is not looked at.
 
-use crate::gpu::device::gpu_desc::KernelDesc;
+use crate::gpu::device::bound::BoundShape;
+use crate::gpu::device::gpu_desc::{Access, KernelDesc};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault};
+use crate::gpu::device::gpu_limits::GpuLimits;
 use crate::gpu::device::gpu_survey::GpuInfo;
 use crate::gpu::device::spirv_scan::SpirvScan;
 
@@ -32,15 +34,25 @@ pub(crate) class KernelReview {
             let entry : string = desc.entry;
             return "the module has no compute entry point called ${entry}";
         }
-        let most : i32 = info.limits.buffers;
-        if (desc.access.length > most as i64) {
-            return "more than the ${most} buffers the GPU takes";
+        let crowd : string = KernelReview::crowd(desc.access, info.limits);
+        if (crowd.byteLength != 0) {
+            return crowd;
         }
         let room : i32 = info.limits.pushBytes;
         if (desc.pushBytes < 0 || desc.pushBytes % 4 != 0 || desc.pushBytes > room) {
             return "pushBytes is not a multiple of 4 from 0 to ${room}";
         }
         return KernelReview::constants(desc);
+    }
+
+    /** Why the GPU cannot give a kernel all of `access`, or "". */
+    pub(file) static fn crowd(access : Access[], limits : GpuLimits) : string {
+        var counts : i32[] = [0, 0, 0];
+        for (i of 0..access.length) {
+            let kind : i64 = (BoundShape::kindOf(access[i]) as i32) as i64;
+            counts[kind] = counts[kind] + 1;
+        }
+        return limits.countProblem(counts[0], counts[1], counts[2]);
     }
 
     /** Whether each constant is given once. */

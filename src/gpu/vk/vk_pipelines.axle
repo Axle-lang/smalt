@@ -58,7 +58,7 @@
 
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::vk::spirv::Spirv;
-use crate::gpu::device::vk_context::{CTX_SCRATCH_ENTRY, CTX_SCRATCH_FORMAT, VkContext};
+use crate::gpu::device::vk_context::{CTX_SCRATCH_ENTRY, VkContext};
 use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::vk::vk_frame::DRAW_BYTES;
 use crate::gpu::vk::vk_msaa::VkMsaa;
@@ -90,7 +90,6 @@ use crate::sys::vk::vk_const::{
     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_SAMPLE_COUNT_1_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
     VK_SHADER_STAGE_VERTEX_BIT, VK_SUBPASS_EXTERNAL, VK_VERTEX_INPUT_RATE_VERTEX
 };
-use crate::sys::vk::vk_out::VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES;
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
     VkAttachmentDescription, VkAttachmentReference, VkDescriptorPoolCreateInfo,
@@ -303,13 +302,6 @@ pub(crate) class VkPipelines {
             && self.passLayout != 0;
     }
 
-    /** The optimal-tiling features the device gives `format`. */
-    pub(file) fn featuresOf(self, ctx : VkContext, format : i32) : i32 {
-        let out : i64 = ctx.scratch + CTX_SCRATCH_FORMAT;
-        ctx.table.getPhysicalDeviceFormatProperties(ctx.physical, format, Raw::at(out));
-        return Mem::dwordAt(out, VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES);
-    }
-
     /** The first of D32, D32+S8, D24+S8 the device can use as a depth attachment; 0 if none. */
     pub(file) fn pickDepthFormat(self, ctx : VkContext) : i32 {
         let candidates : i32[] = [
@@ -321,7 +313,7 @@ pub(crate) class VkPipelines {
             let f : i32 = candidates[i];
             let need : i32 = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
                 | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-            if ((self.featuresOf(ctx, f) & need) == need) {
+            if ((ctx.formatFeatures(f) & need) == need) {
                 return f;
             }
         }
@@ -337,7 +329,7 @@ pub(crate) class VkPipelines {
             | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-        if ((self.featuresOf(ctx, VK_FORMAT_R16G16B16A16_SFLOAT) & need) == need) {
+        if ((ctx.formatFeatures(VK_FORMAT_R16G16B16A16_SFLOAT) & need) == need) {
             return VK_FORMAT_R16G16B16A16_SFLOAT;
         }
         return colorFormat;

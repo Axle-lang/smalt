@@ -1,0 +1,251 @@
+// device_images — a device's images, by handle.
+//
+// Each level of each layer is a resource of its own for `barrier_plan`, with its own layout, so
+// an image takes a run of consecutive numbers. `partOf` says which one a level and a layer are.
+//
+// A view is how Vulkan looks at part of an image. The one that shows all of it is made with
+// the image; those of a single level or layer, which kernels write and draws draw into, are
+// made the first time they are asked for (`image_views`).
+
+use crate::gpu::device::gpu_error::GpuError;
+use crate::gpu::device::gpu_handles::ImageHandle;
+use crate::gpu::device::image_desc::{ImageDesc, ImageShape};
+use crate::gpu::device::image_format::{ImageFormat, ImageFormats};
+use crate::gpu::device::image_views::ImageViews;
+use crate::gpu::device::number_runs::NumberRuns;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuImage, ViewSpec, VkMem};
+use crate::gpu::handle::HandleTable;
+use crate::kernel::growing::longerArray;
+use crate::sys::vk::vk_const::{
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+    VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
+    VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D,
+    VK_IMAGE_VIEW_TYPE_CUBE
+};
+use crate::sys::vk::vk_types::{VkExtent3D, VkImageCreateInfo, VkInit};
+
+/** An image and what is known of it. */
+struct ImageEntry {
+    pub image : GpuImage;
+    pub desc  : ImageDesc;
+
+    /** The number of its first level and layer. */
+    pub first : i32 = 0;
+}
+
+/** The images. */
+pub(crate) class DeviceImages {
+    /** Images a device can have at once. */
+    pub static MAX : i32 = 4096;
+
+    table   : HandleTable;
+    entries : ImageEntry[];
+    parts   : NumberRuns;
+
+    /** By part number: the index of the image it is of. */
+    owners : i32[];
+
+    pub(crate) views : ImageViews;
+
+    /** None; the handles' generations start at `seed`. */
+    constructor(seed : i32) {
+        self.table = new HandleTable(DeviceImages::MAX, seed);
+        self.entries = new ImageEntry[0];
+        self.parts = new NumberRuns();
+        self.owners = new i32[0];
+        self.views = new ImageViews();
+    }
+
+    /** Whether another fits. */
+    pub(crate) fn hasRoom(self) : bool {
+        return self.table.live() < DeviceImages::MAX;
+    }
+
+    /** The image of `desc`, which has been checked; none when there is no memory for it. */
+    pub(crate) fn make(
+        mut self,
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        desc : ImageDesc
+    ) : ImageHandle {
+        let made : GpuImage = VkMem::makeImageOf(ctx, mut heap, DeviceImages::infoOf(desc));
+        if (made.isNone()) {
+            return ImageHandle::none();
+        }
+        let index : i32 = self.table.acquire(0);
+        if (index < 0) {
+            VkMem::destroyImage(ctx, mut heap, made);
+            return ImageHandle::none();
+        }
+        let i : i64 = index as i64;
+        if (i >= self.entries.length) {
+            self.entries = longerArray<ImageEntry>(self.entries, i);
+        }
+        let first : i32 = self.parts.take(desc.mips * desc.layers);
+        self.entries[i] = ImageEntry { image: made, desc: desc, first: first };
+        self.claim(index, first, desc.mips * desc.layers);
+        return ImageHandle { index: index, gen: self.table.generation(index) };
+    }
+
+    /** Note that the `count` parts from `first` are of the image at `index`. */
+    pub(file) fn claim(mut self, index : i32, first : i32, count : i32) : void {
+        let past : i64 = (first + count) as i64;
+        if (past > self.owners.length) {
+            self.owners = longerArray<i32>(self.owners, past - 1);
+        }
+        for (part of (first as i64)..past) {
+            self.owners[part] = index;
+        }
+    }
+
+    /** Which image, level and layer part `part` is, and how it is seen. */
+    pub(crate) fn placeOf(self, part : i32) : ViewSpec {
+        let one : ImageEntry = self.entries[self.owners[part as i64] as i64];
+        let at : i32 = part - one.first;
+        return ViewSpec {
+            image: one.image.image,
+            format: ImageFormats::vulkan(one.desc.format),
+            viewType: 0,
+            aspect: DeviceImages::aspectOf(one.desc.format),
+            mip: at % one.desc.mips,
+            layer: at / one.desc.mips,
+        };
+    }
+
+    /** `desc` as Vulkan is told it. */
+    pub(file) static fn infoOf(desc : ImageDesc) : VkImageCreateInfo {
+        var info : VkImageCreateInfo = VkInit::imageCreateInfo();
+        info.imageType = VK_IMAGE_TYPE_2D;
+        if (desc.shape == ImageShape::Volume) {
+            info.imageType = VK_IMAGE_TYPE_3D;
+        }
+        if (desc.shape == ImageShape::Cube) {
+            info.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+        }
+        info.format = ImageFormats::vulkan(desc.format);
+        info.extent = VkExtent3D { width: desc.width, height: desc.height, depth: desc.depth };
+        info.mipLevels = desc.mips;
+        info.arrayLayers = desc.layers;
+        info.samples = desc.samples;
+        info.usage = DeviceImages::usageOf(desc);
+        return info;
+    }
+
+    /** What the image of `desc` can be used for. */
+    pub(crate) static fn usageOf(desc : ImageDesc) : i32 {
+        var usage : i32 = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+            | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (desc.storage) {
+            usage = usage | VK_IMAGE_USAGE_STORAGE_BIT;
+        }
+        if (desc.target && ImageFormats::isDepth(desc.format)) {
+            usage = usage | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        } else if (desc.target) {
+            usage = usage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        }
+        return usage;
+    }
+
+    /** The `VkImageAspectFlags` of `format`. */
+    pub(crate) static fn aspectOf(format : ImageFormat) : i32 {
+        if (ImageFormats::isDepth(format)) {
+            return VK_IMAGE_ASPECT_DEPTH_BIT;
+        }
+        return VK_IMAGE_ASPECT_COLOR_BIT;
+    }
+
+    /** Whether `h` names an image. */
+    pub(crate) fn holds(self, h : ImageHandle) : bool {
+        return self.table.holds(h.index, h.gen);
+    }
+
+    /** The `VkImage` of `h`, which must be held. */
+    pub(crate) fn at(self, h : ImageHandle) : i64 {
+        return self.entries[h.index as i64].image.image;
+    }
+
+    /** What it was made from. */
+    pub(crate) fn descOf(self, h : ImageHandle) : ImageDesc {
+        return self.entries[h.index as i64].desc;
+    }
+
+    /** The number of level `mip` of layer `layer`; a layer's levels follow one another. */
+    pub(crate) fn partOf(self, h : ImageHandle, mip : i32, layer : i32) : i32 {
+        let one : ImageEntry = self.entries[h.index as i64];
+        return one.first + layer * one.desc.mips + mip;
+    }
+
+    /** The view of all of `h`. */
+    pub(crate) fn wholeView(mut self, ctx : VkContext, h : ImageHandle) : i64 ! GpuError {
+        return self.viewOf(ctx, h, 0, self.descOf(h).mips);
+    }
+
+    /** The view of level `mip` of `h`, with all its layers. */
+    pub(crate) fn levelView(
+        mut self,
+        ctx : VkContext,
+        h : ImageHandle,
+        mip : i32
+    ) : i64 ! GpuError {
+        return self.viewOf(ctx, h, mip, 1);
+    }
+
+    /** The view of the `mips` levels of `h` from `mip`, in its own shape. */
+    pub(file) fn viewOf(
+        mut self,
+        ctx : VkContext,
+        h : ImageHandle,
+        mip : i32,
+        mips : i32
+    ) : i64 ! GpuError {
+        let desc : ImageDesc = self.descOf(h);
+        return self.views.find(ctx, h.index, ViewSpec {
+            image: self.at(h),
+            format: ImageFormats::vulkan(desc.format),
+            viewType: DeviceImages::viewTypeOf(desc),
+            aspect: DeviceImages::aspectOf(desc.format),
+            mip: mip,
+            mips: mips,
+            layers: desc.layers,
+        });
+    }
+
+    /** How a shader sees an image of `desc`: an array as soon as there are layers. */
+    pub(file) static fn viewTypeOf(desc : ImageDesc) : i32 {
+        return match desc.shape {
+            ImageShape::Volume => VK_IMAGE_VIEW_TYPE_3D,
+            ImageShape::Cube => VK_IMAGE_VIEW_TYPE_CUBE,
+            ImageShape::Flat => desc.layers
+                > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D,
+        };
+    }
+
+    /** Let `h` go; it is destroyed when the submissions before `serial` are over. */
+    pub(crate) fn release(mut self, mut grave : VkGraveyard, h : ImageHandle, serial : i64) : void {
+        if (self.table.release(h.index, h.gen) == -1) {
+            return;
+        }
+        let i : i64 = h.index as i64;
+        self.views.release(mut grave, h.index, serial);
+        grave.buryImage(self.entries[i].image, serial);
+        self.entries[i].image = GpuImage::none();
+        self.parts.give(
+            self.entries[i].first,
+            self.entries[i].desc.mips * self.entries[i].desc.layers
+        );
+    }
+
+    /** Destroy them all: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
+        self.views.destroyAll(ctx);
+        for (i of 0..self.entries.length) {
+            VkMem::destroyImage(ctx, mut heap, self.entries[i].image);
+            self.entries[i].image = GpuImage::none();
+        }
+    }
+}

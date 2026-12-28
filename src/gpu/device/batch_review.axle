@@ -4,6 +4,8 @@
 // someone else's memory. So everything a batch names is looked at before any of it is
 // recorded, and a batch with a mistake is refused whole, with the number of the command.
 
+use crate::gpu::device::binding_review::BindingReview;
+use crate::gpu::device::bound::BoundShape;
 use crate::gpu::device::device_objects::DeviceObjects;
 use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, INDIRECT_BYTES, OpKind};
 use crate::gpu::device::gpu_caps::Cap;
@@ -91,20 +93,37 @@ pub(crate) class BatchReview {
         if (!objects.bindings.holds(op.bindings)) {
             return "the bindings were released, or never were";
         }
-        let wanted : i32 = objects.kernels.bufferCount(op.kernel);
-        let given : i32 = objects.bindings.count(op.bindings);
-        if (wanted != given) {
-            return "the kernel has ${wanted} buffers and is given ${given}";
-        }
-        for (i of 0..given) {
-            if (!objects.buffers.holds(objects.bindings.buffer(op.bindings, i))) {
-                return "buffer ${i} of the bindings was released";
-            }
+        let given : string = BatchReview::given(op, objects);
+        if (given.byteLength != 0) {
+            return given;
         }
         let push : i32 = objects.kernels.pushBytesOf(op.kernel);
         if (op.pushBytes < push) {
             let set : i32 = op.pushBytes;
             return "the kernel reads ${push} bytes of push constants and ${set} were set";
+        }
+        return "";
+    }
+
+    /** Whether the bindings are what the kernel wants, and all still there. */
+    pub(file) static fn given(op : BatchOp, objects : DeviceObjects) : string {
+        let wanted : BoundShape = objects.kernels.shapeOf(op.kernel);
+        let shape : BoundShape = objects.bindings.shapeOf(op.bindings);
+        let count : i32 = wanted.count();
+        if (count != shape.count()) {
+            let n : i32 = shape.count();
+            return "the kernel has ${count} bindings and is given ${n}";
+        }
+        for (i of 0..count) {
+            if (wanted.kindAt(i) != shape.kindAt(i)) {
+                let one : string = wanted.nameAt(i);
+                let other : string = shape.nameAt(i);
+                return "binding ${i} of the kernel is ${one} and is given ${other}";
+            }
+            let gone : string = BindingReview::released(objects, objects.bindings.at(op.bindings, i));
+            if (gone.byteLength != 0) {
+                return "binding ${i}: ${gone}";
+            }
         }
         return "";
     }

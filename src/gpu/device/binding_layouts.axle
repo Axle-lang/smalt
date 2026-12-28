@@ -1,19 +1,25 @@
-// binding_layouts — the shape of a kernel's buffers, and the memory descriptor sets come from.
+// binding_layouts — the shapes of what kernels are given, and the memory descriptor sets come from.
 //
-// A kernel sees its buffers as storage buffers at bindings 0, 1, 2…, so its descriptor set
-// layout depends only on how many there are. One layout a count, made on first use, is all a
-// device needs — and it is why the same bindings serve every kernel with as many buffers.
+// A kernel sees what it is given at bindings 0, 1, 2… of set 0, so its descriptor set layout
+// depends only on the kind of each (`BoundShape`). One layout a shape, made on first use, is all
+// a device needs — and it is why the same bindings serve every kernel of their shape.
 //
-// Sets are never given back to a pool: `device_bindings` uses them again. So pools only fill
-// up, and another is made when the last one is full.
+// Sets are never given back to a pool: one that is let go rests on its shape's shelf until the
+// GPU is done with it, and is then used again. So pools only fill up, and another is made when the
+// last one is full.
 
+use crate::gpu::device::bound::{BoundKind, BoundShape};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
 use crate::gpu::device::gpu_limits::BINDINGS_MAX;
+use crate::gpu::device::set_shelf::SetShelf;
 use crate::gpu::device::vk_context::VkContext;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_const::{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT};
+use crate::sys::vk::vk_const::{
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT
+};
 use crate::sys::vk::vk_types::{
     VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSetAllocateInfo,
     VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkInit
@@ -23,10 +29,26 @@ use crate::sys::vk::vk_types::{
 const BINDING_POOL_SETS : i32 = 256;
 const BINDING_POOLS : i32 = 32;
 
+/** Shapes a device can know: a program has a handful. */
+const BINDING_SHAPES : i32 = 256;
+
+/** A shape, its layout, and its sets waiting to be used again. */
+class ShapeEntry {
+    pub(file) key    : i64;
+    pub(file) layout : i64;
+    pub(file) shelf  : SetShelf;
+
+    constructor(key : i64, layout : i64) {
+        self.key = key;
+        self.layout = layout;
+        self.shelf = new SetShelf();
+    }
+}
+
 /** The layouts and the pools. */
 pub(crate) class BindingLayouts {
-    /** Layout `n` has `n` buffers; 0 until it is needed. */
-    layouts : i64[];
+    shapes  : ShapeEntry[];
+    nShapes : i64 = 0;
 
     pools  : i64[];
     nPools : i32 = 0;
@@ -36,24 +58,74 @@ pub(crate) class BindingLayouts {
 
     /** None yet. */
     constructor() {
-        self.layouts = new i64[(BINDINGS_MAX as i64) + 1];
+        self.shapes = new ShapeEntry[BINDING_SHAPES as i64];
         self.pools = new i64[BINDING_POOLS as i64];
-        for (i of 0..self.layouts.length) {
-            self.layouts[i] = 0;
+    }
+
+    /** The `VkDescriptorType` of `kind`. */
+    pub(crate) static fn typeOf(kind : BoundKind) : i32 {
+        return match kind {
+            BoundKind::Buffer => VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            BoundKind::Sampled => VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            BoundKind::Stored => VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        };
+    }
+
+    /** The `VkDescriptorSetLayout` of `shape`. */
+    pub(crate) fn layoutFor(mut self, ctx : VkContext, shape : BoundShape) : i64 ! GpuError {
+        return self.shapes[self.find(ctx, shape)].layout;
+    }
+
+    /** A `VkDescriptorSet` of `shape` no submission after `completed` uses. */
+    pub(crate) fn takeSet(
+        mut self,
+        ctx : VkContext,
+        shape : BoundShape,
+        completed : i64
+    ) : i64 ! GpuError {
+        let at : i64 = self.find(ctx, shape);
+        let rested : i64 = self.shapes[at].shelf.take(completed);
+        if (rested != 0) {
+            return rested;
+        }
+        return self.newSet(ctx, self.shapes[at].layout);
+    }
+
+    /** Take back a set of `shape`, which submission `until` is the last to use. */
+    pub(crate) fn giveSet(mut self, shape : BoundShape, set : i64, until : i64) : void {
+        for (i of 0..self.nShapes) {
+            if (self.shapes[i].key == shape.key) {
+                self.shapes[i].shelf.put(set, until);
+            }
         }
     }
 
-    /** The `VkDescriptorSetLayout` of `count` buffers. */
-    pub(crate) fn layoutFor(mut self, ctx : VkContext, count : i32) : i64 ! GpuError {
-        let k : i64 = count as i64;
-        if (self.layouts[k] != 0) {
-            return self.layouts[k];
+    /** Where `shape` is, made if it is new. */
+    pub(file) fn find(mut self, ctx : VkContext, shape : BoundShape) : i64 ! GpuError {
+        for (i of 0..self.nShapes) {
+            if (self.shapes[i].key == shape.key) {
+                return i;
+            }
         }
-        let bindings : VkDescriptorSetLayoutBinding[] = new VkDescriptorSetLayoutBinding[k];
-        for (i of 0..k) {
-            bindings[i] = VkDescriptorSetLayoutBinding {
-                binding: i as i32,
-                descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        if (self.nShapes >= self.shapes.length) {
+            throw GpuError(GpuFault::OutOfMemory, "bind: more shapes of bindings than there can be");
+        }
+        self.shapes[self.nShapes] = new ShapeEntry(
+            shape.key,
+            BindingLayouts::makeLayout(ctx, shape)
+        );
+        self.nShapes += 1;
+        return self.nShapes - 1;
+    }
+
+    /** A new layout. */
+    pub(file) static fn makeLayout(ctx : VkContext, shape : BoundShape) : i64 ! GpuError {
+        let count : i32 = shape.count();
+        let bindings : VkDescriptorSetLayoutBinding[] = new VkDescriptorSetLayoutBinding[count as i64];
+        for (i of 0..count) {
+            bindings[i as i64] = VkDescriptorSetLayoutBinding {
+                binding: i,
+                descriptorType: BindingLayouts::typeOf(shape.kindAt(i)),
                 descriptorCount: 1,
                 stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
                 pImmutableSamplers: Raw::nil(),
@@ -63,18 +135,17 @@ pub(crate) class BindingLayouts {
         info.bindingCount = count;
         info.pBindings = VkAddr::descriptorSetLayoutBinding(bindings);
         let r : i32 = ctx.table.createDescriptorSetLayout(ctx.device, info, Raw::at(ctx.scratch));
-        GpuFaults::check(r, "describing a kernel's buffers");
-        self.layouts[k] = Mem::qwordAt(ctx.scratch, 0);
-        return self.layouts[k];
+        GpuFaults::check(r, "describing what a kernel is given");
+        return Mem::qwordAt(ctx.scratch, 0);
     }
 
-    /** A new `VkDescriptorSet` for `count` buffers. */
-    pub(crate) fn takeSet(mut self, ctx : VkContext, count : i32) : i64 ! GpuError {
+    /** A new set of `layout`. */
+    pub(file) fn newSet(mut self, ctx : VkContext, layout : i64) : i64 ! GpuError {
         if (self.nPools == 0 || self.taken >= BINDING_POOL_SETS) {
             self.addPool(ctx);
         }
         var wanted : i64[] = new i64[1];
-        wanted[0] = self.layoutFor(ctx, count);
+        wanted[0] = layout;
         var info : VkDescriptorSetAllocateInfo = VkInit::descriptorSetAllocateInfo();
         info.descriptorPool = self.pools[(self.nPools - 1) as i64];
         info.descriptorSetCount = 1;
@@ -85,19 +156,22 @@ pub(crate) class BindingLayouts {
         return Mem::qwordAt(ctx.scratch, 0);
     }
 
-    /** Make another pool, in which every set could have as many buffers as any. */
+    /** Make another pool, in which every set could have as many bindings of any kind as there can be. */
     pub(file) fn addPool(mut self, ctx : VkContext) : void ! GpuError {
         if (self.nPools >= BINDING_POOLS) {
             throw GpuError(GpuFault::OutOfMemory, "bind: the device has as many as it can");
         }
-        var sizes : VkDescriptorPoolSize[] = new VkDescriptorPoolSize[1];
-        sizes[0] = VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            descriptorCount: BINDING_POOL_SETS * BINDINGS_MAX,
-        };
+        let kinds : BoundKind[] = [BoundKind::Buffer, BoundKind::Sampled, BoundKind::Stored];
+        var sizes : VkDescriptorPoolSize[] = new VkDescriptorPoolSize[kinds.length];
+        for (i of 0..kinds.length) {
+            sizes[i] = VkDescriptorPoolSize {
+                type_: BindingLayouts::typeOf(kinds[i]),
+                descriptorCount: BINDING_POOL_SETS * BINDINGS_MAX,
+            };
+        }
         var info : VkDescriptorPoolCreateInfo = VkInit::descriptorPoolCreateInfo();
         info.maxSets = BINDING_POOL_SETS;
-        info.poolSizeCount = 1;
+        info.poolSizeCount = sizes.length as i32;
         info.pPoolSizes = VkAddr::descriptorPoolSize(sizes);
         let r : i32 = ctx.table.createDescriptorPool(ctx.device, info, Raw::at(ctx.scratch));
         GpuFaults::check(r, "making a descriptor pool");
@@ -112,11 +186,9 @@ pub(crate) class BindingLayouts {
             ctx.table.destroyDescriptorPool(ctx.device, self.pools[i]);
         }
         self.nPools = 0;
-        for (i of 0..self.layouts.length) {
-            if (self.layouts[i] != 0) {
-                ctx.table.destroyDescriptorSetLayout(ctx.device, self.layouts[i]);
-                self.layouts[i] = 0;
-            }
+        for (i of 0..self.nShapes) {
+            ctx.table.destroyDescriptorSetLayout(ctx.device, self.shapes[i].layout);
         }
+        self.nShapes = 0;
     }
 }

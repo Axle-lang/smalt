@@ -1,0 +1,71 @@
+// number_runs — runs of consecutive numbers, handed out and given back.
+//
+// An image needs as many numbers in a row as it has levels and layers (`device_images`). A run
+// that comes back is kept by its length and only used for one just as long: programs make many
+// images of few sizes, and the numbers cost eight bytes a lane, not texels.
+
+use crate::kernel::growing::longerArray;
+
+/** Runs of one length that came back. */
+struct RunShelf {
+    pub length : i32 = 0;
+
+    /** The last one back: its first number plus one, and 0 for none. */
+    pub top : i32 = 0;
+}
+
+/** The numbers. */
+pub(crate) class NumberRuns {
+    shelves  : RunShelf[];
+    nShelves : i64 = 0;
+
+    /** By first number: the run below it on its shelf, as `RunShelf.top` says it. */
+    below : i32[];
+
+    /** The numbers given out so far are those before this one. */
+    high : i32 = 0;
+
+    /** None given out. */
+    constructor() {
+        self.shelves = new RunShelf[0];
+        self.below = new i32[0];
+    }
+
+    /** `length` numbers in a row: the first. */
+    pub(crate) fn take(mut self, length : i32) : i32 {
+        let shelf : i64 = self.shelfOf(length);
+        let top : i32 = self.shelves[shelf].top;
+        if (top != 0) {
+            self.shelves[shelf].top = self.below[(top - 1) as i64];
+            return top - 1;
+        }
+        let first : i32 = self.high;
+        self.high += length;
+        return first;
+    }
+
+    /** Give back the `length` numbers from `first`. */
+    pub(crate) fn give(mut self, first : i32, length : i32) : void {
+        let shelf : i64 = self.shelfOf(length);
+        if (first as i64 >= self.below.length) {
+            self.below = longerArray<i32>(self.below, first as i64);
+        }
+        self.below[first as i64] = self.shelves[shelf].top;
+        self.shelves[shelf].top = first + 1;
+    }
+
+    /** The shelf of runs of `length`. */
+    pub(file) fn shelfOf(mut self, length : i32) : i64 {
+        for (i of 0..self.nShelves) {
+            if (self.shelves[i].length == length) {
+                return i;
+            }
+        }
+        if (self.nShelves == self.shelves.length) {
+            self.shelves = longerArray<RunShelf>(self.shelves, self.nShelves);
+        }
+        self.shelves[self.nShelves] = RunShelf { length: length, top: 0 };
+        self.nShelves += 1;
+        return self.nShelves - 1;
+    }
+}

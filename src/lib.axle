@@ -55,6 +55,8 @@ use crate::gpu::device::{binding_layouts, device_buffers, device_kernels, device
 use crate::gpu::device::{device_objects, batch_review, batch_slots, batch_encoder, gpu_clock};
 use crate::gpu::device::{kernel_review, gpu_opening, gpu_device, gpu_kind, device_extensions};
 use crate::gpu::device::{set_shelf, staging_shelf, image_format};
+use crate::gpu::device::{image_desc, image_views, number_runs, device_images};
+use crate::gpu::device::{bound, device_samplers, set_writer, binding_review, image_review, layout_moves};
 use crate::gpu::present::{vk_surface, vk_surface_query, vk_semaphore_rest, vk_swapchain};
 use crate::gpu::vk::{spirv, vk_frame, vk_frame_slots, vk_backend, vk_check};
 use crate::gpu::vk::{vk_pipelines, vk_textures, vk_meshes, vk_overlay};

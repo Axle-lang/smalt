@@ -1,0 +1,112 @@
+// image_review — can this GPU make this image?
+//
+// The counterpart of `kernel_review` for `GpuDevice::image`. Vulkan promises few formats for
+// each use, so the GPU is asked.
+
+use crate::gpu::device::gpu_limits::GpuLimits;
+use crate::gpu::device::image_desc::{ImageDesc, ImageShape};
+use crate::gpu::device::image_format::{ImageFormat, ImageFormats};
+use crate::gpu::device::vk_context::VkContext;
+use crate::sys::vk::vk_const::{
+    VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT,
+    VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT
+};
+
+/** Looks an image's description over. */
+pub(crate) class ImageReview {
+    /** What is wrong with `desc` on the GPU of `ctx`, or "". */
+    pub(crate) static fn problem(ctx : VkContext, desc : ImageDesc, limits : GpuLimits) : string {
+        let size : string = ImageReview::size(desc, limits);
+        if (size.byteLength != 0) {
+            return size;
+        }
+        if (desc.mips < 1 || desc.mips > desc.fullMips()) {
+            let most : i32 = desc.fullMips();
+            return "an image of this size has 1 to ${most} levels";
+        }
+        let samples : string = ImageReview::samples(ctx, desc);
+        if (samples.byteLength != 0) {
+            return samples;
+        }
+        if (!ImageReview::takes(ctx, desc.format, desc.storage, desc.target)) {
+            return "the GPU does not take the format for that (GpuDevice.takes)";
+        }
+        return "";
+    }
+
+    /** Whether the GPU samples `format`, and stores or draws into it when asked. */
+    pub(crate) static fn takes(
+        ctx : VkContext,
+        format : ImageFormat,
+        storage : bool,
+        target : bool
+    ) : bool {
+        var need : i32 = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        if (storage) {
+            need = need | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+        }
+        if (target && ImageFormats::isDepth(format)) {
+            need = need | VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        } else if (target) {
+            need = need | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+        }
+        return (ctx.formatFeatures(ImageFormats::vulkan(format)) & need) == need;
+    }
+
+    /** The size, for the shape. */
+    pub(file) static fn size(desc : ImageDesc, limits : GpuLimits) : string {
+        if (desc.width < 1 || desc.height < 1 || desc.depth < 1 || desc.layers < 1) {
+            return "a size is not above zero";
+        }
+        if (desc.shape == ImageShape::Volume) {
+            if (desc.layers != 1 || ImageFormats::isDepth(desc.format)) {
+                return "a volume has one layer, and no depth format";
+            }
+            return ImageReview::side(
+                desc.width.max(desc.height).max(desc.depth),
+                limits.volumeSide
+            );
+        }
+        if (desc.depth != 1) {
+            return "only a volume has a depth";
+        }
+        if (desc.shape == ImageShape::Cube) {
+            if (desc.layers != 6 || desc.width != desc.height) {
+                return "a cube has six square layers";
+            }
+            return ImageReview::side(desc.width, limits.cubeSide);
+        }
+        if (desc.layers > limits.imageLayers) {
+            return "more than the ${limits.imageLayers} layers the GPU takes";
+        }
+        return ImageReview::side(desc.width.max(desc.height), limits.imageSide);
+    }
+
+    /** Whether `side` texels are at most `most`. */
+    pub(file) static fn side(side : i32, most : i32) : string {
+        if (side > most) {
+            return "${side} texels on a side, and the GPU takes ${most}";
+        }
+        return "";
+    }
+
+    /** The samples a texel: more than one only for what is drawn into and nothing else. */
+    pub(file) static fn samples(ctx : VkContext, desc : ImageDesc) : string {
+        if (desc.samples == 1) {
+            return "";
+        }
+        if (!desc.target || desc.storage || desc.mips != 1 || desc.shape != ImageShape::Flat) {
+            return "only a flat target of one level has several samples a texel";
+        }
+        var taken : i32 = ctx.limits.colorSamples;
+        if (ImageFormats::isDepth(desc.format)) {
+            taken = ctx.limits.depthSamples;
+        }
+        // A power of two is a sample count and its own bit in the mask.
+        let n : i32 = desc.samples;
+        if ((n != 2 && n != 4 && n != 8) || (taken & n) == 0) {
+            return "the GPU does not take ${n} samples a texel";
+        }
+        return "";
+    }
+}

@@ -35,7 +35,8 @@
 use crate::gpu::device::batch_encoder::BatchEncoder;
 use crate::gpu::device::batch_review::BatchReview;
 use crate::gpu::device::batch_slots::{BatchSlot, BatchSlots, SLOTS_MAX};
-use crate::gpu::device::device_bindings::DeviceBindings;
+use crate::gpu::device::binding_review::BindingReview;
+use crate::gpu::device::bound::Bound;
 use crate::gpu::device::device_objects::DeviceObjects;
 use crate::gpu::device::gpu_batch::GpuBatch;
 use crate::gpu::device::gpu_caps::Cap;
@@ -43,10 +44,15 @@ use crate::gpu::device::gpu_clock::{GpuClock, GpuTime};
 use crate::gpu::device::gpu_desc::{BufferDesc, BufferMemory, GpuDesc, KernelDesc};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
 use crate::gpu::device::gpu_facts::{GpuFloats, GpuSpace};
-use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, GpuTicket, KernelHandle};
+use crate::gpu::device::gpu_handles::{
+    BindingHandle, BufferHandle, GpuTicket, ImageHandle, KernelHandle, SamplerHandle
+};
 use crate::gpu::device::gpu_limits::{GpuIdentity, GpuLimits};
 use crate::gpu::device::gpu_opening::GpuOpening;
 use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::image_desc::{ImageDesc, SamplingDesc};
+use crate::gpu::device::image_format::ImageFormat;
+use crate::gpu::device::image_review::ImageReview;
 use crate::gpu::device::kernel_review::KernelReview;
 use crate::gpu::device::staging_shelf::StagingShelf;
 use crate::gpu::device::vk_cmd::VkCmd;
@@ -208,25 +214,70 @@ pub class GpuDevice : Closeable {
         }
     }
 
+    /** Whether the GPU samples `format`, and stores or draws into it when asked. */
+    pub fn takes(self, format : ImageFormat, storage : bool, target : bool) : bool ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            return ImageReview::takes(self.vulkan.ctx, format, storage, target);
+        }
+    }
+
+    /** An image. Its texels are undefined until something writes them. */
+    pub fn image(mut self, desc : ImageDesc) : ImageHandle ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            GpuDevice::refuse(
+                "image",
+                ImageReview::problem(self.vulkan.ctx, desc, self.info.limits)
+            );
+            if (!self.objects.images.hasRoom()) {
+                throw GpuError(GpuFault::OutOfMemory, "image: the device has as many as it can");
+            }
+            self.sweep();
+            let ctx = self.vulkan.ctx;
+            var made : ImageHandle = self.objects.images.make(ctx, mut self.heap, desc);
+            if (made.isNone()) {
+                self.giveBack();
+                made = self.objects.images.make(ctx, mut self.heap, desc);
+            }
+            if (made.isNone()) {
+                throw GpuError(GpuFault::OutOfMemory, "image: no memory for it");
+            }
+            self.encoder.forget(self.objects, made);
+            return made;
+        }
+    }
+
+    /** A way to read images between their texels. */
+    pub fn sampler(mut self, desc : SamplingDesc) : SamplerHandle ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            return self.objects.samplers.make(self.vulkan.ctx, desc);
+        }
+    }
+
     /**
      * `list` as the buffers of a kernel: the first is binding 0 of set 0, and so on. They serve
-     * any kernel with as many buffers.
+     * any kernel with as many buffers and nothing else.
      */
     pub fn bind(mut self, list : BufferHandle[]) : BindingHandle ! GpuError {
+        let all : Bound[] = new Bound[list.length];
+        for (i of 0..list.length) {
+            all[i] = Bound::whole(list[i]);
+        }
+        return self.bindAll(all);
+    }
+
+    /** `bind`, for a kernel that is given images too. They serve any that wants the same kinds. */
+    pub fn bindAll(mut self, list : Bound[]) : BindingHandle ! GpuError {
         synchronized (self) {
             self.checkOpen();
             GpuDevice::refuse(
                 "bind",
-                DeviceBindings::problem(self.objects.buffers, list, self.info.limits)
+                BindingReview::problem(self.objects, list, self.info.limits)
             );
             self.poll();
-            return self.objects.bindings.make(
-                self.vulkan.ctx,
-                mut self.objects.layouts,
-                self.objects.buffers,
-                list,
-                self.subs.completed
-            );
+            return self.objects.bind(self.vulkan.ctx, list, self.subs.completed);
         }
     }
 
@@ -242,6 +293,7 @@ pub class GpuDevice : Closeable {
             try {
                 return self.send(batch);
             } catch e : GpuError {
+                self.encoder.cancel();
                 self.noteFault(e.kind);
                 throw GpuError(e.kind, e.message);
             }
@@ -330,8 +382,28 @@ pub class GpuDevice : Closeable {
     pub fn releaseBuffer(mut self, h : BufferHandle) : void {
         synchronized (self) {
             if (!self.closed) {
-                self.makeRoom();
+                self.makeRoom(1);
                 self.objects.buffers.release(mut self.grave, h, self.subs.next());
+            }
+        }
+    }
+
+    /** Let an image go. */
+    pub fn releaseImage(mut self, h : ImageHandle) : void {
+        synchronized (self) {
+            if (!self.closed && self.objects.images.holds(h)) {
+                self.makeRoom(self.objects.images.views.countOf(h.index) + 1);
+                self.objects.images.release(mut self.grave, h, self.subs.next());
+            }
+        }
+    }
+
+    /** Let a sampler go. */
+    pub fn releaseSampler(mut self, h : SamplerHandle) : void {
+        synchronized (self) {
+            if (!self.closed) {
+                self.makeRoom(1);
+                self.objects.samplers.release(mut self.grave, h, self.subs.next());
             }
         }
     }
@@ -340,17 +412,17 @@ pub class GpuDevice : Closeable {
     pub fn releaseKernel(mut self, h : KernelHandle) : void {
         synchronized (self) {
             if (!self.closed) {
-                self.makeRoom();
+                self.makeRoom(1);
                 self.objects.kernels.release(self.vulkan.ctx, mut self.grave, h, self.subs.next());
             }
         }
     }
 
-    /** Let bindings go. Their buffers stay. */
+    /** Let bindings go. What they give stays. */
     pub fn releaseBindings(mut self, h : BindingHandle) : void {
         synchronized (self) {
             if (!self.closed) {
-                self.objects.bindings.release(h);
+                self.objects.bindings.release(mut self.objects.layouts, h);
             }
         }
     }
@@ -529,9 +601,9 @@ pub class GpuDevice : Closeable {
         self.staging.destroyAll(self.vulkan.ctx, mut self.heap);
     }
 
-    /** Have room to bury one more thing. */
-    pub(file) fn makeRoom(mut self) : void {
-        if (!self.grave.hasRoom(1)) {
+    /** Have room to bury `n` more things. */
+    pub(file) fn makeRoom(mut self, n : i32) : void {
+        if (!self.grave.hasRoom(n)) {
             self.reclaim();
         }
     }

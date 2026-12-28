@@ -1,0 +1,126 @@
+// bound — what a kernel is given to work on: buffers, images, and images read through a sampler.
+//
+// Kernels and bindings match by shape: how many there are, and of which kind each one is. The
+// Vulkan layout behind both depends on nothing else (`binding_layouts`).
+
+use crate::gpu::device::gpu_desc::Access;
+use crate::gpu::device::gpu_handles::{BufferHandle, ImageHandle, SamplerHandle};
+
+/** The kind of one binding. */
+pub(crate) enum BoundKind as i8 {
+    Buffer = 0,
+
+    /** An image and a sampler: `sampler2D` and its like. */
+    Sampled = 1,
+
+    /** One level of an image, texel by texel: `image2D` and its like. */
+    Stored = 2,
+}
+
+/** Every level of an image, where one could be named. */
+pub(crate) const ALL_MIPS : i32 = -1;
+
+/** One thing for a kernel to work on. */
+pub struct Bound {
+    pub(crate) kind    : BoundKind;
+    pub(crate) buffer  : BufferHandle;
+    pub(crate) image   : ImageHandle;
+    pub(crate) sampler : SamplerHandle;
+
+    /** The level, or `ALL_MIPS`. */
+    pub(crate) mip : i32;
+
+    /** A buffer, whole. */
+    pub static fn whole(buffer : BufferHandle) : Bound {
+        return Bound {
+            kind: BoundKind::Buffer,
+            buffer: buffer,
+            image: ImageHandle::none(),
+            sampler: SamplerHandle::none(),
+            mip: 0,
+        };
+    }
+
+    /** An image with all its levels and layers, read through `sampler`. */
+    pub static fn sampled(image : ImageHandle, sampler : SamplerHandle) : Bound {
+        return Bound::sampledAt(image, sampler, ALL_MIPS);
+    }
+
+    /** Level `mip` alone of an image, read through `sampler`: another can be written meanwhile. */
+    pub static fn sampledAt(image : ImageHandle, sampler : SamplerHandle, mip : i32) : Bound {
+        return Bound {
+            kind: BoundKind::Sampled,
+            buffer: BufferHandle::none(),
+            image: image,
+            sampler: sampler,
+            mip: mip,
+        };
+    }
+
+    /** Level `mip` of an image made with `storage`, with all its layers. */
+    pub static fn stored(image : ImageHandle, mip : i32) : Bound {
+        return Bound {
+            kind: BoundKind::Stored,
+            buffer: BufferHandle::none(),
+            image: image,
+            sampler: SamplerHandle::none(),
+            mip: mip,
+        };
+    }
+}
+
+/** How many bindings there are, and the kind of each: 2 bits apiece below the count. */
+pub(crate) struct BoundShape {
+    pub(crate) key : i64 = 0;
+
+    /** The shape of `list`. */
+    pub(crate) static fn given(list : Bound[]) : BoundShape {
+        var key : i64 = list.length << 32;
+        for (i of 0..list.length) {
+            key = key | (((list[i].kind as i32) as i64) << ((i * 2) as i32));
+        }
+        return BoundShape { key: key };
+    }
+
+    /** The shape a kernel with these accesses has. */
+    pub(crate) static fn wanted(access : Access[]) : BoundShape {
+        var key : i64 = access.length << 32;
+        for (i of 0..access.length) {
+            let kind : BoundKind = BoundShape::kindOf(access[i]);
+            key = key | (((kind as i32) as i64) << ((i * 2) as i32));
+        }
+        return BoundShape { key: key };
+    }
+
+    /** The kind of binding `access` is said of. */
+    pub(crate) static fn kindOf(access : Access) : BoundKind {
+        return match access {
+            Access::Read | Access::Write | Access::ReadWrite => BoundKind::Buffer,
+            Access::Sampled => BoundKind::Sampled,
+            _ => BoundKind::Stored,
+        };
+    }
+
+    /** How many bindings. */
+    pub(crate) fn count(self) : i32 {
+        return (self.key >>> 32) as i32;
+    }
+
+    /** The kind of binding `i`. */
+    pub(crate) fn kindAt(self, i : i32) : BoundKind {
+        return match ((self.key >>> (i * 2)) & 3) as i32 {
+            0 => BoundKind::Buffer,
+            1 => BoundKind::Sampled,
+            _ => BoundKind::Stored,
+        };
+    }
+
+    /** The kind of binding `i`, in words. */
+    pub(crate) fn nameAt(self, i : i32) : string {
+        return match self.kindAt(i) {
+            BoundKind::Buffer => "a buffer",
+            BoundKind::Sampled => "a sampled image",
+            BoundKind::Stored => "a stored image",
+        };
+    }
+}

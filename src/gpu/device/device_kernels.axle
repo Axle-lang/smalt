@@ -1,6 +1,7 @@
 // device_kernels — a device's kernels, by handle, and how one is made.
 
 use crate::gpu::device::binding_layouts::BindingLayouts;
+use crate::gpu::device::bound::BoundShape;
 use crate::gpu::device::gpu_desc::{Access, KernelDesc};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
 use crate::gpu::device::gpu_handles::KernelHandle;
@@ -29,9 +30,9 @@ struct KernelEntry {
 
     pub pushBytes : i32 = 0;
 
-    /** How many buffers it has, and bit `i` for each one it writes. */
-    pub buffers : i32 = 0;
-    pub writes  : i32 = 0;
+    /** What it is given, and bit `i` for each binding it writes. */
+    pub shape  : BoundShape;
+    pub writes : i32 = 0;
 }
 
 /** The kernels. */
@@ -84,31 +85,39 @@ pub(crate) class DeviceKernels {
         i : i64,
         desc : KernelDesc
     ) : void ! GpuError {
-        let count : i32 = desc.access.length as i32;
+        let shape : BoundShape = BoundShape::wanted(desc.access);
         let layout : i64 = DeviceKernels::makeLayout(
             ctx,
-            sets.layoutFor(ctx, count),
+            sets.layoutFor(ctx, shape),
             desc.pushBytes
         );
         self.entries[i] = KernelEntry {
             pipeline: 0,
             layout: layout,
             pushBytes: desc.pushBytes,
-            buffers: count,
+            shape: shape,
             writes: DeviceKernels::writesOf(desc),
         };
         self.entries[i].pipeline = DeviceKernels::makePipeline(ctx, compute, layout, desc);
     }
 
-    /** Bit `i` for each buffer `i` that `desc` says is written. */
+    /** Bit `i` for each binding `i` that `desc` says is written. */
     pub(file) static fn writesOf(desc : KernelDesc) : i32 {
         var writes : i32 = 0;
         for (i of 0..(desc.access.length as i32)) {
-            if (desc.access[i as i64] != Access::Read) {
+            if (DeviceKernels::isWrite(desc.access[i as i64])) {
                 writes = writes | (1 << i);
             }
         }
         return writes;
+    }
+
+    /** Whether `access` writes. */
+    pub(file) static fn isWrite(access : Access) : bool {
+        return match access {
+            Access::Read | Access::Sampled | Access::ImageRead => false,
+            _ => true,
+        };
     }
 
     /** A pipeline layout: set 0 as `setLayout` says, and `pushBytes` of push constants. */
@@ -233,12 +242,12 @@ pub(crate) class DeviceKernels {
         return self.entries[h.index as i64].pushBytes;
     }
 
-    /** How many buffers it has. */
-    pub(crate) fn bufferCount(self, h : KernelHandle) : i32 {
-        return self.entries[h.index as i64].buffers;
+    /** What it is given. */
+    pub(crate) fn shapeOf(self, h : KernelHandle) : BoundShape {
+        return self.entries[h.index as i64].shape;
     }
 
-    /** Whether it writes its buffer `binding`. */
+    /** Whether it writes what is at `binding`. */
     pub(crate) fn writes(self, h : KernelHandle, binding : i32) : bool {
         return ((self.entries[h.index as i64].writes >>> binding) & 1) != 0;
     }

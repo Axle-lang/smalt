@@ -52,6 +52,38 @@ pub struct BindingHandle {
     }
 }
 
+/** An image of a `GpuDevice`. */
+pub struct ImageHandle {
+    pub index : i32 = -1;
+    pub gen   : i32 = 0;
+
+    /** The handle that names no image. */
+    pub static fn none() : ImageHandle {
+        return ImageHandle { index: -1, gen: 0 };
+    }
+
+    /** Whether this names no image at all. */
+    pub fn isNone(self) : bool {
+        return self.index < 0;
+    }
+}
+
+/** A way to read images between their texels (`GpuDevice::sampler`). */
+pub struct SamplerHandle {
+    pub index : i32 = -1;
+    pub gen   : i32 = 0;
+
+    /** The handle that names no sampler. */
+    pub static fn none() : SamplerHandle {
+        return SamplerHandle { index: -1, gen: 0 };
+    }
+
+    /** Whether this names no sampler at all. */
+    pub fn isNone(self) : bool {
+        return self.index < 0;
+    }
+}
+
 /** Work that was submitted (`GpuDevice::submit`), to wait for or ask about. */
 pub struct GpuTicket {
     /** The submission's number: later work has a greater one. */

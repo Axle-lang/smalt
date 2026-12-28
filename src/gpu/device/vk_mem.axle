@@ -113,6 +113,29 @@ pub(crate) struct GpuImage {
     }
 }
 
+/** A view asked for: which part of which image, read as what. */
+pub(crate) struct ViewSpec {
+    /** The `VkImage`, and the `VkFormat`, `VkImageViewType` and aspect it is seen with. */
+    pub image    : i64;
+    pub format   : i32;
+    pub viewType : i32;
+    pub aspect   : i32;
+
+    /** The levels and layers in it: the first, and how many. */
+    pub mip    : i32 = 0;
+    pub mips   : i32 = 1;
+    pub layer  : i32 = 0;
+    pub layers : i32 = 1;
+
+    /** Whether `other` asks for the same. */
+    pub(crate) fn same(self, other : ViewSpec) : bool {
+        return self.image == other.image && self.format == other.format
+            && self.viewType == other.viewType && self.aspect == other.aspect
+            && self.mip == other.mip && self.mips == other.mips
+            && self.layer == other.layer && self.layers == other.layers;
+    }
+}
+
 /** Creation and destruction of buffers and images. */
 pub(crate) class VkMem {
     /**
@@ -272,8 +295,18 @@ pub(crate) class VkMem {
         info.mipLevels = mips;
         info.arrayLayers = layers;
         info.samples = samples;
-        info.tiling = VK_IMAGE_TILING_OPTIMAL;
         info.usage = usage;
+        return VkMem::makeImageOf(ctx, mut heap, info);
+    }
+
+    /** The image `info` describes — optimal tiling, one queue, no layout — in device-local memory. */
+    pub(crate) static fn makeImageOf(
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        described : VkImageCreateInfo
+    ) : GpuImage {
+        var info : VkImageCreateInfo = copy described;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         let r : i32 = ctx.table.createImage(ctx.device, info, Raw::at(ctx.scratch));
@@ -334,10 +367,22 @@ pub(crate) class VkMem {
         mips : i32,
         layers : i32
     ) : i64 {
+        return VkMem::makeViewOf(ctx, ViewSpec {
+            image: image,
+            format: format,
+            viewType: viewType,
+            aspect: aspect,
+            mips: mips,
+            layers: layers,
+        });
+    }
+
+    /** The view `spec` asks for, identity swizzle. 0 when it could not be made. */
+    pub(crate) static fn makeViewOf(ctx : VkContext, spec : ViewSpec) : i64 {
         var info : VkImageViewCreateInfo = VkInit::imageViewCreateInfo();
-        info.image = image;
-        info.viewType = viewType;
-        info.format = format;
+        info.image = spec.image;
+        info.viewType = spec.viewType;
+        info.format = spec.format;
         info.components = VkComponentMapping {
             r: VK_COMPONENT_SWIZZLE_IDENTITY,
             g: VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -345,11 +390,11 @@ pub(crate) class VkMem {
             a: VK_COMPONENT_SWIZZLE_IDENTITY,
         };
         info.subresourceRange = VkImageSubresourceRange {
-            aspectMask: aspect,
-            baseMipLevel: 0,
-            levelCount: mips,
-            baseArrayLayer: 0,
-            layerCount: layers,
+            aspectMask: spec.aspect,
+            baseMipLevel: spec.mip,
+            levelCount: spec.mips,
+            baseArrayLayer: spec.layer,
+            layerCount: spec.layers,
         };
         let r : i32 = ctx.table.createImageView(ctx.device, info, Raw::at(ctx.scratch));
         if (!VkErr::ok(r)) {
