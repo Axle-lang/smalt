@@ -78,23 +78,30 @@ check_no_os_import() {
 # file's own. Checked over the whole tree, ports included: a backend
 # reaching into another backend is the same mistake pointing the other way.
 check_no_platform_in_use() {
-    local root=$1 rc=0 dirs file own hits
+    local root=$1 dirs hits
     dirs=$(port_dirs "$root")
-    while IFS= read -r file; do
-        # The port directory this file itself lives in, if any. A backend
-        # naming its *own* private module is how a port is written; what
-        # this rule is about is a path that crosses — a portable file
-        # reaching into a port, or one port reaching into another.
-        own=$(printf '%s' "$file" | grep -oE "/($dirs)/" | head -1 | tr -d '/')
-        hits=$(grep -nE "^use .*::($dirs)::" "$file" 2>/dev/null \
-               | { if [ -n "$own" ]; then grep -vE "::$own::"; else cat; fi; })
-        if [ -n "$hits" ]; then
-            note "FAIL: $file names a port directory that is not its own:"
-            note "$hits"
-            rc=1
-        fi
-    done < <(find "$root/src" -name '*.axle' | sort)
-    return $rc
+    # One grep over the tree, then the lines whose port is the file's own are dropped. A
+    # backend naming its *own* private module is how a port is written; what this rule is
+    # about is a path that crosses — a portable file reaching into a port, or one port
+    # reaching into another.
+    hits=$(grep -rnE --include='*.axle' "^use .*::($dirs)::" "$root/src" \
+        | awk -v dirs="$dirs" '
+            {
+                text = $0
+                sub(/:[0-9]+:use .*/, "", text)
+                count = split(dirs, port, "|")
+                own = ""
+                for (i = 1; i <= count; i++)
+                    if (index(text, "/" port[i] "/")) own = port[i]
+                for (i = 1; i <= count; i++)
+                    if (port[i] != own && index($0, "::" port[i] "::")) { print; next }
+            }')
+    if [ -n "$hits" ]; then
+        note "FAIL: a use path names a port directory that is not the file's own:"
+        note "$hits"
+        return 1
+    fi
+    return 0
 }
 
 run_checks() {
