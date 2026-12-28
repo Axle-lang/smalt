@@ -1,0 +1,107 @@
+// compute_check — the GPU as a calculator: no window, no picture.
+//
+// Everything `GpuDevice` does, checked against the CPU:
+//
+//   * uploads, copies, fills and dispatches in the right order, with smalt's barriers, with a
+//     wait everywhere, and with the program's own; a hundred batches in flight; a dispatch
+//     whose size the GPU wrote;
+//   * random batches, equal to the CPU doing one thing after the other;
+//   * the nearest of thousands of 256-bit words, equal to the CPU's to the last bit;
+//   * a conjugate gradient in 64-bit floats that decides by itself when to stop;
+//   * mistakes, each refused with an error that says what it is;
+//   * thousands of buffers released while they are in use;
+//   * four threads sending work to one device.
+//
+//     compute_check [--gpu=N] [--vulkan-1.0] [--software-vulkan] [--validate]
+//
+// The exit code is the number of claims that failed; 0 is green. On a machine with no GPU it
+// says so and exits 0, unless a certain GPU or a software Vulkan was asked for.
+//
+// Kernels: `shaders/`, compiled into `src/kernels.axle` by `build_shaders.sh`.
+
+use smalt::{Cap, CapSet, Clock, GpuDevice, GpuError, GpuFault, GpuInfo};
+
+use crate::basics::Basics;
+use crate::gradient::Gradient;
+use crate::hamming::Hamming;
+use crate::lifetimes::Lifetimes;
+use crate::options::Options;
+use crate::refusals::Refusals;
+use crate::shuffle::Shuffle;
+use crate::threads::Threads;
+
+fn main() : i32 {
+    try {
+        list();
+        let gpu = new GpuDevice(Options::desc());
+        defer gpu.close();
+        return checkAll(mut gpu);
+    } catch e : GpuError {
+        println(e.message);
+        if (e.kind == GpuFault::Unavailable && !Options::namesGpu()) {
+            return 0;
+        }
+        return 1;
+    }
+}
+
+/** Print the machine's GPUs. */
+fn list() : void ! GpuError {
+    let all : GpuInfo[] = GpuDevice::list();
+    for (i of 0..all.length) {
+        let name : string = all[i].identity.name;
+        let caps : string = describe(all[i]);
+        println("GPU ${i}: ${name}:${caps}");
+    }
+}
+
+/** The capabilities of `info`, by name. */
+fn describe(info : GpuInfo) : string {
+    let known : Cap[] = [
+        Cap::Float64,
+        Cap::Int64,
+        Cap::Int16,
+        Cap::Timestamps,
+        Cap::FloatControls,
+        Cap::MemoryBudget,
+    ];
+    var text : string = "";
+    for (i of 0..known.length) {
+        if (info.caps.has(known[i])) {
+            let name : string = CapSet::nameOf(known[i]);
+            text = "${text} ${name}";
+        }
+    }
+    return text;
+}
+
+/** Every check on `gpu`; how many claims failed. */
+fn checkAll(mut gpu : GpuDevice) : i32 ! GpuError {
+    let clock = new Clock();
+    defer clock.close();
+    let name : string = gpu.identity().name;
+    println("using ${name}");
+    if (Options::has("--validate") && !gpu.isValidating()) {
+        println("the validation layer is not installed: nothing is validated");
+    }
+    println("basics");
+    var fails : i32 = Basics::run(mut gpu);
+    println("random batches");
+    fails += Shuffle::run(mut gpu);
+    println("nearest words");
+    fails += Hamming::run(mut gpu, mut clock);
+    println("conjugate gradient");
+    fails += Gradient::run(mut gpu);
+    println("refusals");
+    fails += Refusals::run(mut gpu);
+    println("lifetimes");
+    fails += Lifetimes::run(mut gpu);
+    println("threads");
+    fails += Threads::run(Options::desc());
+    if (fails == 0) {
+        println("compute_check: all assertions passed");
+    } else {
+        println("compute_check: ${fails} failed");
+    }
+    return fails;
+}

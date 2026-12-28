@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "gradient.glsl"
+// alpha = r.r / p.q, from the partial sums of p.q.
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer Partial { double partial[]; };
+layout(std430, set = 0, binding = 1) buffer State { Scalars s; };
+
+void main() {
+    double pq = 0.0lf;
+    for (int k = 0; k < (side * side + 63) / 64; k++) {
+        pq += partial[k];
+    }
+    s.alpha = s.rr / pq;
+}

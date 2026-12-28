@@ -1,0 +1,28 @@
+#version 450
+// For each 256-bit query, the nearest and the second nearest distance among the targets, and
+// which target the nearest is: the lowest numbered of those as near.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Queries { uint q[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Targets { uint t[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Found { ivec4 found[]; };
+layout(push_constant) uniform Push { uint queries; uint targets; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= queries) {
+        return;
+    }
+    ivec4 best = ivec4(-1, 257, 257, 0);
+    for (uint k = 0u; k < targets; k++) {
+        int d = 0;
+        for (uint w = 0u; w < 8u; w++) {
+            d += bitCount(q[i * 8u + w] ^ t[k * 8u + w]);
+        }
+        if (d < best.y) {
+            best = ivec4(int(k), d, best.y, 0);
+        } else if (d < best.z) {
+            best.z = d;
+        }
+    }
+    found[i] = best;
+}

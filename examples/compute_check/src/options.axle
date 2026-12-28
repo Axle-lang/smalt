@@ -1,0 +1,60 @@
+// options — the command line.
+
+use std::sys::process::{argAt, argc};
+
+use smalt::{GpuDesc, GpuVersion};
+
+/** GPUs that can be named: more than a machine has. */
+const OPTIONS_GPUS : i32 = 100;
+
+/** What was asked for. */
+pub(crate) class Options {
+    /** Whether `flag` is on the command line. */
+    pub(crate) static fn has(flag : string) : bool {
+        return Options::find(flag) > 0;
+    }
+
+    /** Whether the GPU to use was named: not finding it is then a failure. */
+    pub(crate) static fn namesGpu() : bool {
+        return Options::gpuIndex() >= 0 || Options::has("--software-vulkan");
+    }
+
+    /** Where `flag` is on the command line, or -1. */
+    static fn find(flag : string) : i32 {
+        for (i of 1..argc()) {
+            try {
+                if (argAt(i) == flag) {
+                    return i;
+                }
+            } catch e : IndexOutOfBoundsException {
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    /** The GPU `--gpu=N` names, or -1. */
+    static fn gpuIndex() : i32 {
+        for (i of 0..OPTIONS_GPUS) {
+            if (Options::has("--gpu=${i}")) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The device to open. */
+    pub(crate) static fn desc() : GpuDesc {
+        var version : GpuVersion = GpuVersion::V1_2;
+        if (Options::has("--vulkan-1.0")) {
+            version = GpuVersion::V1_0;
+        }
+        return GpuDesc {
+            appName: "compute_check",
+            index: Options::gpuIndex(),
+            software: Options::has("--software-vulkan"),
+            validation: Options::has("--validate"),
+            maxVersion: version,
+        };
+    }
+}

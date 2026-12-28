@@ -1,0 +1,27 @@
+// timing — what a batch's marks say, printed.
+
+use smalt::{Cap, GpuBatch, GpuDevice, GpuError, GpuTicket, GpuTime};
+
+/** Marks, where the GPU has them. */
+pub(crate) class Timing {
+    /** Add a mark when `timed`. */
+    pub(crate) static fn mark(mut batch : GpuBatch, timed : bool, name : string) : void {
+        if (timed) {
+            batch.mark(name);
+        }
+    }
+
+    /** Print how long each part of the batch of `ticket` took. */
+    pub(crate) static fn print(mut gpu : GpuDevice, ticket : GpuTicket) : void ! GpuError {
+        if (!gpu.has(Cap::Timestamps)) {
+            println("  this GPU has no timestamps");
+            return;
+        }
+        let times : GpuTime[] = gpu.times(ticket);
+        for (i of 1..times.length) {
+            let name : string = times[i].name;
+            let ms : f64 = ((times[i].ns - times[i - 1].ns) as f64) / 1000000.0;
+            println("  the GPU, ${name}: ${ms} ms");
+        }
+    }
+}

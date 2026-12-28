@@ -1,0 +1,100 @@
+// words — arrays on their way to the GPU and back.
+
+use smalt::{BufferDesc, BufferHandle, BufferMemory, GpuBatch, GpuDevice, GpuError, GpuTicket, Mem};
+
+/** How long anything here may take, in milliseconds. */
+pub(crate) const PATIENCE : i32 = 20000;
+
+/** A block of memory whose words a check reads and writes by number. */
+pub(crate) class Words : Closeable {
+    pub(crate) at    : i64;
+    pub(crate) bytes : i64;
+
+    /** `bytes` zeroed bytes. */
+    constructor(bytes : i64) {
+        self.at = Mem::takeZeroed(bytes);
+        self.bytes = bytes;
+    }
+
+    /** 32-bit word `i`. */
+    pub(crate) fn int(self, i : i64) : i32 {
+        return Mem::dwordAt(self.at, i * 4);
+    }
+
+    /** Set it. */
+    pub(crate) fn setInt(mut self, i : i64, v : i32) : void {
+        Mem::putDword(self.at, i * 4, v);
+    }
+
+    /** 64-bit float `i`. */
+    pub(crate) fn real(self, i : i64) : f64 {
+        return Mem::realOf(self.at, i);
+    }
+
+    /** Set it. */
+    pub(crate) fn setReal(mut self, i : i64, v : f64) : void {
+        Mem::putRealOf(self.at, i, v);
+    }
+
+    /** Whether `other` holds the same bytes. */
+    pub(crate) fn same(self, other : Words) : bool {
+        if (self.bytes != other.bytes) {
+            return false;
+        }
+        for (i of 0..(self.bytes / 4)) {
+            if (self.int(i) != other.int(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Free it. */
+    pub(crate) fn close(mut self) : void {
+        Mem::release(self.at);
+        self.at = 0;
+    }
+}
+
+/** Work with `gpu` that every check needs. */
+pub(crate) class Bench {
+    /** A buffer in the GPU's memory. */
+    pub(crate) static fn deviceBuffer(mut gpu : GpuDevice, bytes : i64) : BufferHandle ! GpuError {
+        return gpu.buffer(BufferDesc { bytes: bytes });
+    }
+
+    /** Send `batch` and wait for it. */
+    pub(crate) static fn finish(mut gpu : GpuDevice, batch : GpuBatch) : GpuTicket ! GpuError {
+        let ticket : GpuTicket = gpu.submit(batch);
+        if (!gpu.wait(ticket, PATIENCE)) {
+            println("  the GPU took more than ${PATIENCE} ms");
+        }
+        return ticket;
+    }
+
+    /** Copy the start of `source` into `into`. */
+    pub(crate) static fn fetch(
+        mut gpu : GpuDevice,
+        source : BufferHandle,
+        into : Words
+    ) : void ! GpuError {
+        let back : BufferHandle = gpu.buffer(BufferDesc {
+            bytes: into.bytes,
+            memory: BufferMemory::Readback,
+        });
+        let batch = new GpuBatch();
+        batch.copy(source, 0, back, 0, into.bytes);
+        Bench::finish(mut gpu, batch);
+        gpu.read(back, 0, into.at, into.bytes);
+        gpu.releaseBuffer(back);
+    }
+
+    /** Print what is claimed when it is false; 1 then, else 0. */
+    pub(crate) static fn expect(ok : bool, what : string) : i32 {
+        if (ok) {
+            return 0;
+        }
+        println("  FAILED: ${what}");
+        return 1;
+    }
+}
