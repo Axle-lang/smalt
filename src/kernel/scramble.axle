@@ -1,0 +1,26 @@
+// scramble — numbers that look random and are the same on every run.
+//
+// For seeds and for tests; nothing here keeps a secret.
+
+/** What xorshift64 makes of `x`: 0 for 0, else a number that is not 0. It cannot overflow. */
+pub(crate) fn scramble(x : i64) : i64 {
+    let a : i64 = x ^ (x << 13);
+    let b : i64 = a ^ (a >>> 7);
+    return b ^ (b << 17);
+}
+
+/** A sequence of such numbers. */
+pub(crate) class Dice {
+    state : i64;
+
+    /** The sequence that starts from `seed`. */
+    constructor(seed : i64) {
+        self.state = seed | 1;
+    }
+
+    /** The next one, in 0..`below`; `below` is at most 2^30. */
+    pub(crate) fn roll(mut self, below : i64) : i64 {
+        self.state = scramble(self.state);
+        return (self.state & 0x3FFFFFFF) % below;
+    }
+}

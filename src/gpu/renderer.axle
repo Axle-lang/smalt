@@ -90,7 +90,6 @@ use crate::gpu::soft::backend_soft::SoftBackend;
 use crate::gpu::vk::vk_backend::VkBackend;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
-use crate::platform::sys_clock::SysClock;
 use crate::render::frame::Frame;
 use crate::video::window::Window;
 
@@ -141,7 +140,7 @@ pub class Renderer : Closeable {
         // own. What a backend needs for itself (the GPU's overlay) is its own business.
         let meshSlots : i32 = desc.maxMeshes.max(1);
         let textureSlots : i32 = desc.maxTextures.max(0) + 1;
-        let seed : i32 = Renderer::handleSeed(win);
+        let seed : i32 = HandleTable::freshSeed(Raw::addr(win.sys.handle()));
         self.meshes = new HandleTable(meshSlots, seed);
         self.textures = new HandleTable(textureSlots, seed ^ 0x5A5A5A);
         self.shaders = new HandleTable(RENDERER_SHADERS, seed ^ 0x3C3C3C);
@@ -199,22 +198,6 @@ pub class Renderer : Closeable {
                 mipmaps: false,
             });
         }
-    }
-
-    /**
-     * Where this renderer's handle generations start: the clock at start-up mixed with
-     * the window, so two renderers — the one `isLost` retired and the one that replaced
-     * it — almost never number a slot alike. Positive and far from the wrap.
-     */
-    pub(file) static fn handleSeed(win : Window) : i32 {
-        let clock = new SysClock();
-        defer clock.close();
-        // xorshift64: shifts and exclusive-ors only, so nothing here can overflow.
-        var x : i64 = clock.counter() ^ (Raw::addr(win.sys.handle()) << 7) ^ 1;
-        x = x ^ (x << 13);
-        x = x ^ (x >>> 7);
-        x = x ^ (x << 17);
-        return ((x & 0x3FFFFFFF) as i32) | 1;
     }
 
     /** Take ownership of the chosen backend. */

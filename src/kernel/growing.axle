@@ -1,0 +1,21 @@
+// growing — arrays that get longer when they have to.
+//
+// A device's tables start empty and double: a program with ten buffers does not pay for the
+// thousands it could have, and one with thousands copies each entry about once in all.
+
+/** Entries a table gets the first time. */
+const GROWING_FIRST : i64 = 64;
+
+/** The length an array of `length` gets so that entry `index` is in it. */
+pub(crate) fn longerLength(length : i64, index : i64) : i64 {
+    return (index + 1).max(length * 2).max(GROWING_FIRST);
+}
+
+/** A longer copy of `old`, in which entry `index` exists. New entries are all zero bits. */
+pub(crate) fn longerArray<T>(old : T[], index : i64) : T[] {
+    let grown : T[] = new T[longerLength(old.length, index)];
+    for (i of 0..old.length) {
+        grown[i] = old[i];
+    }
+    return grown;
+}

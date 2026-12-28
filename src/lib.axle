@@ -53,7 +53,7 @@ use crate::gpu::vk::{spirv, vk_frame, vk_frame_slots, vk_backend, vk_check};
 use crate::gpu::vk::{vk_pipelines, vk_textures, vk_meshes, vk_overlay};
 use crate::gpu::vk::{vk_targets, vk_shaders, vk_uploads, vk_readback, vk_msaa};
 use crate::io::{file, fmt, bmp, folder, sys_dir};
-use crate::kernel::{raw, blob, mem, store, codec};
+use crate::kernel::{raw, blob, mem, store, codec, growing, scramble};
 use crate::platform::audio_format;
 use crate::platform::{sys_clock, sys_app, sys_screen, sys_blit, sys_audio, sys_gpu_loader};
 use crate::render::color;
