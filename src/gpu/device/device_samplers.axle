@@ -18,20 +18,27 @@ use crate::sys::vk::vk_types::{VkInit, VkSamplerCreateInfo};
 /** A level no image has: a sampler reaches them all. */
 const SAMPLER_LAST_LOD : f64 = 1000.0;
 
+/** A sampler and what is known of it. */
+struct SamplerEntry {
+    /** The `VkSampler`; 0 for one that is not there. */
+    pub sampler : i64 = 0;
+
+    /** Whether it mixes texels. */
+    pub mixes : bool = false;
+}
+
 /** The samplers. */
 pub(crate) class DeviceSamplers {
     /** Samplers a device can have at once: Vulkan promises 4000. */
     pub static MAX : i32 = 2048;
 
-    table : HandleTable;
-
-    /** The `VkSampler`s; 0 for one that is not there. */
-    entries : i64[];
+    table   : HandleTable;
+    entries : SamplerEntry[];
 
     /** None; the handles' generations start at `seed`. */
     constructor(seed : i32) {
         self.table = new HandleTable(DeviceSamplers::MAX, seed);
-        self.entries = new i64[0];
+        self.entries = new SamplerEntry[0];
     }
 
     /** The sampler of `desc`. */
@@ -45,9 +52,12 @@ pub(crate) class DeviceSamplers {
         let index : i32 = self.table.acquire(0);
         let i : i64 = index as i64;
         if (i >= self.entries.length) {
-            self.entries = longerArray<i64>(self.entries, i);
+            self.entries = longerArray<SamplerEntry>(self.entries, i);
         }
-        self.entries[i] = Mem::qwordAt(ctx.scratch, 0);
+        self.entries[i] = SamplerEntry {
+            sampler: Mem::qwordAt(ctx.scratch, 0),
+            mixes: !desc.nearest,
+        };
         return SamplerHandle { index: index, gen: self.table.generation(index) };
     }
 
@@ -88,7 +98,12 @@ pub(crate) class DeviceSamplers {
 
     /** The `VkSampler` of `h`, which must be held. */
     pub(crate) fn at(self, h : SamplerHandle) : i64 {
-        return self.entries[h.index as i64];
+        return self.entries[h.index as i64].sampler;
+    }
+
+    /** Whether `h` answers with a mix of texels. */
+    pub(crate) fn mixes(self, h : SamplerHandle) : bool {
+        return self.entries[h.index as i64].mixes;
     }
 
     /** Let `h` go; it is destroyed when the submissions before `serial` are over. */
@@ -100,16 +115,16 @@ pub(crate) class DeviceSamplers {
     ) : void {
         if (self.table.release(h.index, h.gen) != -1) {
             grave.burySampler(self.at(h), serial);
-            self.entries[h.index as i64] = 0;
+            self.entries[h.index as i64].sampler = 0;
         }
     }
 
     /** Destroy them all: teardown, on an idle device. */
     pub(crate) fn destroyAll(mut self, ctx : VkContext) : void {
         for (i of 0..self.entries.length) {
-            if (self.entries[i] != 0) {
-                ctx.table.destroySampler(ctx.device, self.entries[i]);
-                self.entries[i] = 0;
+            if (self.entries[i].sampler != 0) {
+                ctx.table.destroySampler(ctx.device, self.entries[i].sampler);
+                self.entries[i].sampler = 0;
             }
         }
     }

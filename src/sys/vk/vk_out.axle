@@ -223,6 +223,9 @@ pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_COMPUTE_AND_GRA
 /** `offsetof(VkPhysicalDeviceProperties, limits.timestampPeriod)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_PERIOD : i64 = 720;
 
+/** `offsetof(VkPhysicalDeviceFeatures, shaderStorageImageExtendedFormats)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_SHADER_STORAGE_IMAGE_EXTENDED_FORMATS : i64 = 116;
+
 /** `offsetof(VkPhysicalDeviceFeatures, shaderFloat64)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64 : i64 = 156;
 

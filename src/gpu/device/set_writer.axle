@@ -42,11 +42,7 @@ pub(crate) class SetWriter {
         for (i of 0..list.length) {
             let one : Bound = list[i];
             if (one.kind == BoundKind::Buffer) {
-                whole[i] = VkDescriptorBufferInfo {
-                    buffer: buffers.at(one.buffer).buffer,
-                    offset: 0,
-                    range: VK_WHOLE_SIZE,
-                };
+                whole[i] = SetWriter::bufferInfo(buffers, one);
             } else {
                 seen[i] = SetWriter::imageInfo(ctx, mut images, samplers, one);
             }
@@ -59,14 +55,19 @@ pub(crate) class SetWriter {
             writes[i].pImageInfo = VkAddr::descriptorImageInfoAt(seen, i);
         }
         if (list.length > 0) {
-            ctx.table.updateDescriptorSets(
-                ctx.device,
-                list.length as i32,
-                VkAddr::writeDescriptorSet(writes),
-                0,
-                Raw::nil()
-            );
+            let count : i32 = list.length as i32;
+            let all : ptr = VkAddr::writeDescriptorSet(writes);
+            ctx.table.updateDescriptorSets(ctx.device, count, all, 0, Raw::nil());
         }
+    }
+
+    /** All of the buffer of `one`. */
+    pub(file) static fn bufferInfo(buffers : DeviceBuffers, one : Bound) : VkDescriptorBufferInfo {
+        return VkDescriptorBufferInfo {
+            buffer: buffers.at(one.buffer).buffer,
+            offset: 0,
+            range: VK_WHOLE_SIZE,
+        };
     }
 
     /** The view, sampler and layout of `one`, an image. */

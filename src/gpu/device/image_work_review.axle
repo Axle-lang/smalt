@@ -1,0 +1,162 @@
+// image_work_review — can this command on an image be run?
+//
+// The part of `batch_review` that is about images.
+
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_batch::{BatchOp, OpKind};
+use crate::gpu::device::gpu_caps::Cap;
+use crate::gpu::device::gpu_handles::{BufferHandle, ImageHandle};
+use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::image_desc::ImageDesc;
+use crate::gpu::device::image_format::ImageFormats;
+use crate::gpu::device::image_part::ImagePart;
+
+/** Looks commands on images over. */
+pub(crate) class ImageWorkReview {
+    /** What is wrong with `op`, a command on images, or "". */
+    pub(crate) static fn look(op : BatchOp, objects : DeviceObjects, info : GpuInfo) : string {
+        return match op.kind {
+            OpKind::ImageUpload => ImageWorkReview::upload(op, objects, info),
+            OpKind::ImageFill => ImageWorkReview::withBuffer(
+                op.part,
+                op.source,
+                op.from,
+                objects,
+                info
+            ),
+            OpKind::ImageRead => ImageWorkReview::withBuffer(
+                op.part,
+                op.target,
+                op.at,
+                objects,
+                info
+            ),
+            OpKind::ImageCopy => ImageWorkReview::copy(op, objects),
+            OpKind::ImageClear => ImageWorkReview::clear(op, objects),
+            _ => ImageWorkReview::shrink(op, objects, info),
+        };
+    }
+
+    /** Whether `h` is there. */
+    pub(file) static fn image(h : ImageHandle, objects : DeviceObjects) : string {
+        if (!objects.images.holds(h)) {
+            return "the image was released, or never was";
+        }
+        return "";
+    }
+
+    /** Whether `part` is there, in an image that can be copied. */
+    pub(file) static fn part(part : ImagePart, objects : DeviceObjects) : string {
+        let gone : string = ImageWorkReview::image(part.image, objects);
+        if (gone.byteLength != 0) {
+            return gone;
+        }
+        let desc : ImageDesc = objects.images.descOf(part.image);
+        if (part.mip < 0 || part.mip >= desc.mips || part.layer < 0 || part.layer >= desc.layers) {
+            return "the image has no level ${part.mip} of layer ${part.layer}";
+        }
+        if (desc.samples != 1) {
+            return "an image with several samples a texel is not copied: resolve it first";
+        }
+        return "";
+    }
+
+    /** `part`, for a copy to or from a buffer: depth goes through the queue that draws. */
+    pub(file) static fn copied(part : ImagePart, objects : DeviceObjects, info : GpuInfo) : string {
+        let found : string = ImageWorkReview::part(part, objects);
+        if (found.byteLength != 0) {
+            return found;
+        }
+        if (ImageFormats::isDepth(objects.images.descOf(part.image).format)
+            && !info.caps.has(Cap::Draw)) {
+            return "the GPU lacks Draw";
+        }
+        return "";
+    }
+
+    /** The part, and as many bytes as it has. */
+    pub(file) static fn upload(op : BatchOp, objects : DeviceObjects, info : GpuInfo) : string {
+        let found : string = ImageWorkReview::copied(op.part, objects, info);
+        if (found.byteLength != 0) {
+            return found;
+        }
+        let bytes : i64 = objects.images.descOf(op.part.image).bytesAt(op.part.mip);
+        if (op.bytes != bytes) {
+            return "the level has ${bytes} bytes and is given ${op.bytes}";
+        }
+        return "";
+    }
+
+    /** The part, and its bytes at `at` of `buffer`. */
+    pub(file) static fn withBuffer(
+        part : ImagePart,
+        buffer : BufferHandle,
+        at : i64,
+        objects : DeviceObjects,
+        info : GpuInfo
+    ) : string {
+        let found : string = ImageWorkReview::copied(part, objects, info);
+        if (found.byteLength != 0) {
+            return found;
+        }
+        let desc : ImageDesc = objects.images.descOf(part.image);
+        let step : i64 = ImageFormats::texelBytes(desc.format).max(4) as i64;
+        if (at % step != 0) {
+            return "the offset in the buffer is not a multiple of ${step}";
+        }
+        return objects.buffers.rangeProblem(buffer, at, desc.bytesAt(part.mip));
+    }
+
+    /** Two parts of the same size and format, and not the same one. */
+    pub(file) static fn copy(op : BatchOp, objects : DeviceObjects) : string {
+        let source : string = ImageWorkReview::part(op.sourcePart, objects);
+        if (source.byteLength != 0) {
+            return source;
+        }
+        let target : string = ImageWorkReview::part(op.part, objects);
+        if (target.byteLength != 0) {
+            return target;
+        }
+        let a : ImageDesc = objects.images.descOf(op.sourcePart.image);
+        let b : ImageDesc = objects.images.descOf(op.part.image);
+        let m : i32 = op.sourcePart.mip;
+        let n : i32 = op.part.mip;
+        if (a.format != b.format || a.widthAt(m) != b.widthAt(n) || a.heightAt(m) != b.heightAt(n)
+            || a.depthAt(m) != b.depthAt(n)) {
+            return "the two levels are not of the same format and size";
+        }
+        if (op.sourcePart.image.index == op.part.image.index && m == n
+            && op.sourcePart.layer == op.part.layer) {
+            return "a level is copied onto itself";
+        }
+        return "";
+    }
+
+    /** An image of colours that are not whole numbers. */
+    pub(file) static fn clear(op : BatchOp, objects : DeviceObjects) : string {
+        let gone : string = ImageWorkReview::image(op.part.image, objects);
+        if (gone.byteLength != 0) {
+            return gone;
+        }
+        let desc : ImageDesc = objects.images.descOf(op.part.image);
+        if (ImageFormats::isDepth(desc.format) || ImageFormats::isWhole(desc.format)) {
+            return "only colours that are not whole numbers are cleared";
+        }
+        return "";
+    }
+
+    /** An image whose format the GPU can average. */
+    pub(file) static fn shrink(op : BatchOp, objects : DeviceObjects, info : GpuInfo) : string {
+        let gone : string = ImageWorkReview::image(op.part.image, objects);
+        if (gone.byteLength != 0) {
+            return gone;
+        }
+        if (!info.caps.has(Cap::Draw)) {
+            return "the GPU lacks Draw";
+        }
+        if (!objects.images.canShrink(op.part.image)) {
+            return "the GPU does not average this format";
+        }
+        return "";
+    }
+}

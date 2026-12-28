@@ -93,6 +93,7 @@ pub(crate) class GpuLanes {
         return bits;
     }
 
+    /** The `VkPipelineStageFlags` of `lane`. */
     pub(file) static fn stageOf(lane : i32) : i32 {
         return match lane {
             0 => VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -109,6 +110,7 @@ pub(crate) class GpuLanes {
         };
     }
 
+    /** The `VkAccessFlags` of what `lane` reads. */
     pub(file) static fn readOf(lane : i32) : i32 {
         return match lane {
             1 => VK_ACCESS_TRANSFER_READ_BIT,

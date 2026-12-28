@@ -38,7 +38,8 @@ use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
     VK_COMPONENT_SWIZZLE_IDENTITY, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
     VK_IMAGE_TYPE_2D, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE
 };
 use crate::sys::vk::vk_out::{
     VKO_MEMORY_REQUIREMENTS_ALIGNMENT, VKO_MEMORY_REQUIREMENTS_MEMORY_TYPE_BITS,
@@ -60,7 +61,7 @@ pub(crate) enum MemUse as i8 {
     /** Written by the CPU, read by the GPU every frame: mapped, device-local if it can be. */
     Stream = 1,
 
-    /** Written by the CPU, read once by a copy: mapped, kept out of device-local memory if it can be. */
+    /** Written by the CPU, read once by a copy: mapped, and off the GPU if it can be. */
     Staging = 2,
 
     /** Written by the GPU, read by the CPU: mapped, cached if it can be. */
@@ -141,8 +142,8 @@ pub(crate) class VkMem {
     /**
      * A buffer of `size` bytes for `usage`, in the memory `kind` calls for.
      *
-     * Every kind but `Device` is mapped and coherent (see the module header). `GpuBuffer::none()` when the driver, the heap or
-     * the address space is out.
+     * Every kind but `Device` is mapped and coherent (see the module header).
+     * `GpuBuffer::none()` when the driver, the heap or the address space is out.
      */
     pub(crate) static fn makeBuffer(
         ctx : VkContext,
@@ -154,38 +155,51 @@ pub(crate) class VkMem {
         if (size <= 0) {
             return GpuBuffer::none();
         }
+        let buffer : i64 = VkMem::emptyBuffer(ctx, size, usage);
+        if (buffer == 0) {
+            return GpuBuffer::none();
+        }
+        let alloc : HeapAlloc = VkMem::backBuffer(ctx, mut heap, buffer, kind);
+        if (alloc.isNone()) {
+            ctx.table.destroyBuffer(ctx.device, buffer);
+            return GpuBuffer::none();
+        }
+        return GpuBuffer { buffer: buffer, alloc: alloc, size: size };
+    }
+
+    /** A `VkBuffer` with no memory behind it yet; 0 on failure. */
+    pub(file) static fn emptyBuffer(ctx : VkContext, size : i64, usage : i32) : i64 {
         var info : VkBufferCreateInfo = VkInit::bufferCreateInfo();
         info.size = size;
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        var r : i32 = ctx.table.createBuffer(ctx.device, info, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return GpuBuffer::none();
-        }
-        let buffer : i64 = Mem::qwordAt(ctx.scratch, 0);
+        let r : i32 = ctx.table.createBuffer(ctx.device, info, Raw::at(ctx.scratch));
+        return VkErr::ok(r) ? Mem::qwordAt(ctx.scratch, 0) : 0;
+    }
+
+    /** Give `buffer` the memory it asks for, of `kind`: what it was given, or none. */
+    pub(file) static fn backBuffer(
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        buffer : i64,
+        kind : MemUse
+    ) : HeapAlloc {
         let req : i64 = ctx.scratch + CTX_SCRATCH_REQUIREMENTS;
         ctx.table.getBufferMemoryRequirements(ctx.device, buffer, Raw::at(req));
         let need : i64 = Mem::qwordAt(req, VKO_MEMORY_REQUIREMENTS_SIZE);
         let align : i64 = Mem::qwordAt(req, VKO_MEMORY_REQUIREMENTS_ALIGNMENT);
         let bits : i32 = Mem::dwordAt(req, VKO_MEMORY_REQUIREMENTS_MEMORY_TYPE_BITS);
-
         let alloc : HeapAlloc = VkMem::bufferMemory(ctx, mut heap, kind, bits, need, align);
         if (alloc.isNone()) {
-            ctx.table.destroyBuffer(ctx.device, buffer);
-            return GpuBuffer::none();
+            return alloc;
         }
-        r = ctx.table.bindBufferMemory(
-            ctx.device,
-            buffer,
-            VkMem::memoryOf(heap, alloc),
-            alloc.offset
-        );
+        let memory : i64 = VkMem::memoryOf(heap, alloc);
+        let r : i32 = ctx.table.bindBufferMemory(ctx.device, buffer, memory, alloc.offset);
         if (!VkErr::ok(r)) {
-            ctx.table.destroyBuffer(ctx.device, buffer);
             heap.release(ctx, alloc);
-            return GpuBuffer::none();
+            return HeapAlloc::none();
         }
-        return GpuBuffer { buffer: buffer, alloc: alloc, size: size };
+        return alloc;
     }
 
     /** Memory of a type in `bits` for a buffer of `kind`; none when there is none left. */
@@ -299,7 +313,7 @@ pub(crate) class VkMem {
         return VkMem::makeImageOf(ctx, mut heap, info);
     }
 
-    /** The image `info` describes — optimal tiling, one queue, no layout — in device-local memory. */
+    /** The image `info` describes (optimal tiling, one queue, no layout), on the GPU. */
     pub(crate) static fn makeImageOf(
         ctx : VkContext,
         mut heap : GpuHeap,

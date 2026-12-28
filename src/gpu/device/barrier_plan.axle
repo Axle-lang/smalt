@@ -289,13 +289,9 @@ pub(crate) class BarrierPlan {
         if (b.isNone()) {
             return;
         }
-        for (from of 0..LANES) {
-            if (GpuLanes::has(b.from, from)) {
-                for (to of 0..LANES) {
-                    if (GpuLanes::has(b.to, to)) {
-                        self.ordered[(from * LANES + to) as i64] = self.now;
-                    }
-                }
+        for (pair of 0..(LANES * LANES)) {
+            if (GpuLanes::has(b.from, pair / LANES) && GpuLanes::has(b.to, pair % LANES)) {
+                self.ordered[pair as i64] = self.now;
             }
         }
     }

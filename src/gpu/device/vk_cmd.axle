@@ -75,7 +75,7 @@ pub(crate) class VkCmd {
         return self.pool != 0;
     }
 
-    /** Allocate `count` primary command buffers into the block at `out` (8 bytes each); whether it worked. */
+    /** Put `count` new primary command buffers, 8 bytes each, at `out`; whether it worked. */
     pub(crate) fn allocate(self, ctx : VkContext, count : i32, out : i64) : bool {
         var info : VkCommandBufferAllocateInfo = VkInit::commandBufferAllocateInfo();
         info.commandPool = self.pool;

@@ -91,7 +91,7 @@ pub(crate) class BarrierCheck {
         }
     }
 
-    /** The barriers a batch gets in which each letter is a command (see `GpuCheck::barrierCount`). */
+    /** The barriers of a batch whose commands are letters (see `GpuCheck::barrierCount`). */
     pub(crate) static fn countFor(script : string) : i32 {
         let plan = new BarrierPlan();
         plan.start();

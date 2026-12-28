@@ -28,8 +28,21 @@ pub(crate) class BindingReview {
             if (found.byteLength != 0) {
                 return "binding ${i}: ${found}";
             }
+            if (BindingReview::twoLayouts(list, i)) {
+                return "binding ${i}: a level is both sampled and stored (Bound.sampledAt)";
+            }
         }
         return "";
+    }
+
+    /** Whether binding `i` needs a level in another layout than one before it does. */
+    pub(file) static fn twoLayouts(list : Bound[], i : i64) : bool {
+        for (k of 0..i) {
+            if (list[k].kind != list[i].kind && list[k].touches(list[i].image, list[i].mip)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** How many of `list` are of `kind`. */
@@ -61,6 +74,10 @@ pub(crate) class BindingReview {
         }
         if (one.kind == BoundKind::Stored && !desc.storage) {
             return "the image was not made with ImageDesc.storage";
+        }
+        if (one.kind == BoundKind::Sampled && objects.samplers.mixes(one.sampler)
+            && !objects.images.canMix(one.image)) {
+            return "the GPU does not mix texels of this format (SamplingDesc.nearest)";
         }
         return "";
     }

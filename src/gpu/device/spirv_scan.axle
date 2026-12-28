@@ -26,6 +26,8 @@ const SPIRV_CAP_SHADER : i32 = 1;
 const SPIRV_CAP_FLOAT64 : i32 = 10;
 const SPIRV_CAP_INT64 : i32 = 11;
 const SPIRV_CAP_INT16 : i32 = 22;
+const SPIRV_CAP_STORAGE_FORMATS : i32 = 49;
+const SPIRV_CAP_IMAGE_QUERY : i32 = 50;
 
 /** `DenormPreserve` to `RoundingModeRTZ`: what `SPV_KHR_float_controls` adds. */
 const SPIRV_CAP_FLOATS_FIRST : i32 = 4464;
@@ -37,7 +39,7 @@ const SPIRV_GL_COMPUTE : i32 = 5;
 
 /** Looks at a module's words. */
 pub(crate) class SpirvScan {
-    /** Why `code`, of `bytes` bytes, is not a module Vulkan `version` takes; "" when it looks like one. */
+    /** Why `code`, of `bytes` bytes, is no module for Vulkan `version`; "" when it looks right. */
     pub(crate) static fn problem(code : i32[], bytes : i64, version : i32) : string {
         if (bytes % 4 != 0 || bytes / 4 > code.length || bytes / 4 <= SPIRV_HEADER_WORDS) {
             return "the size is not that of a SPIR-V module, or is more than the words given";
@@ -118,7 +120,8 @@ pub(crate) class SpirvScan {
      * "". One this layer knows nothing of is never on.
      */
     pub(file) static fn check(declared : i32, caps : CapSet) : string {
-        if (declared == SPIRV_CAP_MATRIX || declared == SPIRV_CAP_SHADER) {
+        if (declared == SPIRV_CAP_MATRIX || declared == SPIRV_CAP_SHADER
+            || declared == SPIRV_CAP_IMAGE_QUERY) {
             return "";
         }
         if (declared == SPIRV_CAP_FLOAT64) {
@@ -129,6 +132,9 @@ pub(crate) class SpirvScan {
         }
         if (declared == SPIRV_CAP_INT16) {
             return caps.lacking([Cap::Int16]);
+        }
+        if (declared == SPIRV_CAP_STORAGE_FORMATS) {
+            return caps.lacking([Cap::StorageFormats]);
         }
         if (declared >= SPIRV_CAP_FLOATS_FIRST && declared <= SPIRV_CAP_FLOATS_LAST) {
             return caps.lacking([Cap::FloatControls]);

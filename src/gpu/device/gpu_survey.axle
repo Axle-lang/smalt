@@ -11,7 +11,7 @@ use crate::gpu::device::device_extensions::DeviceExtensions;
 use crate::gpu::device::gpu_caps::{Cap, CapSet};
 use crate::gpu::device::gpu_desc::GpuDesc;
 use crate::gpu::device::gpu_limits::{GpuIdentity, GpuLimits};
-use crate::gpu::device::vk_adapter::{QueueFilter, VkAdapter};
+use crate::gpu::device::vk_adapter::{FlagFilter, QueueFilter, VkAdapter};
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_features::{FeatureWish, VkFeatures};
 use crate::kernel::mem::Mem;
@@ -46,7 +46,7 @@ pub(crate) class GpuSurvey : QueueFilter {
     index : i32;
 
     /** Why the last GPU looked at would not do. */
-    reason : string = "vulkan: no GPU that computes (a software Vulkan is ignored unless GpuDesc.software is set)";
+    reason : string = "vulkan: no GPU that computes (GpuDesc.software admits a software Vulkan)";
 
     /** Whether a GPU was passed over for want of a capability. */
     pub(crate) lacked : bool = false;
@@ -85,7 +85,7 @@ pub(crate) class GpuSurvey : QueueFilter {
         return 0;
     }
 
-    /** 2 for a family that computes and draws, 1 for one that computes, 0 when the GPU will not do. */
+    /** 2 for a family that computes and draws, 1 for one that computes, 0 for no use. */
     pub(crate) fn score(mut self, physical : i64, family : i32, flags : i32) : i32 {
         let i : i64 = self.indexOf(physical);
         if ((flags & VK_QUEUE_COMPUTE_BIT) == 0 || (self.index >= 0 && self.index as i64 != i)) {
@@ -126,29 +126,31 @@ pub(crate) class GpuSurvey : QueueFilter {
             props,
             VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_COMPUTE_AND_GRAPHICS
         );
-        var caps : CapSet = GpuSurvey::featureCaps(ctx, physical).with(
-            Cap::Timestamps,
-            timed != 0
-        );
+        var caps : CapSet = GpuSurvey::featureCaps(ctx, physical)
+            .with(Cap::Timestamps, timed != 0)
+            .with(Cap::Draw, GpuSurvey::draws(ctx, physical));
         // What the extensions give is asked about with queries of Vulkan 1.1.
         if (ctx.version.min(identity.api) >= VK_API_VERSION_1_1 && probe.has11()) {
             caps = DeviceExtensions::addTo(caps, probe, physical);
         }
-        return GpuInfo {
-            limits: GpuLimits::from(props),
-            caps: caps,
-            identity: identity,
-        };
+        return GpuInfo { limits: GpuLimits::from(props), caps: caps, identity: identity };
+    }
+
+    /** Whether one queue of `physical` both computes and draws. */
+    pub(file) static fn draws(ctx : VkContext, physical : i64) : bool ! PlatformError {
+        let both = new FlagFilter(VK_QUEUE_COMPUTE_BIT | VK_QUEUE_GRAPHICS_BIT);
+        return VkAdapter::familyOf(ctx.table, physical, mut both).index >= 0;
     }
 
     /** The capabilities that are plain Vulkan 1.0 features. */
     pub(file) static fn featureCaps(ctx : VkContext, physical : i64) : CapSet ! PlatformError {
         let found : VkFeatures = VkFeatures::read(ctx.table, physical, FeatureWish {
-            wideTypes: true,
+            kernels: true,
         });
         return CapSet::core()
             .with(Cap::Float64, found.float64)
             .with(Cap::Int64, found.int64)
-            .with(Cap::Int16, found.int16);
+            .with(Cap::Int16, found.int16)
+            .with(Cap::StorageFormats, found.storageFormats);
     }
 }

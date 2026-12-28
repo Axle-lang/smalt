@@ -20,8 +20,10 @@ use crate::gpu::device::vk_mem::{GpuImage, ViewSpec, VkMem};
 use crate::gpu::handle::HandleTable;
 use crate::kernel::growing::longerArray;
 use crate::sys::vk::vk_const::{
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
-    VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_FORMAT_FEATURE_BLIT_DST_BIT, VK_FORMAT_FEATURE_BLIT_SRC_BIT,
+    VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
     VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
     VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D,
@@ -36,6 +38,10 @@ struct ImageEntry {
 
     /** The number of its first level and layer. */
     pub first : i32 = 0;
+
+    /** Whether the GPU mixes texels of its format, and makes levels from one another so. */
+    pub mixes   : bool = false;
+    pub shrinks : bool = false;
 }
 
 /** The images. */
@@ -82,14 +88,53 @@ pub(crate) class DeviceImages {
             VkMem::destroyImage(ctx, mut heap, made);
             return ImageHandle::none();
         }
+        self.keep(index, DeviceImages::entryOf(ctx, made, desc));
+        return ImageHandle { index: index, gen: self.table.generation(index) };
+    }
+
+    /** What is known of `image`, made from `desc`. */
+    pub(file) static fn entryOf(ctx : VkContext, image : GpuImage, desc : ImageDesc) : ImageEntry {
+        let linear : i32 = VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        return ImageEntry {
+            image: image,
+            desc: desc,
+            mixes: DeviceImages::does(ctx, desc.format, linear),
+            shrinks: DeviceImages::averages(ctx, desc.format),
+        };
+    }
+
+    /** Put `entry` at `index`, and give its levels and layers their numbers. */
+    pub(file) fn keep(mut self, index : i32, entry : ImageEntry) : void {
         let i : i64 = index as i64;
         if (i >= self.entries.length) {
             self.entries = longerArray<ImageEntry>(self.entries, i);
         }
-        let first : i32 = self.parts.take(desc.mips * desc.layers);
-        self.entries[i] = ImageEntry { image: made, desc: desc, first: first };
-        self.claim(index, first, desc.mips * desc.layers);
-        return ImageHandle { index: index, gen: self.table.generation(index) };
+        let count : i32 = entry.desc.mips * entry.desc.layers;
+        self.entries[i] = entry;
+        self.entries[i].first = self.parts.take(count);
+        self.claim(index, self.entries[i].first, count);
+    }
+
+    /** Whether the GPU of `ctx` has all the `VkFormatFeatureFlags` `need` for `format`. */
+    pub(file) static fn does(ctx : VkContext, format : ImageFormat, need : i32) : bool {
+        return (ctx.formatFeatures(ImageFormats::vulkan(format)) & need) == need;
+    }
+
+    /** Whether the GPU of `ctx` can make a level of `format` from a larger one. */
+    pub(file) static fn averages(ctx : VkContext, format : ImageFormat) : bool {
+        let need : i32 = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT
+            | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        return !ImageFormats::isDepth(format) && DeviceImages::does(ctx, format, need);
+    }
+
+    /** Whether a sampler can mix the texels of `h`. */
+    pub(crate) fn canMix(self, h : ImageHandle) : bool {
+        return self.entries[h.index as i64].mixes;
+    }
+
+    /** `averages`, for the format of `h`. */
+    pub(crate) fn canShrink(self, h : ImageHandle) : bool {
+        return self.entries[h.index as i64].shrinks;
     }
 
     /** Note that the `count` parts from `first` are of the image at `index`. */

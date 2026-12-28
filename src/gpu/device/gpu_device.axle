@@ -537,8 +537,7 @@ pub class GpuDevice : Closeable {
         slot.prepare(ctx, compute, batch);
         let block : i64 = self.loadUploads(batch);
         self.encoder.record(
-            ctx,
-            compute,
+            self.vulkan,
             mut self.cmd,
             self.objects,
             slot,

@@ -18,7 +18,8 @@
 // `problem`, and submitting the batch raises it with whatever the device finds.
 
 use crate::gpu::device::byte_store::ByteStore;
-use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, KernelHandle};
+use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, ImageHandle, KernelHandle};
+use crate::gpu::device::image_part::{ImageColor, ImagePart};
 use crate::gpu::device::push_state::PushState;
 use crate::kernel::growing::longerArray;
 use crate::kernel::mem::Mem;
@@ -47,6 +48,12 @@ pub(crate) enum OpKind as i8 {
     Indirect = 4,
     Barrier = 5,
     Mark = 6,
+    ImageUpload = 7,
+    ImageFill = 8,
+    ImageRead = 9,
+    ImageCopy = 10,
+    ImageClear = 11,
+    ImageShrink = 12,
 }
 
 /** One command. Which fields mean something depends on its kind; see `GpuBatch`'s methods. */
@@ -71,6 +78,13 @@ pub(crate) struct BatchOp {
     /** The word a fill writes, or the number of a mark. */
     pub word : i32 = 0;
 
+    /** The part of an image that is worked on, and the one copied from. */
+    pub part       : ImagePart = ImagePart { mip: 0 };
+    pub sourcePart : ImagePart = ImagePart { mip: 0 };
+
+    /** What a clear writes. */
+    pub color : ImageColor = ImageColor { a: 1.0 };
+
     pub kernel   : KernelHandle = KernelHandle { index: -1, gen: 0 };
     pub bindings : BindingHandle = BindingHandle { index: -1, gen: 0 };
 
@@ -93,6 +107,12 @@ pub(crate) struct BatchOp {
             OpKind::Indirect => "dispatchIndirect",
             OpKind::Barrier => "barrier",
             OpKind::Mark => "mark",
+            OpKind::ImageUpload => "uploadImage",
+            OpKind::ImageFill => "copyToImage",
+            OpKind::ImageRead => "copyFromImage",
+            OpKind::ImageCopy => "copyImage",
+            OpKind::ImageClear => "clearImage",
+            OpKind::ImageShrink => "shrinkImage",
         };
     }
 }
@@ -202,6 +222,52 @@ pub class GpuBatch {
             bytes: bytes,
             word: word,
         });
+    }
+
+    /**
+     * Copy `bytes` bytes at `address` over `target`: all its texels, rows one after the other,
+     * then slices (`ImageDesc::bytesAt`). They are read now.
+     */
+    pub fn uploadImage(mut self, target : ImagePart, address : i64, bytes : i64) : void {
+        if (address == 0 || bytes <= 0) {
+            self.note("uploadImage: a null address, or no bytes");
+            return;
+        }
+        self.add(BatchOp {
+            kind: OpKind::ImageUpload,
+            part: target,
+            from: self.data.add(address, bytes),
+            bytes: bytes,
+        });
+    }
+
+    /** `uploadImage`, with the bytes of `source` at `from`: a multiple of 4 and of a texel. */
+    pub fn copyToImage(mut self, source : BufferHandle, from : i64, target : ImagePart) : void {
+        self.add(BatchOp { kind: OpKind::ImageFill, source: source, from: from, part: target });
+    }
+
+    /** The other way: all of `source` into `target` at `at`. */
+    pub fn copyFromImage(mut self, source : ImagePart, target : BufferHandle, at : i64) : void {
+        self.add(BatchOp { kind: OpKind::ImageRead, part: source, target: target, at: at });
+    }
+
+    /** Copy `source` over `target`, of the same format and size. */
+    pub fn copyImage(mut self, source : ImagePart, target : ImagePart) : void {
+        self.add(BatchOp { kind: OpKind::ImageCopy, part: target, sourcePart: source });
+    }
+
+    /** Write `color` over every level and layer of `target`. */
+    pub fn clearImage(mut self, target : ImageHandle, color : ImageColor) : void {
+        self.add(BatchOp {
+            kind: OpKind::ImageClear,
+            part: ImagePart::first(target),
+            color: color,
+        });
+    }
+
+    /** Make each level of `target` but the first from the one before it. Needs `Cap::Draw`. */
+    pub fn shrinkImage(mut self, target : ImageHandle) : void {
+        self.add(BatchOp { kind: OpKind::ImageShrink, part: ImagePart::first(target) });
     }
 
     /** Set the push constant at byte `at`, for the dispatches added from here on. */

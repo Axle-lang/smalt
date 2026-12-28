@@ -11,6 +11,7 @@ use crate::sys::vk::vk_out::{
     VKO_PHYSICAL_DEVICE_FEATURES_BYTES, VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY,
     VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64, VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT16,
     VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT64,
+    VKO_PHYSICAL_DEVICE_FEATURES_SHADER_STORAGE_IMAGE_EXTENDED_FORMATS,
     VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC
 };
 use crate::sys::vk::vk_table::VkTable;
@@ -24,8 +25,11 @@ pub(crate) struct FeatureWish {
     /** Accesses past the end of a buffer kept inside it. */
     pub robust : bool = false;
 
-    /** The wider types of kernels: 64-bit floats and integers, 16-bit integers. */
-    pub wideTypes : bool = false;
+    /**
+     * What kernels can declare: 64-bit floats and integers, 16-bit integers, and every format
+     * of stored image.
+     */
+    pub kernels : bool = false;
 }
 
 /** The features a device was made with. */
@@ -44,6 +48,9 @@ pub(crate) struct VkFeatures {
     pub int64   : bool = false;
     pub int16   : bool = false;
 
+    /** Whether `shaderStorageImageExtendedFormats` is on. */
+    pub storageFormats : bool = false;
+
     /** What `wish` asks for and `physical` has. */
     pub(crate) static fn read(
         table : VkTable,
@@ -61,9 +68,11 @@ pub(crate) struct VkFeatures {
             anisotropy: has(VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY),
             bcTextures: wish.bcTextures && has(VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC),
             robust: wish.robust,
-            float64: wish.wideTypes && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64),
-            int64: wish.wideTypes && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT64),
-            int16: wish.wideTypes && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT16),
+            float64: wish.kernels && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64),
+            int64: wish.kernels && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT64),
+            int16: wish.kernels && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT16),
+            storageFormats: wish.kernels
+                && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_STORAGE_IMAGE_EXTENDED_FORMATS),
         };
     }
 
@@ -76,6 +85,7 @@ pub(crate) struct VkFeatures {
         want.shaderFloat64 = VkFeatures::flag(self.float64);
         want.shaderInt64 = VkFeatures::flag(self.int64);
         want.shaderInt16 = VkFeatures::flag(self.int16);
+        want.shaderStorageImageExtendedFormats = VkFeatures::flag(self.storageFormats);
         return want;
     }
 

@@ -67,6 +67,12 @@ pub struct Bound {
             mip: mip,
         };
     }
+
+    /** Whether level `mip` of `image` is in this; any level, for `ALL_MIPS`. */
+    pub(crate) fn touches(self, image : ImageHandle, mip : i32) : bool {
+        return !image.isNone() && self.image.index == image.index
+            && (self.mip == ALL_MIPS || mip == ALL_MIPS || self.mip == mip);
+    }
 }
 
 /** How many bindings there are, and the kind of each: 2 bits apiece below the count. */

@@ -11,6 +11,7 @@ use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, INDIRECT_BYTES, OpKind};
 use crate::gpu::device::gpu_caps::Cap;
 use crate::gpu::device::gpu_limits::GpuLimits;
 use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::image_work_review::ImageWorkReview;
 
 /** Looks a batch over. */
 pub(crate) class BatchReview {
@@ -44,6 +45,7 @@ pub(crate) class BatchReview {
             OpKind::Indirect => BatchReview::indirect(op, objects),
             OpKind::Mark => BatchReview::mark(info),
             OpKind::Barrier => "",
+            _ => ImageWorkReview::look(op, objects, info),
         };
     }
 
