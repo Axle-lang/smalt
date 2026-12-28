@@ -50,9 +50,10 @@ What the GPU path does *not* have:
 | **Texture upload** | The first upload of a texture is synchronous — a one-shot submit and a wait — and so is any mip chain. A texture made without one can be rewritten every frame with `Renderer::updateTexture`, recorded into the next frame without waiting. |
 | **Compressed textures** | BC1, BC2 and BC3 (`Renderer::uploadCompressedTexture`, `BcImage`; see [`doc/GPU.md`](doc/GPU.md#compressed-textures)) are uploaded as they are when the device has `textureCompressionBC`, which is requested at device creation, and each format passes a sampled-image and linear-filter check. Otherwise — and on the CPU rasteriser, which keeps layer 0, level 0 only — they are decoded to RGBA8 on the CPU and the data's own mip levels are dropped (a chain is built from level 0 on a GPU). **Not supported:** BC4, BC5, BC6H and BC7; mip generation for compressed data; `updateTexture` on a native compressed texture; `SamplerDesc.cutout` (the levels are the data, and their alpha is not recomputed). Checked on one discrete GPU on Windows only. |
 | **Point lights** | Eight per frame, per-pixel, no shadows. |
-| **Device name** | Only the *kind* of device (discrete, integrated, software) is reported: turning the driver's C string into an Axle `string` has no precedent in this library yet. |
+| **Device name** | `Renderer` reports only the *kind* of device (discrete, integrated, software); `GpuDevice::list` gives names. |
 | **Lost devices** | Permanent: `render` answers false from then on and `Renderer::isLost()` turns true (device lost, surface lost, or out of memory); the program drops the renderer and makes a `Backend::Software` one. No attempt to rebuild a device that was reset or removed. |
-| **Threads** | Everything belongs to the window's thread; Vulkan would allow more, the window system does not. |
+| **Threads** | Everything a `Renderer` does belongs to the window's thread; Vulkan would allow more, the window system does not. |
+| **Compute** | `GpuDevice` ([`doc/COMPUTE.md`](doc/COMPUTE.md)) is a device of its own: it shares nothing with a `Renderer` yet, and has buffers but no images. One queue, no bindless buffers, no subgroups. Compiled kernels are not kept between runs, and a batch is recorded again each time it is sent. Tried on two AMD GPUs and on lavapipe. |
 | **High-DPI, several monitors** | Not handled; the swapchain is the window's pixel size. |
 | **Wayland** | The window already carries a shared-memory buffer from its CPU blit. Vulkan's swapchain attaches its own to the same surface; a program must present through one path only. `Renderer` does; `Window::show` re-attaches the CPU's buffer, so it belongs to the CPU path. |
 | **One window** | A `Renderer` draws to the window it was made on; `render` refuses another. |
@@ -215,7 +216,8 @@ else, and cannot be that mistake.
 ### 1.11 Threading
 
 `Mixer` takes its own lock and is safe to `play` from one thread while
-`mixerLoop` pumps it from another. **Nothing else here is.** A `Window`,
+`mixerLoop` pumps it from another. `GpuDevice` takes one too, and any thread
+may call it. **Nothing else here is.** A `Window`,
 an `Events`, a `Surface`, a `SoftDevice` belong to one thread — the one
 that created the window — and the OS event path on both platforms
 requires it.

@@ -743,6 +743,50 @@ fn checkHeap() : i32 {
     return fails;
 }
 
+/** The barriers of a batch: enough of them on random batches, and none that is not needed. */
+fn checkBarriers() : i32 {
+    var fails : i32 = 0;
+    for (seed of 1..9) {
+        fails += expect(
+            GpuCheck::barriers(seed * 104729, 200, 60),
+            "every hazard of random batches has its barrier (seed ${seed})"
+        );
+    }
+    fails += expect(GpuCheck::barrierCount("r0w1r0w2r0w3") == 0, "readers of one buffer overlap");
+    fails += expect(GpuCheck::barrierCount("r0w1r1w2r2w3") == 2, "a chain waits at each link");
+    fails += expect(GpuCheck::barrierCount("r0w1r1w2r1w3") == 1, "two readers share one wait");
+    fails += expect(GpuCheck::barrierCount("r0w1r0w2r1r2") == 1, "one wait covers two writers");
+    fails += expect(GpuCheck::barrierCount("r0r1w0w1") == 1, "a write waits for the readers");
+    fails += expect(GpuCheck::barrierCount("w0w0w0w0") == 1, "a write waits for a write");
+    fails += expect(
+        GpuCheck::barrierCount("W0W0r0w1R1R1R0R0") == 3,
+        "a copy waits for a copy itself, not through the dispatch between them"
+    );
+    return fails;
+}
+
+/** What is read of a kernel before a driver sees it. */
+fn checkKernelScan() : i32 {
+    // A header, `OpCapability Shader`, `OpCapability Float64`, and `OpEntryPoint GLCompute %4 "main"`.
+    let code : i32[] = [
+        119734787, 65536, 0, 10, 0, 131089, 1, 131089, 10, 327695, 5, 4, 1852399981, 0
+    ];
+    var fails : i32 = expect(GpuCheck::kernelNeeds(code) == "Float64", "64-bit floats are seen");
+    fails += expect(GpuCheck::hasKernel(code, "main"), "the entry point is found");
+    fails += expect(!GpuCheck::hasKernel(code, "mai"), "a shorter name is not it");
+    fails += expect(!GpuCheck::hasKernel(code, "mainly"), "nor a longer one");
+    code[8] = 4467;
+    fails += expect(GpuCheck::kernelNeeds(code) == "FloatControls", "so is a rounding mode");
+    code[8] = 9;
+    fails += expect(
+        GpuCheck::kernelNeeds(code) == "SPIR-V capability 9",
+        "and one that is never turned on"
+    );
+    code[9] = 0;
+    fails += expect(!GpuCheck::hasKernel(code, "main"), "an instruction of no length ends the search");
+    return fails;
+}
+
 /** The facts written in more than one place, and the overlay texture's sizing. */
 fn checkConstants() : i32 {
     var fails : i32 = 0;
@@ -806,6 +850,8 @@ fn main() : i32 {
     fails += checkShading();
     fails += checkConstants();
     fails += checkHeap();
+    fails += checkBarriers();
+    fails += checkKernelScan();
     fails += checkMaterials();
     fails += checkShaders();
     if (fails == 0) {

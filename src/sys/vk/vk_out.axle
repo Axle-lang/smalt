@@ -109,6 +109,9 @@ pub(crate) const VKO_QUEUE_FAMILY_PROPERTIES_QUEUE_FLAGS : i64 = 0;
 /** `offsetof(VkQueueFamilyProperties, queueCount)`. */
 pub(crate) const VKO_QUEUE_FAMILY_PROPERTIES_QUEUE_COUNT : i64 = 4;
 
+/** `offsetof(VkQueueFamilyProperties, timestampValidBits)`. */
+pub(crate) const VKO_QUEUE_FAMILY_PROPERTIES_TIMESTAMP_VALID_BITS : i64 = 8;
+
 /** `sizeof(VkSurfaceCapabilitiesKHR)`. */
 pub(crate) const VKO_SURFACE_CAPABILITIES_KHR_BYTES : i64 = 52;
 
@@ -168,3 +171,93 @@ pub(crate) const VKO_FORMAT_PROPERTIES_LINEAR_TILING_FEATURES : i64 = 0;
 
 /** `offsetof(VkFormatProperties, optimalTilingFeatures)`. */
 pub(crate) const VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES : i64 = 4;
+
+/** `offsetof(VkPhysicalDeviceProperties, apiVersion)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_API_VERSION : i64 = 0;
+
+/** `offsetof(VkPhysicalDeviceProperties, driverVersion)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_DRIVER_VERSION : i64 = 4;
+
+/** `offsetof(VkPhysicalDeviceProperties, vendorID)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_VENDOR_ID : i64 = 8;
+
+/** `offsetof(VkPhysicalDeviceProperties, deviceID)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_ID : i64 = 12;
+
+/** `offsetof(VkPhysicalDeviceProperties, pipelineCacheUUID)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_PIPELINE_CACHE_UUID : i64 = 276;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxStorageBufferRange)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_STORAGE_BUFFER_RANGE : i64 = 324;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxPerStageDescriptorStorageBuffers)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_BUFFERS : i64 = 372;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxComputeSharedMemorySize)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_SHARED_MEMORY_SIZE : i64 = 512;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxComputeWorkGroupCount)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_COUNT : i64 = 516;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxComputeWorkGroupInvocations)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_INVOCATIONS : i64 = 528;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxComputeWorkGroupSize)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_SIZE : i64 = 532;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.timestampComputeAndGraphics)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_COMPUTE_AND_GRAPHICS : i64 = 716;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.timestampPeriod)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_PERIOD : i64 = 720;
+
+/** `offsetof(VkPhysicalDeviceFeatures, shaderFloat64)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64 : i64 = 156;
+
+/** `offsetof(VkPhysicalDeviceFeatures, shaderInt64)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT64 : i64 = 160;
+
+/** `offsetof(VkPhysicalDeviceFeatures, shaderInt16)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT16 : i64 = 164;
+
+/** `sizeof(VkExtensionProperties)`. */
+pub(crate) const VKO_EXTENSION_PROPERTIES_BYTES : i64 = 260;
+
+/** `sizeof(VkPhysicalDeviceProperties2)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_2_BYTES : i64 = 840;
+
+/** `sizeof(VkPhysicalDeviceMemoryProperties2)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2_BYTES : i64 = 536;
+
+/** `offsetof(VkPhysicalDeviceMemoryProperties2, memoryProperties)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2_MEMORY_PROPERTIES : i64 = 16;
+
+/** `sizeof(VkPhysicalDeviceMemoryBudgetPropertiesEXT)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_BYTES : i64 = 272;
+
+/** `offsetof(VkPhysicalDeviceMemoryBudgetPropertiesEXT, heapBudget)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_HEAP_BUDGET : i64 = 16;
+
+/** `offsetof(VkPhysicalDeviceMemoryBudgetPropertiesEXT, heapUsage)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_HEAP_USAGE : i64 = 144;
+
+/** `sizeof(VkPhysicalDeviceFloatControlsProperties)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_BYTES : i64 = 88;
+
+/** `offsetof(VkPhysicalDeviceFloatControlsProperties, shaderSignedZeroInfNanPreserveFloat32)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_SIGNED_ZERO_INF_NAN_PRESERVE_FLOAT32 : i64 = 28;
+
+/** `offsetof(VkPhysicalDeviceFloatControlsProperties, shaderSignedZeroInfNanPreserveFloat64)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_SIGNED_ZERO_INF_NAN_PRESERVE_FLOAT64 : i64 = 32;
+
+/** `offsetof(VkPhysicalDeviceFloatControlsProperties, shaderDenormPreserveFloat32)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_DENORM_PRESERVE_FLOAT32 : i64 = 40;
+
+/** `offsetof(VkPhysicalDeviceFloatControlsProperties, shaderDenormPreserveFloat64)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_DENORM_PRESERVE_FLOAT64 : i64 = 44;
+
+/** `offsetof(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTEFloat32)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_ROUNDING_MODE_RTE_FLOAT32 : i64 = 64;
+
+/** `offsetof(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTEFloat64)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_ROUNDING_MODE_RTE_FLOAT64 : i64 = 68;

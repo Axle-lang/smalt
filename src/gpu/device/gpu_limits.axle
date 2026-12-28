@@ -1,0 +1,131 @@
+// gpu_limits — how much a GPU takes at once, and which GPU it is.
+
+use crate::gpu::device::gpu_kind::{GpuKind, GpuKinds};
+use crate::kernel::codec::Codec;
+use crate::kernel::mem::Mem;
+use crate::sys::vk::vk_out::{
+    VKO_PHYSICAL_DEVICE_PROPERTIES_API_VERSION, VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_ID,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_NAME, VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_TYPE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_DRIVER_VERSION,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_SHARED_MEMORY_SIZE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_COUNT,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_INVOCATIONS,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_SIZE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_BUFFERS,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PUSH_CONSTANTS_SIZE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_STORAGE_BUFFER_RANGE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_PIPELINE_CACHE_UUID, VKO_PHYSICAL_DEVICE_PROPERTIES_VENDOR_ID
+};
+
+/** Buffers one binding can hold, whatever the GPU allows. */
+pub(crate) const BINDINGS_MAX : i32 = 16;
+
+/** Bytes in a device's name, its NUL included. */
+const NAME_BYTES : i64 = 256;
+
+/** What a kernel, a binding or a dispatch may ask of a GPU. */
+pub struct GpuLimits {
+    /** The largest buffer a kernel can be given. A larger one can exist, and be copied. */
+    pub bufferBytes : i64 = 0;
+
+    /** Buffers a kernel can have; at least 4, at most 16. */
+    pub buffers : i32 = 0;
+
+    /** Bytes of push constants; at least 128, at most 256. */
+    pub pushBytes : i32 = 0;
+
+    /** Bytes of `shared` variables. */
+    pub sharedBytes : i32 = 0;
+
+    /** Workgroups of a dispatch, along each axis. */
+    pub groupsX : i32 = 0;
+    pub groupsY : i32 = 0;
+    pub groupsZ : i32 = 0;
+
+    /** Invocations of a workgroup, along each axis and in all. */
+    pub groupSizeX : i32 = 0;
+    pub groupSizeY : i32 = 0;
+    pub groupSizeZ : i32 = 0;
+    pub groupSize  : i32 = 0;
+
+    /** The limits in the `VkPhysicalDeviceProperties` at `props`. */
+    pub(crate) static fn from(props : i64) : GpuLimits {
+        let groups : i64 = VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_COUNT;
+        let size : i64 = VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_SIZE;
+        return GpuLimits {
+            bufferBytes: Mem::udwordAt(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_STORAGE_BUFFER_RANGE
+            ),
+            buffers: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_BUFFERS
+            ).min(BINDINGS_MAX),
+            pushBytes: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PUSH_CONSTANTS_SIZE
+            ).min(256),
+            sharedBytes: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_SHARED_MEMORY_SIZE
+            ),
+            groupsX: GpuLimits::count(props, groups),
+            groupsY: GpuLimits::count(props, groups + 4),
+            groupsZ: GpuLimits::count(props, groups + 8),
+            groupSizeX: GpuLimits::count(props, size),
+            groupSizeY: GpuLimits::count(props, size + 4),
+            groupSizeZ: GpuLimits::count(props, size + 8),
+            groupSize: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_INVOCATIONS
+            ),
+        };
+    }
+
+    /** The unsigned 32-bit limit at `at`, as an `i32`: some drivers say 2^32 - 1. */
+    pub(file) static fn count(props : i64, at : i64) : i32 {
+        return Mem::udwordAt(props, at).min(0x7FFFFFFF) as i32;
+    }
+}
+
+/**
+ * Which GPU, driver and version did the work. A kernel's results are the same bit for bit
+ * between two runs only where all of this is the same, and the SPIR-V too.
+ */
+pub struct GpuIdentity {
+    /** The GPU's name, as its driver gives it. */
+    pub name : string = "";
+
+    pub kind : GpuKind = GpuKind::Other;
+
+    /** The PCI ids. */
+    pub vendor : i32 = 0;
+    pub device : i32 = 0;
+
+    /** The driver's version, in the driver's own encoding. */
+    pub driver : i32 = 0;
+
+    /** The Vulkan version the GPU supports: major << 22 | minor << 12 | patch. */
+    pub api : i32 = 0;
+
+    /** 128 bits that change whenever the driver's compiler may (`pipelineCacheUUID`). */
+    pub build0 : i64 = 0;
+    pub build1 : i64 = 0;
+
+    /** The identity in the `VkPhysicalDeviceProperties` at `props`. */
+    pub(crate) static fn from(props : i64) : GpuIdentity {
+        return GpuIdentity {
+            name: Codec::fromUtf8(props + VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_NAME, NAME_BYTES),
+            kind: GpuKinds::from(Mem::dwordAt(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_TYPE
+            )),
+            vendor: Mem::dwordAt(props, VKO_PHYSICAL_DEVICE_PROPERTIES_VENDOR_ID),
+            device: Mem::dwordAt(props, VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_ID),
+            driver: Mem::dwordAt(props, VKO_PHYSICAL_DEVICE_PROPERTIES_DRIVER_VERSION),
+            api: Mem::dwordAt(props, VKO_PHYSICAL_DEVICE_PROPERTIES_API_VERSION),
+            build0: Mem::qwordAt(props, VKO_PHYSICAL_DEVICE_PROPERTIES_PIPELINE_CACHE_UUID),
+            build1: Mem::qwordAt(props, VKO_PHYSICAL_DEVICE_PROPERTIES_PIPELINE_CACHE_UUID + 8),
+        };
+    }
+}

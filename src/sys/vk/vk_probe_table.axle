@@ -1,0 +1,92 @@
+// vk_probe_table — the commands that ask what lies beyond Vulkan 1.0.
+//
+// `load` resolves what an instance of 1.1 or later answers; on a 1.0 instance only the
+// extension list is there, and `has11` says so. `loaderVersion` needs no instance: it is how
+// a program learns which version it may ask for. Same conventions as `vk_table`.
+
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::VK_API_VERSION_1_0;
+use crate::sys::vk::vk_resolver::VkResolver;
+use crate::sys::vk::vk_table::VkTable;
+
+/** The loaded query entry points. */
+pub class VkProbeTable {
+    pEnumerateDeviceExtensionProperties : ptr = Raw::nil();
+    pGetPhysicalDeviceProperties2       : ptr = Raw::nil();
+    pGetPhysicalDeviceMemoryProperties2 : ptr = Raw::nil();
+
+    /** An empty table; `load` fills it. */
+    constructor() {}
+
+    /** Resolve every command through `table` against `instance`; the first missing name, or "". */
+    pub fn load(mut self, table : VkTable, instance : i64) : string {
+        let found = new VkResolver(instance);
+        self.pEnumerateDeviceExtensionProperties = found.need(
+            table,
+            "vkEnumerateDeviceExtensionProperties"
+        );
+        self.pGetPhysicalDeviceProperties2 = found.need(table, "vkGetPhysicalDeviceProperties2");
+        self.pGetPhysicalDeviceMemoryProperties2 = found.need(
+            table,
+            "vkGetPhysicalDeviceMemoryProperties2"
+        );
+        return found.missing;
+    }
+
+    /** Whether the two 1.1 queries can be called. */
+    pub fn has11(self) : bool {
+        return !Raw::isNil(self.pGetPhysicalDeviceProperties2)
+            && !Raw::isNil(self.pGetPhysicalDeviceMemoryProperties2);
+    }
+
+    /**
+     * The newest version the loader makes an instance of, asked before there is one;
+     * `out` is a 4-byte block. A loader without the command is a 1.0 one.
+     */
+    pub static fn loaderVersion(table : VkTable, out : ptr) : i32 {
+        let at : ptr = table.proc(0, "vkEnumerateInstanceVersion");
+        if (Raw::isNil(at)) {
+            return VK_API_VERSION_1_0;
+        }
+        unsafe {
+            let f : extern "C" (ptr) => i32 = at as extern "C" (ptr) => i32;
+            if (f(out) < 0) {
+                return VK_API_VERSION_1_0;
+            }
+        }
+        return Raw::i32At(out, 0);
+    }
+
+    /** `VkResult vkEnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevice, const char* pLayerName, uint32_t* pPropertyCount, VkExtensionProperties* pProperties)`. */
+    pub fn enumerateDeviceExtensionProperties(
+        self,
+        physicalDevice : i64,
+        pPropertyCount : ptr,
+        pProperties : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, ptr, ptr, ptr) => i32 = self.pEnumerateDeviceExtensionProperties as extern "C" (i64, ptr, ptr, ptr) => i32;
+            return f(physicalDevice, Raw::nil(), pPropertyCount, pProperties);
+        }
+    }
+
+    /** `void vkGetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceProperties2* pProperties)`. */
+    pub fn getPhysicalDeviceProperties2(self, physicalDevice : i64, pProperties : ptr) : void {
+        unsafe {
+            let f : extern "C" (i64, ptr) => void = self.pGetPhysicalDeviceProperties2 as extern "C" (i64, ptr) => void;
+            f(physicalDevice, pProperties);
+        }
+    }
+
+    /** `void vkGetPhysicalDeviceMemoryProperties2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceMemoryProperties2* pMemoryProperties)`. */
+    pub fn getPhysicalDeviceMemoryProperties2(
+        self,
+        physicalDevice : i64,
+        pMemoryProperties : ptr
+    ) : void {
+        unsafe {
+            let f : extern "C" (i64, ptr) => void = self.pGetPhysicalDeviceMemoryProperties2 as extern "C" (i64, ptr) => void;
+            f(physicalDevice, pMemoryProperties);
+        }
+    }
+}

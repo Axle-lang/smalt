@@ -1,0 +1,28 @@
+// vk_resolver — the addresses of a table's commands, and the first that is not there.
+//
+// The command tables beside `vk_table` are each filled through one of these.
+
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_table::VkTable;
+
+/** Asks for commands of one instance. */
+pub class VkResolver {
+    instance : i64;
+
+    /** The first command that was not found, or "". */
+    pub missing : string = "";
+
+    /** For the commands of `instance`. */
+    constructor(instance : i64) {
+        self.instance = instance;
+    }
+
+    /** The command `name`, from the loader `table` was made with; nil when there is none. */
+    pub fn need(mut self, table : VkTable, name : string) : ptr {
+        let p : ptr = table.proc(self.instance, name);
+        if (Raw::isNil(p) && self.missing.byteLength == 0) {
+            self.missing = name;
+        }
+        return p;
+    }
+}

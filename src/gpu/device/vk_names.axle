@@ -85,6 +85,19 @@ pub(crate) class VkNames {
         return true;
     }
 
+    /**
+     * Whether `name` starts one of the `n` records of `stride` bytes at `list`: how the driver
+     * lists layers and extensions.
+     */
+    pub(crate) static fn isListed(name : i64, list : i64, n : i32, stride : i64) : bool {
+        for (i of 0..(n as i64)) {
+            if (VkNames::same(list + i * stride, name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Free the block. */
     pub(crate) fn close(mut self) : void {
         Mem::release(self.base);

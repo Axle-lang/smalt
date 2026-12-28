@@ -1,0 +1,111 @@
+// shuffle — random batches on the GPU, against a CPU that does one thing after the other.
+//
+// `gpu_check` proves the barriers right on paper; this runs them. Every command works on whole
+// buffers whose words are all equal, so the CPU only has to follow one number for each.
+
+use smalt::{BindingHandle, BufferHandle, GpuBatch, GpuDevice, GpuError, KernelHandle};
+
+use crate::steps::Steps;
+use crate::words::{Bench, Words};
+
+/** Buffers in play, and the words of each. */
+const SHUFFLE_BUFFERS : i64 = 5;
+const SHUFFLE_WORDS : i32 = 4096;
+
+/** Batches, and commands in each. */
+const SHUFFLE_BATCHES : i32 = 40;
+const SHUFFLE_COMMANDS : i32 = 60;
+
+/** The check. */
+pub(crate) class Shuffle {
+    step    : KernelHandle;
+    buffers : BufferHandle[];
+    bound   : BindingHandle[];
+
+    /** What every word of each buffer should be. */
+    values : i32[];
+
+    /** What is drawn next (xorshift). */
+    state : i32 = 88675123;
+
+    /** The kernel and the buffers, not written yet. */
+    constructor(mut gpu : GpuDevice) ! GpuError {
+        self.step = gpu.kernel(Steps::desc(0));
+        self.buffers = new BufferHandle[SHUFFLE_BUFFERS];
+        self.bound = new BindingHandle[SHUFFLE_BUFFERS];
+        self.values = new i32[SHUFFLE_BUFFERS];
+        for (i of 0..SHUFFLE_BUFFERS) {
+            self.buffers[i] = Bench::deviceBuffer(mut gpu, Shuffle::bytes());
+            self.bound[i] = gpu.bind([self.buffers[i]]);
+        }
+    }
+
+    /** Bytes of each buffer. */
+    static fn bytes() : i64 {
+        return (SHUFFLE_WORDS as i64) * 4;
+    }
+
+    /** Run it; how many claims failed. */
+    pub(crate) static fn run(mut gpu : GpuDevice) : i32 ! GpuError {
+        let all = new Shuffle(mut gpu);
+        let batch = new GpuBatch();
+        for (i of 0..SHUFFLE_BUFFERS) {
+            batch.fill(all.buffers[i], 0, Shuffle::bytes(), 0);
+            all.values[i] = 0;
+        }
+        gpu.submit(batch);
+        for (i of 0..SHUFFLE_BATCHES) {
+            batch.reset();
+            for (k of 0..SHUFFLE_COMMANDS) {
+                all.addOne(mut batch);
+            }
+            gpu.submit(batch);
+        }
+        let wrong : i32 = all.wrong(mut gpu);
+        return Bench::expect(wrong == 0, "random batches: ${wrong} words are wrong");
+    }
+
+    /** The next random number in 0..`below`. */
+    fn random(mut self, below : i64) : i64 {
+        var x : i32 = self.state;
+        x = x ^ (x << 13);
+        x = x ^ (x >>> 17);
+        x = x ^ (x << 5);
+        self.state = x;
+        return ((x & 0x7FFFFFFF) as i64) % below;
+    }
+
+    /** Add a random command to `batch`, and do the same to `values`. */
+    fn addOne(mut self, mut batch : GpuBatch) : void {
+        let to : i64 = self.random(SHUFFLE_BUFFERS);
+        let from : i64 = self.random(SHUFFLE_BUFFERS);
+        let some : i32 = self.random(1000) as i32;
+        let kind : i64 = self.random(8);
+        if (kind == 0) {
+            batch.fill(self.buffers[to], 0, Shuffle::bytes(), some);
+            self.values[to] = some;
+        } else if (kind < 4 && from != to) {
+            batch.copy(self.buffers[from], 0, self.buffers[to], 0, Shuffle::bytes());
+            self.values[to] = self.values[from];
+        } else {
+            Steps::add(mut batch, self.step, self.bound[to], 1, some, SHUFFLE_WORDS);
+            self.values[to] += some;
+        }
+    }
+
+    /** How many words are not what they should be. */
+    fn wrong(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let got = new Words(Shuffle::bytes());
+        defer got.close();
+        var wrong : i32 = 0;
+        for (i of 0..SHUFFLE_BUFFERS) {
+            Bench::fetch(mut gpu, self.buffers[i], got);
+            for (k of 0..(SHUFFLE_WORDS as i64)) {
+                if (got.int(k) != self.values[i]) {
+                    wrong += 1;
+                }
+            }
+        }
+        return wrong;
+    }
+}

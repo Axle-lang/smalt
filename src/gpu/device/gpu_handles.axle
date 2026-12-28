@@ -1,0 +1,59 @@
+// gpu_handles — what a program holds in place of a device's objects.
+//
+// An index and the generation it was handed out at, as in `gpu::handle` and for the same
+// reason: a handle kept after its object was released names nothing, and work that uses
+// one is refused rather than run on whatever took its place.
+
+/** A buffer of a `GpuDevice`. */
+pub struct BufferHandle {
+    pub index : i32 = -1;
+    pub gen   : i32 = 0;
+
+    /** The handle that names no buffer. */
+    pub static fn none() : BufferHandle {
+        return BufferHandle { index: -1, gen: 0 };
+    }
+
+    /** Whether this names no buffer at all. */
+    pub fn isNone(self) : bool {
+        return self.index < 0;
+    }
+}
+
+/** A kernel — a compute shader ready to run — of a `GpuDevice`. */
+pub struct KernelHandle {
+    pub index : i32 = -1;
+    pub gen   : i32 = 0;
+
+    /** The handle that names no kernel. */
+    pub static fn none() : KernelHandle {
+        return KernelHandle { index: -1, gen: 0 };
+    }
+
+    /** Whether this names no kernel at all. */
+    pub fn isNone(self) : bool {
+        return self.index < 0;
+    }
+}
+
+/** The buffers a dispatch works on, in binding order (`GpuDevice::bind`). */
+pub struct BindingHandle {
+    pub index : i32 = -1;
+    pub gen   : i32 = 0;
+
+    /** The handle that names no bindings. */
+    pub static fn none() : BindingHandle {
+        return BindingHandle { index: -1, gen: 0 };
+    }
+
+    /** Whether this names no bindings at all. */
+    pub fn isNone(self) : bool {
+        return self.index < 0;
+    }
+}
+
+/** Work that was submitted (`GpuDevice::submit`), to wait for or ask about. */
+pub struct GpuTicket {
+    /** The submission's number: later work has a greater one. */
+    pub serial : i64 = 0;
+}

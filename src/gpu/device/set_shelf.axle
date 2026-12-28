@@ -1,0 +1,56 @@
+// set_shelf — descriptor sets let go, waiting to be used again.
+//
+// One queue for each number of buffers, so taking a set looks at one entry and never searches:
+// sets come back about in the order the GPU finishes with them, and the one at the front has
+// rested longest. If even that one is still in use, a new set is made instead.
+
+use crate::kernel::growing::longerLength;
+
+/** A set, and the submission it waits for. */
+struct ShelvedSet {
+    pub set   : i64 = 0;
+    pub until : i64 = 0;
+}
+
+/** Sets with the same number of buffers, first in first out: a ring. */
+pub(crate) class SetShelf {
+    ring  : ShelvedSet[];
+    first : i64 = 0;
+    count : i64 = 0;
+
+    /** Empty. */
+    constructor() {
+        self.ring = new ShelvedSet[0];
+    }
+
+    /** Put `set` at the back, until submission `until` is over. */
+    pub(crate) fn put(mut self, set : i64, until : i64) : void {
+        if (self.count == self.ring.length) {
+            self.grow();
+        }
+        let at : i64 = (self.first + self.count) % self.ring.length;
+        self.ring[at] = ShelvedSet { set: set, until: until };
+        self.count += 1;
+    }
+
+    /** The set at the front if the submissions up to `completed` free it, else 0. */
+    pub(crate) fn take(mut self, completed : i64) : i64 {
+        if (self.count == 0 || self.ring[self.first].until > completed) {
+            return 0;
+        }
+        let set : i64 = self.ring[self.first].set;
+        self.first = (self.first + 1) % self.ring.length;
+        self.count -= 1;
+        return set;
+    }
+
+    /** Make the ring longer, its front back at 0. */
+    pub(file) fn grow(mut self) : void {
+        let grown : ShelvedSet[] = new ShelvedSet[longerLength(self.ring.length, self.count)];
+        for (i of 0..self.count) {
+            grown[i] = self.ring[(self.first + i) % self.ring.length];
+        }
+        self.ring = grown;
+        self.first = 0;
+    }
+}

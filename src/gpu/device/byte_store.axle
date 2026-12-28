@@ -1,0 +1,53 @@
+// byte_store — bytes that pile up and are read back by offset.
+//
+// Kept in an `i64[]`, so an object that holds one has nothing to close. Offsets are
+// multiples of 8; an address is good only until the next `add`, which may move everything.
+
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+
+/** Growing storage for bytes. */
+pub(crate) class ByteStore {
+    words : i64[];
+    used  : i64 = 0;
+
+    /** Empty, with room for a little. */
+    constructor() {
+        self.words = new i64[64];
+    }
+
+    /** How many bytes are in use. */
+    pub(crate) fn size(self) : i64 {
+        return self.used * 8;
+    }
+
+    /** Copy `bytes` bytes from `address`; the offset they are at. */
+    pub(crate) fn add(mut self, address : i64, bytes : i64) : i64 {
+        let at : i64 = self.used;
+        self.reserve(at + (bytes + 7) / 8);
+        self.used = at + (bytes + 7) / 8;
+        Mem::copy(self.addressAt(at * 8), address, bytes);
+        return at * 8;
+    }
+
+    /** Make room for `words` words in all, at least doubling when it grows. */
+    pub(file) fn reserve(mut self, words : i64) : void {
+        if (words <= self.words.length) {
+            return;
+        }
+        let grown : i64[] = new i64[words.max(self.words.length * 2)];
+        Mem::copy(Raw::addr(VkAddr::handles(grown)), self.addressAt(0), self.size());
+        self.words = grown;
+    }
+
+    /** The address of the byte at `offset`. */
+    pub(crate) fn addressAt(self, offset : i64) : i64 {
+        return Raw::addr(VkAddr::handles(self.words)) + offset;
+    }
+
+    /** Forget everything, keeping the room. */
+    pub(crate) fn clear(mut self) : void {
+        self.used = 0;
+    }
+}

@@ -1,0 +1,66 @@
+// device_objects — everything a program made on a device, in one place.
+//
+// What checks a batch, what records it and what notes that it is running all need the
+// buffers, the kernels and the bindings together.
+
+use crate::gpu::device::binding_layouts::BindingLayouts;
+use crate::gpu::device::device_bindings::DeviceBindings;
+use crate::gpu::device::device_buffers::DeviceBuffers;
+use crate::gpu::device::device_kernels::DeviceKernels;
+use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
+use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle};
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_heap::GpuHeap;
+
+/** A device's buffers, kernels and bindings. */
+pub(crate) class DeviceObjects {
+    pub(crate) buffers  : DeviceBuffers;
+    pub(crate) kernels  : DeviceKernels;
+    pub(crate) bindings : DeviceBindings;
+    pub(crate) layouts  : BindingLayouts;
+
+    /**
+     * None of anything. `seed` tells this device's handles from another's: one given to the
+     * wrong device is refused.
+     */
+    constructor(seed : i32) {
+        self.buffers = new DeviceBuffers(seed);
+        self.kernels = new DeviceKernels(seed);
+        self.bindings = new DeviceBindings(seed);
+        self.layouts = new BindingLayouts();
+    }
+
+    /** Note that submission `serial` runs `batch`, which has been checked. */
+    pub(crate) fn noteUse(mut self, batch : GpuBatch, serial : i64) : void {
+        for (i of 0..batch.length()) {
+            let op : BatchOp = batch.op(i);
+            self.noteBuffer(op.target, serial);
+            self.noteBuffer(op.source, serial);
+            if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
+                self.noteBindings(op.bindings, serial);
+            }
+        }
+    }
+
+    /** `noteUse` for one buffer, if there is one. */
+    pub(file) fn noteBuffer(mut self, h : BufferHandle, serial : i64) : void {
+        if (!h.isNone()) {
+            self.buffers.markUse(h, serial);
+        }
+    }
+
+    /** `noteUse` for bindings and their buffers. */
+    pub(file) fn noteBindings(mut self, h : BindingHandle, serial : i64) : void {
+        self.bindings.markUse(h, serial);
+        for (k of 0..self.bindings.count(h)) {
+            self.buffers.markUse(self.bindings.buffer(h, k), serial);
+        }
+    }
+
+    /** Destroy everything: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
+        self.kernels.destroyAll(ctx);
+        self.layouts.destroyAll(ctx);
+        self.buffers.destroyAll(ctx, mut heap);
+    }
+}

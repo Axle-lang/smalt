@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "gradient.glsl"
+// p = r + beta p.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer P { double p[]; };
+layout(std430, set = 0, binding = 1) readonly buffer R { double r[]; };
+layout(std430, set = 0, binding = 2) readonly buffer State { Scalars s; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < uint(side * side)) {
+        p[i] = r[i] + s.beta * p[i];
+    }
+}

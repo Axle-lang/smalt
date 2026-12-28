@@ -1,0 +1,63 @@
+// gpu_error — how work on a `GpuDevice` fails.
+//
+// One exception with a kind, so a program can tell what it can act on (a capability the
+// machine lacks, memory that ran out) from what it cannot (a lost device) and from its own
+// mistakes, without reading the message. The message is for a person.
+
+use crate::gpu::device::vk_error::VkErr;
+use crate::sys::vk::vk_const::{
+    VK_ERROR_DEVICE_LOST, VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_ERROR_OUT_OF_HOST_MEMORY,
+    VK_ERROR_TOO_MANY_OBJECTS
+};
+
+/** What kind of failure a `GpuError` is. */
+pub enum GpuFault as i8 {
+    /** No usable GPU: no Vulkan, no driver, or the driver refused. */
+    Unavailable = 0,
+
+    /** The GPU lacks something that was asked for; the message names it. */
+    Missing = 1,
+
+    /** No memory for this; what exists is untouched, and freeing something may help. */
+    OutOfMemory = 2,
+
+    /** A mistake in what was asked: a stale handle, a range out of a buffer. Nothing was done. */
+    Invalid = 3,
+
+    /** The device is gone for good; close it and open another. */
+    Lost = 4,
+}
+
+/** Something a `GpuDevice` was asked for did not happen. */
+pub exception GpuError {
+    /** What kind of failure it is. */
+    pub kind : GpuFault;
+
+    /** A failure of `kind`, said in words. */
+    constructor(kind : GpuFault, message : string) {
+        super(message);
+        self.kind = kind;
+    }
+}
+
+/** From a driver's answer to the error a program sees. */
+pub(crate) class GpuFaults {
+    /** The kind of failure result code `r` is. */
+    pub(crate) static fn kindOf(r : i32) : GpuFault {
+        if (r == VK_ERROR_DEVICE_LOST) {
+            return GpuFault::Lost;
+        }
+        if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY
+            || r == VK_ERROR_TOO_MANY_OBJECTS) {
+            return GpuFault::OutOfMemory;
+        }
+        return GpuFault::Unavailable;
+    }
+
+    /** Raise the error for `r` if it is one; `what` is what was being done. */
+    pub(crate) static fn check(r : i32, what : string) : void ! GpuError {
+        if (!VkErr::ok(r)) {
+            throw GpuError(GpuFaults::kindOf(r), VkErr::message(what, r));
+        }
+    }
+}

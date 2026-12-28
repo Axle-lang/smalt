@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "gradient.glsl"
+// q = A p, and the terms of p . q.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer P { double p[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Q { double q[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Partial { double partial[]; };
+#include "sum.glsl"
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    double term = 0.0lf;
+    if (i < side * side) {
+        int x = i % side;
+        double v = 4.05lf * p[i];
+        if (x > 0) { v -= p[i - 1]; }
+        if (x < side - 1) { v -= p[i + 1]; }
+        if (i >= side) { v -= p[i - side]; }
+        if (i < side * (side - 1)) { v -= p[i + side]; }
+        q[i] = v;
+        term = v * p[i];
+    }
+    sumInto(uint(i), term);
+}

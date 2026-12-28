@@ -14,6 +14,7 @@
 // does not open the GPU (`VkContext`). A record added to `vk_types` gets its size
 // and every offset here, in the same shape, numbered on from the last check.
 
+use crate::sys::vk::vk_compute_layout::VkComputeLayout;
 use crate::sys::vk::vk_types::{
     VkApplicationInfo, VkAttachmentDescription, VkAttachmentReference, VkBufferCopy,
     VkBufferCreateInfo, VkBufferImageCopy, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
@@ -1635,6 +1636,6 @@ pub(crate) class VkLayout {
         if (offsetof(VkMemoryBarrier, dstAccessMask) != 20) {
             return 541;
         }
-        return 0;
+        return VkComputeLayout::verify();
     }
 }

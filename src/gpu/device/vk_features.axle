@@ -9,10 +9,24 @@ use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_out::{
     VKO_PHYSICAL_DEVICE_FEATURES_BYTES, VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY,
+    VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64, VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT16,
+    VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT64,
     VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC
 };
 use crate::sys::vk::vk_table::VkTable;
 use crate::sys::vk::vk_types::{VkInit, VkPhysicalDeviceFeatures};
+
+/** The features a program would use if the device has them. */
+pub(crate) struct FeatureWish {
+    /** Block-compressed textures. */
+    pub bcTextures : bool = false;
+
+    /** Accesses past the end of a buffer kept inside it. */
+    pub robust : bool = false;
+
+    /** The wider types of kernels: 64-bit floats and integers, 16-bit integers. */
+    pub wideTypes : bool = false;
+}
 
 /** The features a device was made with. */
 pub(crate) struct VkFeatures {
@@ -22,11 +36,19 @@ pub(crate) struct VkFeatures {
     /** Whether `textureCompressionBC` is on (BC1, BC2 and BC3 may be sampled). */
     pub bcTextures : bool = false;
 
-    /** What `physical` has; `bc` false leaves block compression out. */
+    /** Whether `robustBufferAccess` is on. */
+    pub robust : bool = false;
+
+    /** Whether `shaderFloat64`, `shaderInt64` and `shaderInt16` are on. */
+    pub float64 : bool = false;
+    pub int64   : bool = false;
+    pub int16   : bool = false;
+
+    /** What `wish` asks for and `physical` has. */
     pub(crate) static fn read(
         table : VkTable,
         physical : i64,
-        bc : bool
+        wish : FeatureWish
     ) : VkFeatures ! PlatformError {
         let block : i64 = Mem::takeZeroed(VKO_PHYSICAL_DEVICE_FEATURES_BYTES);
         if (block == 0) {
@@ -34,22 +56,34 @@ pub(crate) struct VkFeatures {
         }
         defer Mem::release(block);
         table.getPhysicalDeviceFeatures(physical, Raw::at(block));
+        let has = (at : i64) => Mem::dwordAt(block, at) != 0;
         return VkFeatures {
-            anisotropy: Mem::dwordAt(block, VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY) != 0,
-            bcTextures: bc
-                && Mem::dwordAt(block, VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC) != 0,
+            anisotropy: has(VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY),
+            bcTextures: wish.bcTextures && has(VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC),
+            robust: wish.robust,
+            float64: wish.wideTypes && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64),
+            int64: wish.wideTypes && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT64),
+            int16: wish.wideTypes && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT16),
         };
     }
 
     /** The record that asks for them. */
     pub(crate) fn record(self) : VkPhysicalDeviceFeatures {
         var want : VkPhysicalDeviceFeatures = VkInit::physicalDeviceFeatures();
-        if (self.anisotropy) {
-            want.samplerAnisotropy = 1;
-        }
-        if (self.bcTextures) {
-            want.textureCompressionBC = 1;
-        }
+        want.samplerAnisotropy = VkFeatures::flag(self.anisotropy);
+        want.textureCompressionBC = VkFeatures::flag(self.bcTextures);
+        want.robustBufferAccess = VkFeatures::flag(self.robust);
+        want.shaderFloat64 = VkFeatures::flag(self.float64);
+        want.shaderInt64 = VkFeatures::flag(self.int64);
+        want.shaderInt16 = VkFeatures::flag(self.int16);
         return want;
+    }
+
+    /** `on` as a `VkBool32`. */
+    pub(file) static fn flag(on : bool) : i32 {
+        if (on) {
+            return 1;
+        }
+        return 0;
     }
 }

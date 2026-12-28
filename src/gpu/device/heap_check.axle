@@ -6,6 +6,7 @@
 // `GpuCheck::heapRanges` is how a test asks for it.
 
 use crate::gpu::device::heap_ranges::HeapRanges;
+use crate::kernel::scramble::Dice;
 
 /** Pieces held at once, at most. */
 const HEAPCHECK_PIECES : i32 = 200;
@@ -20,15 +21,15 @@ pub(crate) class HeapCheck {
     sizes   : i64[];
     held    : i32 = 0;
 
-    /** The generator's state (xorshift). */
-    state : i64 = 1;
+    /** What is drawn next. */
+    dice : Dice;
 
     /** An empty block, and a generator started from `seed`. */
     constructor(seed : i32) {
         self.ranges = new HeapRanges();
         self.offsets = new i64[HEAPCHECK_PIECES as i64];
         self.sizes = new i64[HEAPCHECK_PIECES as i64];
-        self.state = (seed as i64) | 1;
+        self.dice = new Dice(seed as i64);
     }
 
     /**
@@ -58,20 +59,10 @@ pub(crate) class HeapCheck {
         return problem;
     }
 
-    /** The next random number in 0..`below`. */
-    pub(file) fn random(mut self, below : i64) : i64 {
-        var x : i64 = self.state;
-        x = x ^ (x << 13);
-        x = x ^ (x >>> 7);
-        x = x ^ (x << 17);
-        self.state = x;
-        return (x & 0x3FFFFFFF) % below;
-    }
-
     /** One take or one give, and the look at what it left. */
     pub(file) fn step(mut self) : i32 {
         var problem : i32 = 0;
-        if (self.held < HEAPCHECK_PIECES && (self.held == 0 || self.random(100) < 55)) {
+        if (self.held < HEAPCHECK_PIECES && (self.held == 0 || self.dice.roll(100) < 55)) {
             problem = self.takeOne();
         } else {
             problem = self.giveOne();
@@ -84,8 +75,8 @@ pub(crate) class HeapCheck {
 
     /** Take a random piece; a refusal is allowed, a wrong answer is not. */
     pub(file) fn takeOne(mut self) : i32 {
-        let size : i64 = self.random(16000) + 1;
-        let align : i64 = (1 as i64) << self.random(12);
+        let size : i64 = self.dice.roll(16000) + 1;
+        let align : i64 = (1 as i64) << self.dice.roll(12);
         let at : i64 = self.ranges.take(size, align);
         if (at < 0) {
             return 0;
@@ -106,7 +97,7 @@ pub(crate) class HeapCheck {
 
     /** Give a random piece back. */
     pub(file) fn giveOne(mut self) : i32 {
-        let i : i64 = self.random(self.held as i64);
+        let i : i64 = self.dice.roll(self.held as i64);
         if (!self.ranges.give(self.offsets[i], self.sizes[i])) {
             return 5;
         }

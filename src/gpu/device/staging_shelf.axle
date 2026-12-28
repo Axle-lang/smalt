@@ -1,0 +1,120 @@
+// staging_shelf — memory the bytes of uploads wait in until the GPU has copied them.
+//
+// A block serves one batch at a time and is used again once that batch is over. So a program
+// that waits for each batch has one, whatever it uploads in all, and one with many batches in
+// flight has as many as upload at the same time.
+
+use crate::gpu::device::gpu_batch::GpuBatch;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::kernel::mem::Mem;
+use crate::sys::vk::vk_const::VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+/** A block, and the submission that reads it. All zero bits for one never made. */
+struct StagingBlock {
+    pub buffer : GpuBuffer;
+    pub until  : i64 = 0;
+}
+
+/** The blocks. */
+pub(crate) class StagingShelf {
+    blocks : StagingBlock[];
+
+    /** Room for `count`: as many as there can be unfinished batches. */
+    constructor(count : i64) {
+        self.blocks = new StagingBlock[count];
+    }
+
+    /**
+     * Put what `batch` uploads in a block no submission after `completed` reads; the block, or
+     * -1 when it uploads nothing. It is free until `sent` says otherwise.
+     */
+    pub(crate) fn load(
+        mut self,
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        batch : GpuBatch,
+        completed : i64
+    ) : i64 ! GpuError {
+        let bytes : i64 = batch.uploadBytes();
+        if (bytes == 0) {
+            return -1;
+        }
+        let i : i64 = self.pick(bytes, completed);
+        if (self.blocks[i].buffer.size < bytes) {
+            self.enlarge(ctx, mut heap, i, bytes);
+        }
+        Mem::copy(self.blocks[i].buffer.mapped(), batch.uploadBase(), bytes);
+        return i;
+    }
+
+    /** The smallest free block of at least `bytes`, or else the largest free one. */
+    pub(file) fn pick(self, bytes : i64, completed : i64) : i64 {
+        var best : i64 = -1;
+        for (i of 0..self.blocks.length) {
+            if (self.blocks[i].until <= completed && (best < 0 || self.suits(i, best, bytes))) {
+                best = i;
+            }
+        }
+        return best.max(0);
+    }
+
+    /** Whether block `a` is a better place for `bytes` bytes than block `b`. */
+    pub(file) fn suits(self, a : i64, b : i64, bytes : i64) : bool {
+        let sizeA : i64 = self.blocks[a].buffer.size;
+        let sizeB : i64 = self.blocks[b].buffer.size;
+        if (sizeB < bytes) {
+            return sizeA > sizeB;
+        }
+        return sizeA >= bytes && sizeA < sizeB;
+    }
+
+    /** Make block `i`, which is free, one of `bytes` bytes. */
+    pub(file) fn enlarge(
+        mut self,
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        i : i64,
+        bytes : i64
+    ) : void ! GpuError {
+        VkMem::destroyBuffer(ctx, mut heap, self.blocks[i].buffer);
+        self.blocks[i].buffer = VkMem::makeBuffer(
+            ctx,
+            mut heap,
+            bytes,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            MemUse::Staging
+        );
+        if (self.blocks[i].buffer.isNone()) {
+            throw GpuError(
+                GpuFault::OutOfMemory,
+                "submit: no memory for ${bytes} bytes of uploads"
+            );
+        }
+    }
+
+    /** The `VkBuffer` of block `i`; 0 for -1. */
+    pub(crate) fn at(self, i : i64) : i64 {
+        if (i < 0) {
+            return 0;
+        }
+        return self.blocks[i].buffer.buffer;
+    }
+
+    /** Submission `serial` reads block `i`, if it is one. */
+    pub(crate) fn sent(mut self, i : i64, serial : i64) : void {
+        if (i >= 0) {
+            self.blocks[i].until = serial;
+        }
+    }
+
+    /** Destroy the blocks, on an idle device. They are made again when they are needed. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
+        for (i of 0..self.blocks.length) {
+            VkMem::destroyBuffer(ctx, mut heap, self.blocks[i].buffer);
+            self.blocks[i].buffer = GpuBuffer::none();
+        }
+    }
+}

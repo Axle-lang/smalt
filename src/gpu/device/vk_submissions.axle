@@ -21,7 +21,7 @@ use crate::gpu::device::vk_error::VkErr;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_const::{VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS};
+use crate::sys::vk::vk_const::{VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS, VK_TIMEOUT};
 use crate::sys::vk::vk_types::{VkInit, VkSubmitInfo};
 
 /** Submissions that can be unfinished at once. */
@@ -150,6 +150,20 @@ pub(crate) class VkSubmissions {
             self.completed = serial;
         }
         return r;
+    }
+
+    /** Bring `completed` up to date without waiting; `VK_SUCCESS`, or a lost device's error. */
+    pub(crate) fn poll(mut self, ctx : VkContext) : i32 {
+        while (self.completed < self.last) {
+            let r : i32 = self.wait(ctx, self.completed + 1, 0);
+            if (r == VK_TIMEOUT) {
+                return VK_SUCCESS;
+            }
+            if (r != VK_SUCCESS) {
+                return r;
+            }
+        }
+        return VK_SUCCESS;
     }
 
     /** Destroy the fences: teardown, on an idle device. */

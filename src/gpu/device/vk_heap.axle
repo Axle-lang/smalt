@@ -34,8 +34,8 @@
 //
 // # Windows of mutation
 //
-// Single-threaded, like everything in the backend: only the thread that owns the
-// window calls in.
+// One thread at a time: for a `Renderer` the one that owns the window, for a `GpuDevice`
+// the one that holds its lock.
 
 use crate::gpu::device::heap_ranges::HeapRanges;
 use crate::gpu::device::vk_context::VkContext;
@@ -126,6 +126,9 @@ pub(crate) class GpuHeap {
     typeCount : i32;
     typeFlags : i32[];
 
+    /** Per memory type: the most it could ever give. */
+    typeBytes : i64[];
+
     /** Per memory type: whether the driver refused a block of it, until one is given back. */
     full : bool[];
 
@@ -141,9 +144,11 @@ pub(crate) class GpuHeap {
     constructor(ctx : VkContext) {
         self.typeCount = ctx.memoryTypeCount();
         self.typeFlags = new i32[self.typeCount.max(1) as i64];
+        self.typeBytes = new i64[self.typeCount.max(1) as i64];
         self.full = new bool[self.typeCount.max(1) as i64];
         for (i of 0..self.typeCount) {
             self.typeFlags[i as i64] = ctx.typeFlags(i);
+            self.typeBytes[i as i64] = ctx.heapBytes(i);
             self.full[i as i64] = false;
         }
         self.blocks = new HeapBlock[GpuHeap::MAX_BLOCKS as i64];
@@ -199,6 +204,10 @@ pub(crate) class GpuHeap {
         align : i64
     ) : HeapAlloc {
         if (size <= 0 || memType < 0 || memType >= self.typeCount) {
+            return HeapAlloc::none();
+        }
+        if (size > self.typeBytes[memType as i64]) {
+            // More than there is: Vulkan does not allow asking.
             return HeapAlloc::none();
         }
         let kind : BlockKind = BlockKind { memType: memType, linear: linear };
@@ -274,7 +283,8 @@ pub(crate) class GpuHeap {
         var r : i32 = ctx.table.allocateMemory(ctx.device, info, Raw::at(ctx.scratch));
         if (r < 0) {
             block.ranges.close();
-            self.full[kind.memType as i64] = true;
+            // One large piece refused says nothing about the small ones.
+            self.full[kind.memType as i64] = self.full[kind.memType as i64] || !dedicated;
             return -1;
         }
         block.mem = Mem::qwordAt(ctx.scratch, 0);

@@ -1,0 +1,260 @@
+// gradient — a conjugate gradient in 64-bit floats that stops by itself.
+//
+// Hundreds of iterations go to the GPU in one batch, every dispatch sized by a buffer. The
+// kernel that measures the residual zeroes those sizes once it is small enough, and what is
+// left of the batch costs next to nothing: no round trip to the CPU to decide.
+//
+// The answer is judged by the CPU — the residual of the original system — and two runs have
+// to give the same bits.
+
+use smalt::{
+    Access, BindingHandle, BufferHandle, Cap, GpuBatch, GpuDevice, GpuError, GpuTicket, KernelDesc,
+    KernelHandle
+};
+
+use crate::kernels::Kernels;
+use crate::timing::Timing;
+use crate::words::{Bench, Words};
+
+/** The grid's side: 16 384 unknowns. */
+const GRID_SIDE : i32 = 128;
+
+/** Iterations in the batch: about twice what it takes. */
+const GRID_STEPS : i32 = 400;
+
+/** Where the sizes of the narrow dispatches are, behind those of the wide ones. */
+const GRID_ONE : i64 = 12;
+
+/** Bytes of the scalars, and where in them. */
+const SCALARS_BYTES : i64 = 40;
+const SCALAR_RR : i64 = 0;
+const SCALAR_TARGET : i64 = 3;
+const SCALAR_ITERATIONS : i64 = 8;
+
+/** The solver's buffers. */
+class GridBuffers {
+    pub x       : BufferHandle;
+    pub r       : BufferHandle;
+    pub p       : BufferHandle;
+    pub q       : BufferHandle;
+    pub partial : BufferHandle;
+    pub state   : BufferHandle;
+    pub counts  : BufferHandle;
+
+    /** On `gpu`. */
+    constructor(mut gpu : GpuDevice) ! GpuError {
+        let n : i64 = (GRID_SIDE as i64) * (GRID_SIDE as i64);
+        self.x = Bench::deviceBuffer(mut gpu, n * 8);
+        self.r = Bench::deviceBuffer(mut gpu, n * 8);
+        self.p = Bench::deviceBuffer(mut gpu, n * 8);
+        self.q = Bench::deviceBuffer(mut gpu, n * 8);
+        self.partial = Bench::deviceBuffer(mut gpu, n / 64 * 8);
+        self.state = Bench::deviceBuffer(mut gpu, SCALARS_BYTES);
+        self.counts = Bench::deviceBuffer(mut gpu, 24);
+    }
+}
+
+/** What a stage is made from. */
+struct GridPlan {
+    pub code  : i32[];
+    pub bytes : i64;
+
+    /** Where its size is among the counts. */
+    pub at : i64 = 0;
+
+    pub buffers : BufferHandle[];
+    pub access  : Access[];
+}
+
+/** A kernel and what it works on. */
+struct GridStage {
+    pub kernel : KernelHandle;
+    pub bound  : BindingHandle;
+
+    /** Where its size is. */
+    pub at : i64;
+}
+
+/** The check. */
+pub(crate) class Gradient {
+    on     : GridBuffers;
+    stages : GridStage[];
+
+    /** The five kernels, bound, in the order of an iteration. */
+    constructor(mut gpu : GpuDevice) ! GpuError {
+        self.on = new GridBuffers(mut gpu);
+        self.stages = new GridStage[5];
+        self.stages[0] = Gradient::stage(mut gpu, GridPlan {
+            code: Kernels::apply(),
+            bytes: Kernels::applyBytes(),
+            buffers: [self.on.p, self.on.q, self.on.partial],
+            access: [Access::Read, Access::Write, Access::Write],
+        });
+        self.stages[1] = Gradient::stage(mut gpu, GridPlan {
+            code: Kernels::alpha(),
+            bytes: Kernels::alphaBytes(),
+            at: GRID_ONE,
+            buffers: [self.on.partial, self.on.state],
+            access: [Access::Read, Access::ReadWrite],
+        });
+        self.stages[2] = Gradient::updateStage(mut gpu, self.on);
+        self.stages[3] = Gradient::stage(mut gpu, GridPlan {
+            code: Kernels::beta(),
+            bytes: Kernels::betaBytes(),
+            at: GRID_ONE,
+            buffers: [self.on.partial, self.on.state, self.on.counts],
+            access: [Access::Read, Access::ReadWrite, Access::Write],
+        });
+        self.stages[4] = Gradient::stage(mut gpu, GridPlan {
+            code: Kernels::direction(),
+            bytes: Kernels::directionBytes(),
+            buffers: [self.on.p, self.on.r, self.on.state],
+            access: [Access::ReadWrite, Access::Read, Access::Read],
+        });
+    }
+
+    /** The third stage, which has the most buffers. */
+    static fn updateStage(mut gpu : GpuDevice, on : GridBuffers) : GridStage ! GpuError {
+        return Gradient::stage(mut gpu, GridPlan {
+            code: Kernels::update(),
+            bytes: Kernels::updateBytes(),
+            buffers: [on.x, on.r, on.p, on.q, on.state, on.partial],
+            access: [
+                Access::ReadWrite,
+                Access::ReadWrite,
+                Access::Read,
+                Access::Read,
+                Access::Read,
+                Access::Write,
+            ],
+        });
+    }
+
+    /** The kernel of `plan`, bound. */
+    static fn stage(mut gpu : GpuDevice, own plan : GridPlan) : GridStage ! GpuError {
+        let at : i64 = plan.at;
+        let bound : BindingHandle = gpu.bind(plan.buffers);
+        let kernel : KernelHandle = gpu.kernel(KernelDesc {
+            code: plan.code,
+            bytes: plan.bytes,
+            access: plan.access,
+            pushBytes: 4,
+        });
+        return GridStage { kernel: kernel, bound: bound, at: at };
+    }
+
+    /** Run it; how many claims failed. */
+    pub(crate) static fn run(mut gpu : GpuDevice) : i32 ! GpuError {
+        if (!gpu.has(Cap::Float64)) {
+            println("  skipped: this GPU has no 64-bit floats");
+            return 0;
+        }
+        let solver = new Gradient(mut gpu);
+        let b = Gradient::rightSide();
+        defer b.close();
+        let first = new Words(b.bytes);
+        defer first.close();
+        let second = new Words(b.bytes);
+        defer second.close();
+        let steps : i32 = solver.solve(mut gpu, b, first);
+        solver.solve(mut gpu, b, second);
+        let left : f64 = Gradient::residual(first, b);
+        println("  ${steps} iterations, relative residual ${left}");
+        var fails : i32 = Bench::expect(left < 0.000000001, "the CPU finds the residual small");
+        fails += Bench::expect(steps > 10 && steps < GRID_STEPS, "the GPU stopped by itself");
+        fails += Bench::expect(first.same(second), "two runs give the same bits");
+        return fails;
+    }
+
+    /** A right-hand side with no symmetry. */
+    static fn rightSide() : Words {
+        let n : i64 = (GRID_SIDE as i64) * (GRID_SIDE as i64);
+        let b = new Words(n * 8);
+        for (i of 0..n) {
+            b.setReal(i, (((i * 7919) % 1009) as f64) / 1009.0 - 0.5);
+        }
+        return b;
+    }
+
+    /** Solve for `b` into `x`; the number of iterations it took. */
+    fn solve(self, mut gpu : GpuDevice, b : Words, x : Words) : i32 ! GpuError {
+        let timed : bool = gpu.has(Cap::Timestamps);
+        let batch = new GpuBatch();
+        Timing::mark(mut batch, timed, "start");
+        self.addStart(mut batch, b);
+        Timing::mark(mut batch, timed, "upload");
+        batch.pushI32(0, GRID_SIDE);
+        for (i of 0..GRID_STEPS) {
+            for (k of 0..self.stages.length) {
+                let s : GridStage = self.stages[k];
+                batch.dispatchIndirect(s.kernel, s.bound, self.on.counts, s.at);
+            }
+        }
+        Timing::mark(mut batch, timed, "solve");
+        let ticket : GpuTicket = Bench::finish(mut gpu, batch);
+        Timing::print(mut gpu, ticket);
+        Bench::fetch(mut gpu, self.on.x, x);
+        let state = new Words(SCALARS_BYTES);
+        defer state.close();
+        Bench::fetch(mut gpu, self.on.state, state);
+        return state.int(SCALAR_ITERATIONS);
+    }
+
+    /** x = 0, r = p = b, and the sizes of the dispatches. */
+    fn addStart(self, mut batch : GpuBatch, b : Words) : void {
+        var rr : f64 = 0.0;
+        for (i of 0..(b.bytes / 8)) {
+            rr += b.real(i) * b.real(i);
+        }
+        let state = new Words(SCALARS_BYTES);
+        defer state.close();
+        state.setReal(SCALAR_RR, rr);
+        state.setReal(SCALAR_TARGET, rr * 0.0000000000000000000001);
+        let counts = new Words(24);
+        defer counts.close();
+        for (i of 0..6) {
+            counts.setInt(i as i64, 1);
+        }
+        counts.setInt(0, GRID_SIDE * GRID_SIDE / 64);
+        batch.fill(self.on.x, 0, b.bytes, 0);
+        batch.upload(self.on.r, 0, b.at, b.bytes);
+        batch.upload(self.on.p, 0, b.at, b.bytes);
+        batch.upload(self.on.state, 0, state.at, state.bytes);
+        batch.upload(self.on.counts, 0, counts.at, counts.bytes);
+    }
+
+    /** |b - A x| / |b|, on the CPU. */
+    static fn residual(x : Words, b : Words) : f64 {
+        var left : f64 = 0.0;
+        var whole : f64 = 0.0;
+        for (row of 0..GRID_SIDE) {
+            for (col of 0..GRID_SIDE) {
+                let i : i64 = (row * GRID_SIDE + col) as i64;
+                let d : f64 = b.real(i) - Gradient::applied(x, row, col);
+                left += d * d;
+                whole += b.real(i) * b.real(i);
+            }
+        }
+        return (left / whole).sqrt();
+    }
+
+    /** Row `row`, `col` of A x. */
+    static fn applied(x : Words, row : i32, col : i32) : f64 {
+        let i : i64 = (row * GRID_SIDE + col) as i64;
+        let side : i64 = GRID_SIDE as i64;
+        var v : f64 = x.real(i) * 4.05;
+        if (col > 0) {
+            v -= x.real(i - 1);
+        }
+        if (col < GRID_SIDE - 1) {
+            v -= x.real(i + 1);
+        }
+        if (row > 0) {
+            v -= x.real(i - side);
+        }
+        if (row < GRID_SIDE - 1) {
+            v -= x.real(i + side);
+        }
+        return v;
+    }
+}

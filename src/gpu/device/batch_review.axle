@@ -1,0 +1,119 @@
+// batch_review — is a batch one that can be run?
+//
+// Vulkan does not check: a stale handle or a copy past the end of a buffer is a crash, or
+// someone else's memory. So everything a batch names is looked at before any of it is
+// recorded, and a batch with a mistake is refused whole, with the number of the command.
+
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, INDIRECT_BYTES, OpKind};
+use crate::gpu::device::gpu_caps::Cap;
+use crate::gpu::device::gpu_limits::GpuLimits;
+use crate::gpu::device::gpu_survey::GpuInfo;
+
+/** Looks a batch over. */
+pub(crate) class BatchReview {
+    /** What is wrong with `batch` on a device with `objects`, or "". */
+    pub(crate) static fn problem(
+        batch : GpuBatch,
+        objects : DeviceObjects,
+        info : GpuInfo
+    ) : string {
+        let mistake : string = batch.mistake();
+        if (mistake.byteLength != 0) {
+            return mistake;
+        }
+        for (i of 0..batch.length()) {
+            let op : BatchOp = batch.op(i);
+            let found : string = BatchReview::look(op, objects, info);
+            if (found.byteLength != 0) {
+                return "command ${i}, ${op.name()}: ${found}";
+            }
+        }
+        return "";
+    }
+
+    /** What is wrong with `op`, or "". */
+    pub(file) static fn look(op : BatchOp, objects : DeviceObjects, info : GpuInfo) : string {
+        return match op.kind {
+            OpKind::Upload => objects.buffers.rangeProblem(op.target, op.at, op.bytes),
+            OpKind::Fill => objects.buffers.rangeProblem(op.target, op.at, op.bytes),
+            OpKind::Copy => BatchReview::copy(op, objects),
+            OpKind::Dispatch => BatchReview::dispatch(op, objects, info.limits),
+            OpKind::Indirect => BatchReview::indirect(op, objects),
+            OpKind::Mark => BatchReview::mark(info),
+            OpKind::Barrier => "",
+        };
+    }
+
+    /** Both ranges, which may not overlap. */
+    pub(file) static fn copy(op : BatchOp, objects : DeviceObjects) : string {
+        let source : string = objects.buffers.rangeProblem(op.source, op.from, op.bytes);
+        if (source.byteLength != 0) {
+            return source;
+        }
+        let target : string = objects.buffers.rangeProblem(op.target, op.at, op.bytes);
+        if (target.byteLength != 0) {
+            return target;
+        }
+        let same : bool = op.source.index == op.target.index;
+        if (same && op.from < op.at + op.bytes && op.at < op.from + op.bytes) {
+            return "the two ranges of the same buffer overlap";
+        }
+        return "";
+    }
+
+    /** The kernel with its buffers, and the number of workgroups. */
+    pub(file) static fn dispatch(
+        op : BatchOp,
+        objects : DeviceObjects,
+        limits : GpuLimits
+    ) : string {
+        if (op.x > limits.groupsX || op.y > limits.groupsY || op.z > limits.groupsZ) {
+            return "more workgroups than the GPU takes at once";
+        }
+        return BatchReview::kernel(op, objects);
+    }
+
+    /** The kernel with its buffers, and the counts. */
+    pub(file) static fn indirect(op : BatchOp, objects : DeviceObjects) : string {
+        let counts : string = objects.buffers.rangeProblem(op.target, op.at, INDIRECT_BYTES);
+        if (counts.byteLength != 0) {
+            return counts;
+        }
+        return BatchReview::kernel(op, objects);
+    }
+
+    /** Whether the kernel can run with what it is given. */
+    pub(file) static fn kernel(op : BatchOp, objects : DeviceObjects) : string {
+        if (!objects.kernels.holds(op.kernel)) {
+            return "the kernel was released, or never was";
+        }
+        if (!objects.bindings.holds(op.bindings)) {
+            return "the bindings were released, or never were";
+        }
+        let wanted : i32 = objects.kernels.bufferCount(op.kernel);
+        let given : i32 = objects.bindings.count(op.bindings);
+        if (wanted != given) {
+            return "the kernel has ${wanted} buffers and is given ${given}";
+        }
+        for (i of 0..given) {
+            if (!objects.buffers.holds(objects.bindings.buffer(op.bindings, i))) {
+                return "buffer ${i} of the bindings was released";
+            }
+        }
+        let push : i32 = objects.kernels.pushBytesOf(op.kernel);
+        if (op.pushBytes < push) {
+            let set : i32 = op.pushBytes;
+            return "the kernel reads ${push} bytes of push constants and ${set} were set";
+        }
+        return "";
+    }
+
+    /** Whether the GPU can tell the time. */
+    pub(file) static fn mark(info : GpuInfo) : string {
+        if (!info.caps.has(Cap::Timestamps)) {
+            return "the GPU lacks Timestamps";
+        }
+        return "";
+    }
+}

@@ -1,0 +1,538 @@
+// gpu_device — a GPU to compute with, and no window anywhere.
+//
+//     let gpu = new GpuDevice(GpuDesc { need: [Cap::Float64] });
+//     defer gpu.close();
+//
+//     let kernel = gpu.kernel(KernelDesc { code: words, bytes: n, access: [Access::ReadWrite] });
+//     let values = gpu.buffer(BufferDesc { bytes: size });
+//     let result = gpu.buffer(BufferDesc { bytes: size, memory: BufferMemory::Readback });
+//
+//     let work = new GpuBatch();
+//     work.upload(values, 0, address, size);
+//     work.dispatch(kernel, gpu.bind([values]), groups, 1, 1);
+//     work.copy(values, 0, result, 0, size);
+//     let ticket = gpu.submit(work);
+//     if (gpu.wait(ticket, 1000)) { gpu.read(result, 0, address, size); }
+//
+// # Threads
+//
+// Any thread may call any method: each takes the device's lock. Filling a batch takes no lock
+// at all, so several threads can each prepare their own.
+//
+// # What fails, and how
+//
+// Everything raises `GpuError`, whose `kind` says what to do about it. A mistake —
+// a released buffer, a range past the end — is refused before the GPU sees it. Running out
+// of memory leaves the device as it was: release something and try again. `Lost` is final:
+// the driver took the GPU back, most often because one dispatch ran too long (Windows
+// allows about two seconds), and only a new device will do.
+//
+// # Releasing
+//
+// `release…` may be called while the GPU is still using a thing: it goes away when the
+// work submitted so far is over. A batch that names it is refused from then on.
+
+use crate::gpu::device::batch_encoder::BatchEncoder;
+use crate::gpu::device::batch_review::BatchReview;
+use crate::gpu::device::batch_slots::{BatchSlot, BatchSlots, SLOTS_MAX};
+use crate::gpu::device::device_bindings::DeviceBindings;
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_batch::GpuBatch;
+use crate::gpu::device::gpu_caps::Cap;
+use crate::gpu::device::gpu_clock::{GpuClock, GpuTime};
+use crate::gpu::device::gpu_desc::{BufferDesc, BufferMemory, GpuDesc, KernelDesc};
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::gpu_facts::{GpuFloats, GpuSpace};
+use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, GpuTicket, KernelHandle};
+use crate::gpu::device::gpu_limits::{GpuIdentity, GpuLimits};
+use crate::gpu::device::gpu_opening::GpuOpening;
+use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::kernel_review::KernelReview;
+use crate::gpu::device::staging_shelf::StagingShelf;
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_submissions::VkSubmissions;
+use crate::gpu::handle::HandleTable;
+use crate::kernel::mem::Mem;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::VK_TIMEOUT;
+use crate::sys::vk::vk_types::{VkInit, VkSubmitInfo};
+
+/** Nanoseconds a wait keeps the lock at a time, so that other threads get their turn. */
+const WAIT_SLICE : i64 = 1000000;
+
+/** A GPU, open for work. */
+pub class GpuDevice : Closeable {
+    vulkan  : GpuOpening;
+    info    : GpuInfo;
+    clock   : GpuClock;
+    heap    : GpuHeap;
+    grave   : VkGraveyard;
+    cmd     : VkCmd;
+    subs    : VkSubmissions;
+    objects : DeviceObjects;
+    slots   : BatchSlots;
+    staging : StagingShelf;
+    encoder : BatchEncoder;
+
+    /** The command buffer being sent: the driver reads it by address. */
+    sending : i64[];
+
+    closed : bool = false;
+    lost   : bool = false;
+
+    /** Open the best GPU that has what `desc` needs, or the one it names. */
+    constructor(desc : GpuDesc) ! GpuError {
+        let vulkan : GpuOpening = GpuOpening::begin(desc);
+        self.info = vulkan.choose(desc);
+        self.heap = new GpuHeap(vulkan.ctx);
+        self.cmd = new VkCmd(vulkan.ctx);
+        self.subs = new VkSubmissions();
+        self.grave = new VkGraveyard();
+        self.objects = new DeviceObjects(HandleTable::freshSeed(vulkan.ctx.instance));
+        self.slots = new BatchSlots();
+        self.staging = new StagingShelf(SLOTS_MAX);
+        self.encoder = new BatchEncoder();
+        self.sending = new i64[1];
+        self.clock = GpuClock::ofQueue(vulkan.ctx);
+        self.vulkan = vulkan;
+        if (!self.cmd.isReady() || !self.subs.isReady()) {
+            self.close();
+            throw GpuError(
+                GpuFault::OutOfMemory,
+                "vulkan: no memory for the device's command pool"
+            );
+        }
+    }
+
+    /**
+     * The GPUs of the machine, a software Vulkan included; `GpuDesc.index` counts in this
+     * order. Throws when there is no Vulkan at all.
+     */
+    pub static fn list() : GpuInfo[] ! GpuError {
+        let vulkan : GpuOpening = GpuOpening::begin(GpuDesc { index: -1 });
+        defer vulkan.close();
+        let found : GpuInfo[] = new GpuInfo[vulkan.survey.count()];
+        for (i of 0..found.length) {
+            found[i] = vulkan.survey.info(i);
+        }
+        return found;
+    }
+
+    /** Whether the GPU has `cap`. It is on: nothing else needs doing to use it. */
+    pub fn has(self, cap : Cap) : bool {
+        return self.info.caps.has(cap);
+    }
+
+    /** How much the GPU takes at once. */
+    pub fn limits(self) : GpuLimits {
+        return self.info.limits;
+    }
+
+    /** Which GPU and driver this is. */
+    pub fn identity(self) : GpuIdentity {
+        return self.info.identity;
+    }
+
+    /** What kernels can ask of floating-point arithmetic. */
+    pub fn floats(self) : GpuFloats ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            if (!self.has(Cap::FloatControls)) {
+                return GpuFloats { keepsNan32: false };
+            }
+            return GpuFloats::read(self.vulkan.probe, self.vulkan.ctx.physical);
+        }
+    }
+
+    /** How much memory the GPU has, and with `Cap::MemoryBudget` how much is free. */
+    pub fn space(self) : GpuSpace ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            return GpuSpace::read(
+                self.vulkan.ctx.table,
+                self.vulkan.probe,
+                self.vulkan.ctx.physical,
+                self.has(Cap::MemoryBudget)
+            );
+        }
+    }
+
+    /** Whether the driver took the GPU back. */
+    pub fn isLost(self) : bool {
+        synchronized (self) {
+            return self.lost;
+        }
+    }
+
+    /** Whether validation was asked for and is on. */
+    pub fn isValidating(self) : bool {
+        return self.vulkan.ctx.validating;
+    }
+
+    /** A buffer. Its contents are undefined until something writes them. */
+    pub fn buffer(mut self, desc : BufferDesc) : BufferHandle ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            if (desc.bytes <= 0) {
+                throw GpuError(GpuFault::Invalid, "buffer: the size is not above zero");
+            }
+            if (!self.objects.buffers.hasRoom()) {
+                throw GpuError(GpuFault::OutOfMemory, "buffer: the device has as many as it can");
+            }
+            self.sweep();
+            var made : BufferHandle = self.makeBuffer(desc);
+            if (made.isNone()) {
+                self.giveBack();
+                made = self.makeBuffer(desc);
+            }
+            if (made.isNone()) {
+                throw GpuError(GpuFault::OutOfMemory, "buffer: no memory for ${desc.bytes} bytes");
+            }
+            return made;
+        }
+    }
+
+    /** A kernel, compiled for this GPU. */
+    pub fn kernel(mut self, desc : KernelDesc) : KernelHandle ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            KernelReview::check(desc, self.info, self.vulkan.version(self.info));
+            return self.objects.kernels.make(
+                self.vulkan.ctx,
+                self.vulkan.compute,
+                mut self.objects.layouts,
+                desc
+            );
+        }
+    }
+
+    /**
+     * `list` as the buffers of a kernel: the first is binding 0 of set 0, and so on. They serve
+     * any kernel with as many buffers.
+     */
+    pub fn bind(mut self, list : BufferHandle[]) : BindingHandle ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            GpuDevice::refuse(
+                "bind",
+                DeviceBindings::problem(self.objects.buffers, list, self.info.limits)
+            );
+            self.poll();
+            return self.objects.bindings.make(
+                self.vulkan.ctx,
+                mut self.objects.layouts,
+                self.objects.buffers,
+                list,
+                self.subs.completed
+            );
+        }
+    }
+
+    /**
+     * Send `batch` to the GPU, without waiting for it. The batch can be changed or sent again
+     * at once. Batches run in the order they are sent, each seeing what the last one wrote.
+     * With 32 batches unfinished, this waits for the oldest.
+     */
+    pub fn submit(mut self, batch : GpuBatch) : GpuTicket ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            GpuDevice::refuse("submit", BatchReview::problem(batch, self.objects, self.info));
+            try {
+                return self.send(batch);
+            } catch e : GpuError {
+                self.noteFault(e.kind);
+                throw GpuError(e.kind, e.message);
+            }
+        }
+    }
+
+    /** Whether the work of `ticket` is over. */
+    pub fn isDone(mut self, ticket : GpuTicket) : bool ! GpuError {
+        return self.waitSlice(ticket, 0);
+    }
+
+    /**
+     * Wait for the work of `ticket`, `ms` milliseconds at most; false when it is not over by
+     * then. Other threads can use the device meanwhile.
+     */
+    pub fn wait(mut self, ticket : GpuTicket, ms : i32) : bool ! GpuError {
+        var left : i64 = (ms as i64) * 1000000;
+        while (left > WAIT_SLICE) {
+            if (self.waitSlice(ticket, WAIT_SLICE)) {
+                return true;
+            }
+            left -= WAIT_SLICE;
+        }
+        return self.waitSlice(ticket, left.max(0));
+    }
+
+    /**
+     * Copy `bytes` bytes at `address` into an `Upload` buffer at `at`. Refused while
+     * submitted work uses the buffer: wait for it first.
+     */
+    pub fn write(
+        mut self,
+        target : BufferHandle,
+        at : i64,
+        address : i64,
+        bytes : i64
+    ) : void ! GpuError {
+        synchronized (self) {
+            let to : i64 = self.mapped("write", target, at, address, bytes, BufferMemory::Upload);
+            Mem::copy(to, address, bytes);
+        }
+    }
+
+    /** Copy `bytes` bytes of a `Readback` buffer from `at` to `address`; refused as `write` is. */
+    pub fn read(
+        mut self,
+        source : BufferHandle,
+        at : i64,
+        address : i64,
+        bytes : i64
+    ) : void ! GpuError {
+        synchronized (self) {
+            let from : i64 = self.mapped(
+                "read",
+                source,
+                at,
+                address,
+                bytes,
+                BufferMemory::Readback
+            );
+            Mem::copy(address, from, bytes);
+        }
+    }
+
+    /**
+     * When each mark of a finished batch was reached. They are kept until 32 more batches have
+     * been sent.
+     */
+    pub fn times(mut self, ticket : GpuTicket) : GpuTime[] ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            self.checkTicket(ticket);
+            self.poll();
+            if (ticket.serial > self.subs.completed) {
+                throw GpuError(GpuFault::Invalid, "times: the batch is not over");
+            }
+            let slot : i64 = self.slots.find(ticket.serial);
+            if (slot < 0) {
+                throw GpuError(GpuFault::Invalid, "times: too many batches were sent since");
+            }
+            return self.clock.read(self.vulkan.ctx, self.vulkan.compute, self.slots.at(slot));
+        }
+    }
+
+    /** Let a buffer go. Releasing one twice does nothing, here and below. */
+    pub fn releaseBuffer(mut self, h : BufferHandle) : void {
+        synchronized (self) {
+            if (!self.closed) {
+                self.makeRoom();
+                self.objects.buffers.release(mut self.grave, h, self.subs.next());
+            }
+        }
+    }
+
+    /** Let a kernel go. */
+    pub fn releaseKernel(mut self, h : KernelHandle) : void {
+        synchronized (self) {
+            if (!self.closed) {
+                self.makeRoom();
+                self.objects.kernels.release(self.vulkan.ctx, mut self.grave, h, self.subs.next());
+            }
+        }
+    }
+
+    /** Let bindings go. Their buffers stay. */
+    pub fn releaseBindings(mut self, h : BindingHandle) : void {
+        synchronized (self) {
+            if (!self.closed) {
+                self.objects.bindings.release(h);
+            }
+        }
+    }
+
+    /** Wait for the GPU, and give everything back. A second call does nothing. */
+    pub fn close(mut self) : void {
+        synchronized (self) {
+            if (self.closed) {
+                return;
+            }
+            self.closed = true;
+            let ctx = self.vulkan.ctx;
+            ctx.waitIdle();
+            self.grave.flush(ctx, mut self.heap);
+            self.slots.destroyAll(ctx, self.vulkan.compute);
+            self.staging.destroyAll(ctx, mut self.heap);
+            self.objects.destroyAll(ctx, mut self.heap);
+            self.subs.destroy(ctx);
+            self.cmd.destroy(ctx);
+            self.heap.destroy(ctx);
+            self.vulkan.close();
+        }
+    }
+
+    // What follows runs under the lock its caller took.
+
+    /** Raise the error of a device that can do no more. */
+    pub(file) fn checkOpen(self) : void ! GpuError {
+        if (self.closed) {
+            throw GpuError(GpuFault::Invalid, "the device is closed");
+        }
+        if (self.lost) {
+            throw GpuError(GpuFault::Lost, "the GPU was lost; only a new device will do");
+        }
+    }
+
+    /** Raise the error of a ticket this device never gave. */
+    pub(file) fn checkTicket(self, ticket : GpuTicket) : void ! GpuError {
+        if (ticket.serial <= 0 || ticket.serial > self.subs.sent()) {
+            throw GpuError(GpuFault::Invalid, "the ticket is not one of this device's");
+        }
+    }
+
+    /** Raise the error of `mistake`, made in calling `what`, unless it is "". */
+    pub(file) static fn refuse(what : string, mistake : string) : void ! GpuError {
+        if (mistake.byteLength != 0) {
+            throw GpuError(GpuFault::Invalid, "${what}: ${mistake}");
+        }
+    }
+
+    /**
+     * The address of `bytes` bytes at `at` of `h`, in `memory`, for `what` to copy from or to
+     * `address`; or the error of an access that cannot be made.
+     */
+    pub(file) fn mapped(
+        mut self,
+        what : string,
+        h : BufferHandle,
+        at : i64,
+        address : i64,
+        bytes : i64,
+        memory : BufferMemory
+    ) : i64 ! GpuError {
+        self.checkOpen();
+        self.poll();
+        if (address == 0) {
+            GpuDevice::refuse(what, "a null address");
+        }
+        GpuDevice::refuse(
+            what,
+            self.objects.buffers.hostProblem(h, at, bytes, memory, self.subs.completed)
+        );
+        return self.objects.buffers.at(h).mapped() + at;
+    }
+
+    /** Remember a lost GPU. */
+    pub(file) fn noteFault(mut self, kind : GpuFault) : void {
+        self.lost = self.lost || kind == GpuFault::Lost;
+    }
+
+    /** One slice of `wait`, under the lock. */
+    pub(file) fn waitSlice(mut self, ticket : GpuTicket, ns : i64) : bool ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            self.checkTicket(ticket);
+            let r : i32 = self.subs.wait(self.vulkan.ctx, ticket.serial, ns);
+            if (r == VK_TIMEOUT) {
+                return false;
+            }
+            self.checkAnswer(r, "waiting for a batch");
+            return true;
+        }
+    }
+
+    /** Learn which submissions are over. */
+    pub(file) fn poll(mut self) : void ! GpuError {
+        self.checkAnswer(self.subs.poll(self.vulkan.ctx), "asking about the submitted work");
+    }
+
+    /** Raise the error of result code `r`, remembering a lost GPU. */
+    pub(file) fn checkAnswer(mut self, r : i32, what : string) : void ! GpuError {
+        self.noteFault(GpuFaults::kindOf(r));
+        GpuFaults::check(r, what);
+    }
+
+    /** Record `batch`, which has been checked, and hand it to the queue. */
+    pub(file) fn send(mut self, batch : GpuBatch) : GpuTicket ! GpuError {
+        let ctx = self.vulkan.ctx;
+        let compute = self.vulkan.compute;
+        self.sweep();
+        let slot : BatchSlot = self.slots.at(self.slots.take(ctx, self.cmd, mut self.subs));
+        slot.prepare(ctx, compute, batch);
+        let block : i64 = self.loadUploads(batch);
+        self.encoder.record(
+            ctx,
+            compute,
+            mut self.cmd,
+            self.objects,
+            slot,
+            self.staging.at(block),
+            batch
+        );
+        self.sending[0] = slot.commands;
+        var info : VkSubmitInfo = VkInit::submitInfo();
+        info.commandBufferCount = 1;
+        info.pCommandBuffers = VkAddr::handles(self.sending);
+        GpuFaults::check(self.subs.submit(ctx, info), "sending a batch");
+        let serial : i64 = self.subs.sent();
+        self.objects.noteUse(batch, serial);
+        slot.sent(serial, batch);
+        self.staging.sent(block, serial);
+        return GpuTicket { serial: serial };
+    }
+
+    /** `StagingShelf::load` for `batch`, tried again with all the memory there can be. */
+    pub(file) fn loadUploads(mut self, batch : GpuBatch) : i64 ! GpuError {
+        let ctx = self.vulkan.ctx;
+        try {
+            return self.staging.load(ctx, mut self.heap, batch, self.subs.completed);
+        } catch e : GpuError {
+            self.giveBack();
+        }
+        return self.staging.load(ctx, mut self.heap, batch, self.subs.completed);
+    }
+
+    /** `DeviceBuffers::make` on this device. */
+    pub(file) fn makeBuffer(mut self, desc : BufferDesc) : BufferHandle {
+        return self.objects.buffers.make(
+            self.vulkan.ctx,
+            mut self.heap,
+            desc.bytes,
+            desc.memory
+        );
+    }
+
+    /** Destroy what was released and is no longer used. */
+    pub(file) fn sweep(mut self) : void ! GpuError {
+        self.poll();
+        self.grave.sweep(self.vulkan.ctx, mut self.heap, self.subs.completed);
+    }
+
+    /** Wait for the GPU, and destroy everything that was released. */
+    pub(file) fn reclaim(mut self) : void {
+        let r : i32 = self.vulkan.ctx.waitIdle();
+        self.noteFault(GpuFaults::kindOf(r));
+        self.grave.flush(self.vulkan.ctx, mut self.heap);
+    }
+
+    /**
+     * Short of memory: wait for the GPU, then free what was released and what uploads went
+     * through, which may be all that is in the way.
+     */
+    pub(file) fn giveBack(mut self) : void ! GpuError {
+        self.reclaim();
+        self.checkOpen();
+        self.staging.destroyAll(self.vulkan.ctx, mut self.heap);
+    }
+
+    /** Have room to bury one more thing. */
+    pub(file) fn makeRoom(mut self) : void {
+        if (!self.grave.hasRoom(1)) {
+            self.reclaim();
+        }
+    }
+}

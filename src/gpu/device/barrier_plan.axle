@@ -1,0 +1,319 @@
+// barrier_plan — where the GPU has to wait between two commands, and for what.
+//
+// A GPU runs commands side by side unless told otherwise. The planner is told what each
+// command reads and writes, in order, and answers with the barrier to put before it — or
+// none. It knows nothing of handles or command buffers, and needs no device: `gpu_check`
+// runs random traffic through it against an independent judge (`barrier_check`).
+//
+// # What is remembered
+//
+// Time is counted in steps. Of each resource: when it was last written and by which stage, and
+// when each stage last read it. Of each pair of stages: the time before which everything the
+// first did is over, and visible, for the second. An access is in the way when its time is not
+// before that one.
+//
+// So a barrier changes a table of nine numbers, however many resources there are, and a
+// command looks only at the resources it names. Barriers are global, and that is what makes one
+// serve every result it covers.
+//
+// A stage that waited for another which had itself waited is ordered after both, by Vulkan's
+// rules. The planner does not count on it: it would save a barrier now and then, and the
+// validation layers since 1.4 lose track of such chains and report a hazard where there is none.
+//
+// Accesses are not remembered because each stage has a fixed set: a barrier makes available
+// all its source stages write, and visible all its destination stages read or write.
+
+use crate::gpu::device::gpu_batch::BarrierMode;
+use crate::kernel::growing::longerArray;
+use crate::sys::vk::vk_const::{
+    VK_ACCESS_HOST_READ_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+    VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
+};
+
+/** Every stage a command of a batch can run in. */
+const PLAN_STAGES : i32 = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+    | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+
+/** How many they are; `BarrierPlan::laneOf` numbers them. */
+const PLAN_LANES : i32 = 3;
+
+/** Resources one command can name: well above what a kernel's bindings and its counts make. */
+const PLAN_USES : i32 = 64;
+
+/** A wait: the stages waited for, and the stages that wait. */
+pub(crate) struct Barrier {
+    pub from : i32 = 0;
+    pub to   : i32 = 0;
+
+    /** No wait. */
+    pub(crate) static fn none() : Barrier {
+        return Barrier { from: 0, to: 0 };
+    }
+
+    /** Everything a batch does waits for everything before it. */
+    pub(crate) static fn full() : Barrier {
+        return Barrier { from: VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, to: PLAN_STAGES };
+    }
+
+    /** Whether there is no wait. */
+    pub(crate) fn isNone(self) : bool {
+        return self.from == 0;
+    }
+
+    /** The access mask of what the source stages wrote. */
+    pub(crate) fn sourceAccess(self) : i32 {
+        return Barrier::pick(
+            self.from,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_ACCESS_MEMORY_WRITE_BIT
+        )
+            | Barrier::pick(
+                self.from,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT
+            )
+            | Barrier::pick(
+                self.from,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT
+            );
+    }
+
+    /** The access mask of what the destination stages read or write. */
+    pub(crate) fn targetAccess(self) : i32 {
+        return Barrier::pick(
+            self.to,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+        )
+            | Barrier::pick(
+                self.to,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT
+            )
+            | Barrier::pick(
+                self.to,
+                VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                VK_ACCESS_INDIRECT_COMMAND_READ_BIT
+            )
+            | Barrier::pick(self.to, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    }
+
+    /** `access` when `stage` is in `stages`, else 0. */
+    pub(file) static fn pick(stages : i32, stage : i32, access : i32) : i32 {
+        if ((stages & stage) != 0) {
+            return access;
+        }
+        return 0;
+    }
+}
+
+/** What a command does with one resource. */
+pub(crate) struct ResourceUse {
+    /** The resource's number, from 0. */
+    pub resource : i32;
+
+    /** The stage it is used in. */
+    pub stage : i32;
+
+    /** Whether it is written, whatever else is done with it. */
+    pub writes : bool = false;
+
+    /** Whether the CPU will read it when the batch is over. */
+    pub host : bool = false;
+}
+
+/** When a resource was last used. One record, because they are always read together. */
+struct ResourceTimes {
+    pub written : i64 = 0;
+
+    /** By stage number. */
+    pub readCompute  : i64 = 0;
+    pub readTransfer : i64 = 0;
+    pub readIndirect : i64 = 0;
+
+    /** The number of the stage that wrote. */
+    pub writer : i32 = 0;
+
+    /** When stage `lane` last read it. */
+    pub(file) fn readBy(self, lane : i32) : i64 {
+        return match lane {
+            0 => self.readCompute,
+            1 => self.readTransfer,
+            _ => self.readIndirect,
+        };
+    }
+}
+
+/** Plans the barriers of one batch at a time. */
+pub(crate) class BarrierPlan {
+    /** By resource; as long as the highest number seen asks for. */
+    times : ResourceTimes[];
+
+    /**
+     * Entry `from * PLAN_LANES + to`: what stage `from` did before this time is over for stage
+     * `to`.
+     */
+    ordered : i64[];
+
+    /** The step being described. Never goes back, so an older batch is always in the past. */
+    now : i64 = 1;
+
+    /** What the command being described does. */
+    uses  : ResourceUse[];
+    nUses : i32 = 0;
+
+    /** The stages that wrote something the CPU will read. */
+    hostWrites : i32 = 0;
+
+    /** Nothing planned yet. */
+    constructor() {
+        self.times = new ResourceTimes[0];
+        self.ordered = new i64[(PLAN_LANES * PLAN_LANES) as i64];
+        self.uses = new ResourceUse[PLAN_USES as i64];
+    }
+
+    /** Start a batch. The barrier that puts it after the work before it. */
+    pub(crate) fn start(mut self) : Barrier {
+        self.nUses = 0;
+        self.hostWrites = 0;
+        return self.explicit();
+    }
+
+    /** Say one thing the next command does. */
+    pub(crate) fn add(mut self, one : ResourceUse) : void {
+        if (one.resource as i64 >= self.times.length) {
+            self.times = longerArray<ResourceTimes>(self.times, one.resource as i64);
+        }
+        if (self.nUses < PLAN_USES) {
+            self.uses[self.nUses as i64] = one;
+            self.nUses += 1;
+        }
+    }
+
+    /** The barrier before the command just described, which is then taken as run. */
+    pub(crate) fn step(mut self, mode : BarrierMode) : Barrier {
+        self.now += 1;
+        var found : Barrier = Barrier::none();
+        if (mode == BarrierMode::Full) {
+            found = Barrier::full();
+        } else if (mode == BarrierMode::Auto) {
+            found = self.needed();
+            self.pass(found);
+        }
+        self.apply();
+        self.nUses = 0;
+        return found;
+    }
+
+    /** A barrier the program asked for. */
+    pub(crate) fn explicit(mut self) : Barrier {
+        self.now += 1;
+        self.pass(Barrier { from: PLAN_STAGES, to: PLAN_STAGES });
+        return Barrier::full();
+    }
+
+    /** End the batch: the barrier that lets the CPU read what it will, or none. */
+    pub(crate) fn finish(self) : Barrier {
+        if (self.hostWrites == 0) {
+            return Barrier::none();
+        }
+        return Barrier { from: self.hostWrites, to: VK_PIPELINE_STAGE_HOST_BIT };
+    }
+
+    /** The number of `stage`. */
+    pub(file) static fn laneOf(stage : i32) : i32 {
+        if (stage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) {
+            return 0;
+        }
+        if (stage == VK_PIPELINE_STAGE_TRANSFER_BIT) {
+            return 1;
+        }
+        return 2;
+    }
+
+    /** The stage numbered `lane`. */
+    pub(file) static fn stageOf(lane : i32) : i32 {
+        return match lane {
+            0 => VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            1 => VK_PIPELINE_STAGE_TRANSFER_BIT,
+            _ => VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+        };
+    }
+
+    /** The time before which what `from` did is over for `to`. */
+    pub(file) fn orderedAt(self, from : i32, to : i32) : i64 {
+        return self.ordered[(from * PLAN_LANES + to) as i64];
+    }
+
+    /** What stands in the way of the command being described. */
+    pub(file) fn needed(self) : Barrier {
+        var from : i32 = 0;
+        var to : i32 = 0;
+        for (i of 0..(self.nUses as i64)) {
+            let one : ResourceUse = self.uses[i];
+            to = to | one.stage;
+            from = from | self.inTheWay(one);
+        }
+        if (from == 0) {
+            return Barrier::none();
+        }
+        return Barrier { from: from, to: to };
+    }
+
+    /** The stages `one` has to wait for: the last writer, and for a write the readers too. */
+    pub(file) fn inTheWay(self, one : ResourceUse) : i32 {
+        let t : ResourceTimes = self.times[one.resource as i64];
+        let to : i32 = BarrierPlan::laneOf(one.stage);
+        var found : i32 = 0;
+        if (t.written >= self.orderedAt(t.writer, to)) {
+            found = BarrierPlan::stageOf(t.writer);
+        }
+        if (!one.writes) {
+            return found;
+        }
+        for (lane of 0..PLAN_LANES) {
+            if (t.readBy(lane) >= self.orderedAt(lane, to)) {
+                found = found | BarrierPlan::stageOf(lane);
+            }
+        }
+        return found;
+    }
+
+    /** Note barrier `b`, made before the current step. */
+    pub(file) fn pass(mut self, b : Barrier) : void {
+        for (from of 0..PLAN_LANES) {
+            for (to of 0..PLAN_LANES) {
+                if ((b.from & BarrierPlan::stageOf(from)) != 0
+                    && (b.to & BarrierPlan::stageOf(to)) != 0) {
+                    self.ordered[(from * PLAN_LANES + to) as i64] = self.now;
+                }
+            }
+        }
+    }
+
+    /** Take the command being described as run, at this step. */
+    pub(file) fn apply(mut self) : void {
+        for (i of 0..(self.nUses as i64)) {
+            let one : ResourceUse = self.uses[i];
+            let r : i64 = one.resource as i64;
+            let lane : i32 = BarrierPlan::laneOf(one.stage);
+            if (one.writes) {
+                self.times[r].written = self.now;
+                self.times[r].writer = lane;
+                if (one.host) {
+                    self.hostWrites = self.hostWrites | one.stage;
+                }
+            } else if (lane == 0) {
+                self.times[r].readCompute = self.now;
+            } else if (lane == 1) {
+                self.times[r].readTransfer = self.now;
+            } else {
+                self.times[r].readIndirect = self.now;
+            }
+        }
+    }
+}

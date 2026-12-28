@@ -1,0 +1,122 @@
+// binding_layouts — the shape of a kernel's buffers, and the memory descriptor sets come from.
+//
+// A kernel sees its buffers as storage buffers at bindings 0, 1, 2…, so its descriptor set
+// layout depends only on how many there are. One layout a count, made on first use, is all a
+// device needs — and it is why the same bindings serve every kernel with as many buffers.
+//
+// Sets are never given back to a pool: `device_bindings` uses them again. So pools only fill
+// up, and another is made when the last one is full.
+
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::gpu_limits::BINDINGS_MAX;
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT};
+use crate::sys::vk::vk_types::{
+    VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSetAllocateInfo,
+    VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkInit
+};
+
+/** Sets a pool holds, and pools there can be. */
+const BINDING_POOL_SETS : i32 = 256;
+const BINDING_POOLS : i32 = 32;
+
+/** The layouts and the pools. */
+pub(crate) class BindingLayouts {
+    /** Layout `n` has `n` buffers; 0 until it is needed. */
+    layouts : i64[];
+
+    pools  : i64[];
+    nPools : i32 = 0;
+
+    /** Sets taken from the last pool. */
+    taken : i32 = 0;
+
+    /** None yet. */
+    constructor() {
+        self.layouts = new i64[(BINDINGS_MAX as i64) + 1];
+        self.pools = new i64[BINDING_POOLS as i64];
+        for (i of 0..self.layouts.length) {
+            self.layouts[i] = 0;
+        }
+    }
+
+    /** The `VkDescriptorSetLayout` of `count` buffers. */
+    pub(crate) fn layoutFor(mut self, ctx : VkContext, count : i32) : i64 ! GpuError {
+        let k : i64 = count as i64;
+        if (self.layouts[k] != 0) {
+            return self.layouts[k];
+        }
+        let bindings : VkDescriptorSetLayoutBinding[] = new VkDescriptorSetLayoutBinding[k];
+        for (i of 0..k) {
+            bindings[i] = VkDescriptorSetLayoutBinding {
+                binding: i as i32,
+                descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptorCount: 1,
+                stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
+                pImmutableSamplers: Raw::nil(),
+            };
+        }
+        var info : VkDescriptorSetLayoutCreateInfo = VkInit::descriptorSetLayoutCreateInfo();
+        info.bindingCount = count;
+        info.pBindings = VkAddr::descriptorSetLayoutBinding(bindings);
+        let r : i32 = ctx.table.createDescriptorSetLayout(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "describing a kernel's buffers");
+        self.layouts[k] = Mem::qwordAt(ctx.scratch, 0);
+        return self.layouts[k];
+    }
+
+    /** A new `VkDescriptorSet` for `count` buffers. */
+    pub(crate) fn takeSet(mut self, ctx : VkContext, count : i32) : i64 ! GpuError {
+        if (self.nPools == 0 || self.taken >= BINDING_POOL_SETS) {
+            self.addPool(ctx);
+        }
+        var wanted : i64[] = new i64[1];
+        wanted[0] = self.layoutFor(ctx, count);
+        var info : VkDescriptorSetAllocateInfo = VkInit::descriptorSetAllocateInfo();
+        info.descriptorPool = self.pools[(self.nPools - 1) as i64];
+        info.descriptorSetCount = 1;
+        info.pSetLayouts = VkAddr::handles(wanted);
+        let r : i32 = ctx.table.allocateDescriptorSets(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "taking a descriptor set");
+        self.taken += 1;
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** Make another pool, in which every set could have as many buffers as any. */
+    pub(file) fn addPool(mut self, ctx : VkContext) : void ! GpuError {
+        if (self.nPools >= BINDING_POOLS) {
+            throw GpuError(GpuFault::OutOfMemory, "bind: the device has as many as it can");
+        }
+        var sizes : VkDescriptorPoolSize[] = new VkDescriptorPoolSize[1];
+        sizes[0] = VkDescriptorPoolSize {
+            type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            descriptorCount: BINDING_POOL_SETS * BINDINGS_MAX,
+        };
+        var info : VkDescriptorPoolCreateInfo = VkInit::descriptorPoolCreateInfo();
+        info.maxSets = BINDING_POOL_SETS;
+        info.poolSizeCount = 1;
+        info.pPoolSizes = VkAddr::descriptorPoolSize(sizes);
+        let r : i32 = ctx.table.createDescriptorPool(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "making a descriptor pool");
+        self.pools[self.nPools as i64] = Mem::qwordAt(ctx.scratch, 0);
+        self.nPools += 1;
+        self.taken = 0;
+    }
+
+    /** Destroy the pools, their sets with them, and the layouts: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext) : void {
+        for (i of 0..(self.nPools as i64)) {
+            ctx.table.destroyDescriptorPool(ctx.device, self.pools[i]);
+        }
+        self.nPools = 0;
+        for (i of 0..self.layouts.length) {
+            if (self.layouts[i] != 0) {
+                ctx.table.destroyDescriptorSetLayout(ctx.device, self.layouts[i]);
+                self.layouts[i] = 0;
+            }
+        }
+    }
+}

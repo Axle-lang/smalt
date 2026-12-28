@@ -29,9 +29,10 @@
 // everything made from *that* — a surface goes between the two.
 
 use crate::core::error::PlatformError;
+use crate::gpu::device::gpu_kind::GpuKind;
 use crate::gpu::device::vk_adapter::{QueueFilter, VkAdapter};
 use crate::gpu::device::vk_error::VkErr;
-use crate::gpu::device::vk_features::VkFeatures;
+use crate::gpu::device::vk_features::{FeatureWish, VkFeatures};
 use crate::gpu::device::vk_instance::VkInstanceMaker;
 use crate::gpu::device::vk_limits::VkLimits;
 use crate::gpu::device::vk_names::VkNames;
@@ -40,16 +41,18 @@ use crate::kernel::raw::Raw;
 use crate::platform::sys_gpu_loader::SysGpuLoader;
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
-    VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
-    VK_SUCCESS
+    VK_API_VERSION_1_0, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
+    VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, VK_SUCCESS
 };
 use crate::sys::vk::vk_layout_check::VkLayout;
 use crate::sys::vk::vk_out::{
-    VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES, VKO_MEMORY_TYPE_BYTES,
-    VKO_MEMORY_TYPE_PROPERTY_FLAGS, VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_BYTES,
+    VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES, VKO_MEMORY_HEAP_BYTES, VKO_MEMORY_HEAP_SIZE,
+    VKO_MEMORY_TYPE_BYTES, VKO_MEMORY_TYPE_HEAP_INDEX, VKO_MEMORY_TYPE_PROPERTY_FLAGS,
+    VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_BYTES, VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_HEAPS,
     VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPES,
     VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPE_COUNT
 };
+use crate::sys::vk::vk_probe_table::VkProbeTable;
 use crate::sys::vk::vk_table::VkTable;
 use crate::sys::vk::vk_types::{
     VkDeviceCreateInfo, VkDeviceQueueCreateInfo, VkInit, VkPhysicalDeviceFeatures
@@ -102,8 +105,11 @@ pub(crate) struct ContextDesc {
     /** Accept a Vulkan that runs on the CPU. */
     pub software : bool = false;
 
-    /** Turn block-compressed textures on where the device has them. */
-    pub bcTextures : bool = true;
+    /** The features to turn on where the device has them. */
+    pub wish : FeatureWish;
+
+    /** The newest Vulkan to use; an older loader gives what it has. */
+    pub version : i32;
 }
 
 /** A loaded Vulkan, an instance, and — once opened — a device and its queue. */
@@ -113,6 +119,9 @@ pub(crate) class VkContext {
 
     /** `VkInstance`. */
     pub(crate) instance : i64 = 0;
+
+    /** The version the instance was made for. */
+    pub(crate) version : i32 = VK_API_VERSION_1_0;
 
     /** `VkPhysicalDevice`. */
     pub(crate) physical : i64 = 0;
@@ -125,6 +134,9 @@ pub(crate) class VkContext {
 
     /** The queue family the queue came from. */
     pub(crate) family : i32 = 0;
+
+    /** How many bits of that queue's clock count. */
+    pub(crate) clockBits : i32 = 0;
 
     /** What the device is and how much it takes. */
     pub(crate) limits : VkLimits;
@@ -147,7 +159,7 @@ pub(crate) class VkContext {
     /** Load Vulkan and make an instance with `extensions`. */
     constructor(own desc : ContextDesc, extensions : VkNames) ! PlatformError {
         self.table = new VkTable(SysGpuLoader::entry());
-        self.limits = VkLimits { kind: 0 };
+        self.limits = VkLimits { kind: GpuKind::Other };
         self.features = VkFeatures { anisotropy: false };
         self.desc = own desc;
         try {
@@ -195,6 +207,9 @@ pub(crate) class VkContext {
 
     /** Make the instance, and resolve every command it gives. */
     pub(file) fn createInstance(mut self, extensions : VkNames) : void ! PlatformError {
+        self.version = VkProbeTable::loaderVersion(self.table, Raw::at(self.scratch)).min(
+            self.desc.version
+        );
         let maker = new VkInstanceMaker();
         defer maker.close();
         self.instance = maker.make(
@@ -202,6 +217,7 @@ pub(crate) class VkContext {
             self.desc.appName,
             extensions,
             self.desc.validation,
+            self.version,
             self.scratch
         );
         self.validating = maker.validating;
@@ -220,9 +236,12 @@ pub(crate) class VkContext {
         mut filter : QueueFilter,
         extensions : VkNames
     ) : void ! PlatformError {
-        if (extensions.incomplete) {
-            throw PlatformError("vulkan: out of memory naming the device's extensions");
-        }
+        self.pickAdapter(mut filter);
+        self.makeDevice(extensions);
+    }
+
+    /** The first half of `openDevice`: a caller whose extensions depend on the GPU looks in between. */
+    pub(crate) fn pickAdapter(mut self, mut filter : QueueFilter) : void ! PlatformError {
         let found : VkAdapter = VkAdapter::pick(
             self.table,
             self.instance,
@@ -230,10 +249,18 @@ pub(crate) class VkContext {
             self.desc.software
         );
         self.physical = found.physical;
-        self.family = found.family;
+        self.family = found.family.index;
+        self.clockBits = found.family.clockBits;
         self.limits = found.limits;
         self.table.getPhysicalDeviceMemoryProperties(self.physical, Raw::at(self.memProps));
-        self.features = VkFeatures::read(self.table, self.physical, self.desc.bcTextures);
+    }
+
+    /** The second half: the device of the picked GPU, with `extensions`. */
+    pub(crate) fn makeDevice(mut self, extensions : VkNames) : void ! PlatformError {
+        if (extensions.incomplete) {
+            throw PlatformError("vulkan: out of memory naming the device's extensions");
+        }
+        self.features = VkFeatures::read(self.table, self.physical, self.desc.wish);
         self.createDevice(extensions);
         self.table.getDeviceQueue(self.device, self.family, 0, Raw::at(self.scratch));
         self.queue = Mem::qwordAt(self.scratch, 0);
@@ -276,7 +303,7 @@ pub(crate) class VkContext {
     /**
      * Whether a texture of block-compressed `format` can be sampled with linear filtering:
      * the device enabled `textureCompressionBC` and says the format has the sampled-image
-     * and linear-filter features. False when `ContextDesc.bcTextures` was off.
+     * and linear-filter features. False when it was not wished for.
      */
     pub(crate) fn takesBc(self, format : i32) : bool {
         if (!self.features.bcTextures) {
@@ -293,6 +320,20 @@ pub(crate) class VkContext {
             self.memProps,
             VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPES + (i as i64) * VKO_MEMORY_TYPE_BYTES
                 + VKO_MEMORY_TYPE_PROPERTY_FLAGS
+        );
+    }
+
+    /** The bytes of the heap memory type `i` takes from. */
+    pub(crate) fn heapBytes(self, i : i32) : i64 {
+        let heap : i32 = Mem::dwordAt(
+            self.memProps,
+            VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPES + (i as i64) * VKO_MEMORY_TYPE_BYTES
+                + VKO_MEMORY_TYPE_HEAP_INDEX
+        );
+        return Mem::qwordAt(
+            self.memProps,
+            VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_HEAPS + (heap as i64) * VKO_MEMORY_HEAP_BYTES
+                + VKO_MEMORY_HEAP_SIZE
         );
     }
 
