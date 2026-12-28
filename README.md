@@ -235,6 +235,7 @@ A textured cube on a tiled floor, lit and depth-tested, at a locked 60 fps. `WAS
 | `gpu_cube` | the same through `Renderer` — a scene, baked vertex light, a lamp, fog, glass, a 2-D overlay — on a GPU or on the CPU fallback (`--software`, `--gpu`); R releases and re-uploads the crate, a lost GPU carries on on the CPU, and `--smoke` draws 120 frames and checks the teardown |
 | `bc_check` | block-compressed textures (BC1, BC2, BC3) — the decoders against hand-computed blocks, a small array uploaded and read back level by level, the cube against the same texture as RGBA8; `--bench` adds timings and a memory loop, `--nofeature` the decode fallback, `--software` the CPU path |
 | `gpu_shaders` | a program's own shading through `Renderer` — a background whose texture is rewritten every frame, a mesh shader, two full-screen passes — and checks the frame it reads back; exits 0 with nothing to check on a machine with no GPU |
+| `compute_check` | the GPU without a window through `GpuDevice` — uploads, dispatches, indirect dispatches, random batches, a nearest-word search equal to the CPU's, a 64-bit conjugate gradient that stops by itself, refusals, threads; exits 0 on a machine with no GPU |
 | `ui_panel` | the 2-D surface — a clipped card, rounded corners, anti-aliased text, a live figure, `Events::wait`, and `F12` to a BMP |
 | `donut3d` | **its own** renderer, over `SoftDevice::pixels()` — smalt is only the window |
 | `mario3d` | same: a game that already had a renderer and just wanted a framebuffer |
@@ -262,6 +263,7 @@ A program that already has a renderer should not have to adopt one to get a wind
 | **Maths** | calx's `Vec2d` `Vec3d` `Vec4d` `Mat4d` `Quatd` `Aabb3d` `Plane3d` `Frustumd` (submodule) |
 | **3D on the CPU** | `SoftDevice` behind `RenderDevice`; `Mesh` `Primitives` `Texture` `Camera` `Material` `DirectionalLight`; `beginFrame` … `endFrame` |
 | **3D on a GPU** | `Renderer` (Vulkan or the CPU, behind the `GpuBackend` trait); `Scene` `MeshBuilder` `Image` `PointLight` `Fog`; `Renderer::render` is the whole pass |
+| **Computing on a GPU** | `GpuDevice`, with no window: `buffer`, `kernel`, `bind`; `GpuBatch` — `upload`, `dispatch`, `dispatchIndirect`, `copy`, `mark`; `submit`, `wait`, `read` |
 | **Audio** | `new Mixer()` opens the default output; `Clip::load(path)`; `mixer.pump()` — call it far more often than a block lasts; `playRandPos` + `setListener` for attenuated positional sound |
 
 **Left out on purpose:** callback APIs (timers, event filters, watchers) — where other libraries call back, smalt polls.
@@ -321,6 +323,7 @@ Gamepads, touch, dialogs, IME, drag-and-drop, clipboard formats other than text,
 |---|---|
 | [`doc/INTERNALS.md`](doc/INTERNALS.md) | Ports and seams in depth, the Win32 window procedure, the Wayland backend, the 2-D surface, the sleeping event loop, the rasteriser, notes for extending |
 | [`doc/GPU.md`](doc/GPU.md) | The `Renderer`: design, what is checked, what is not |
+| [`doc/COMPUTE.md`](doc/COMPUTE.md) | `GpuDevice`: computing on a GPU, without a window |
 | [`LIMITATIONS.md`](LIMITATIONS.md) | What smalt does not do, what the language costs, what is verified |
 
 ## 📄 License

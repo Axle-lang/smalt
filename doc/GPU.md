@@ -13,6 +13,9 @@ because it is the reason the work was done — how a CPU-rasterised game such as
 > validation layer (CI does, on every push); the Wayland port's Vulkan path has not been run — see
 > [How it is checked](#how-it-is-checked-and-what-is-not).
 
+A program that wants the GPU to compute and not to draw uses `GpuDevice`, which needs no window:
+[`COMPUTE.md`](COMPUTE.md).
+
 ## The idea
 
 **A game should never see Vulkan.** Not a type, not a name, not a concept it has to hold in
@@ -225,6 +228,7 @@ a frame read back and checked.
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
  │             vk_mem · vk_heap · heap_ranges · heap_check                              │
+ │             and what `GpuDevice` adds, in COMPUTE.md                                 │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
  │ render/  video/  calx                                                                │
  │   video/<port>/sys_vk_surface    SEAM   a window -> a VkSurfaceKHR                   │
@@ -284,7 +288,7 @@ none.
 | A mesh's GPU buffers | `VkMeshes` slot | `VkMeshes::create` / `update` | `update` writes a *new* pair and buries the old | `VkBackend::recordDraw` |
 | When a GPU object may be destroyed | `VkGraveyard` | `bury…` at release; `sweep` at frame start | `sweep` runs after the slot's submission is waited on | — |
 | Which work has finished | `VkSubmissions.completed` | `VkSubmissions::wait` | only grows | `VkGraveyard`, `VkBackend` |
-| Device memory ranges | `HeapRanges`, one a block | `GpuHeap::alloc` / `release` | single thread | `GpuHeap` |
+| Device memory ranges | `HeapRanges`, one a block | `GpuHeap::alloc` / `release` | one thread at a time | `GpuHeap` |
 | The `Frame` and `Draw` shader blocks | mapped uniform / push memory | `VkFrame::writeFrame` / `writeDraw` | before submit | the shaders |
 | The 2-D layer's pixels | `Renderer.layer` (a block that only grows; outgrown ones kept until `close()`) | the program, through `overlay()` | cleared on first `overlay()` of a frame | the backend |
 | Whether the swapchain is stale | `VkBackend.dirty` | set by `resize`, an out-of-date (or, at a moved size, suboptimal) acquire or present, and `abandon`; cleared only by a build that succeeded | read at the start of `render()` | `VkBackend::render` |
@@ -406,7 +410,7 @@ All of it is Axle, plus `check_seam.sh`:
 | `examples/bc_check` | Block-compressed upload: the BC1, BC2 and BC3 decoders against hand-computed blocks; the layout arithmetic and every refusal a `BcImage` makes; a BC1 array of 8 x 8, two layers and four levels uploaded and read back, every level and layer (nearest and linear, UNORM and sRGB) within 3 of what the blocks decode to; BC2 and BC3 colour and alpha read back through an alpha test; the textured cube against the same texture uploaded as RGBA8 (the maximum and mean per-channel difference are printed); and, with `--bench`, the upload times, the bytes sent and a 30-cycle memory loop that must stay flat. `--nofeature` runs the decode fallback on a GPU that has the feature, `--software` the CPU rasteriser. |
 | `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
-| `tools/vulkan_check.sh` | `gpu_shaders` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
+| `tools/vulkan_check.sh` | `compute_check`, `gpu_shaders` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
 | `VkContext` at start-up | The record layouts again, on the machine that is about to use them, before any reaches a driver. |
 | `check_seam.sh` (`--selftest`) | The OS stays inside the port directories — an `extern "C" from`, a bare `extern "C" fn`, a `native fn` or an `@link` outside a port is refused, and so is a `use` that crosses into another port, or one in `gpu/device/` that reaches a window. |
 
