@@ -1,0 +1,130 @@
+// vk_compute_types — the Vulkan records only compute work fills.
+//
+// Same conventions as `vk_types`: `extern "C"` structs in C's field order, handles as
+// `i64`, every size and offset measured by a C compiler against `<vulkan/vulkan.h>` and
+// held by a check, here `vk_compute_layout`.
+
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO
+};
+use crate::sys::vk::vk_types::{VkInit, VkPipelineShaderStageCreateInfo};
+
+/** `VkComputePipelineCreateInfo` — 96 bytes. */
+pub extern "C" struct VkComputePipelineCreateInfo {
+    /** `sType`, at byte 0. */
+    pub sType : i32;
+
+    /** `pNext`, at byte 8. */
+    pub pNext : ptr;
+
+    /** `flags`, at byte 16. */
+    pub flags : i32;
+
+    /** `stage`, at byte 24. */
+    pub stage : VkPipelineShaderStageCreateInfo;
+
+    /** `layout`, at byte 72. */
+    pub layout : i64;
+
+    /** `basePipelineHandle`, at byte 80. */
+    pub basePipelineHandle : i64;
+
+    /** `basePipelineIndex`, at byte 88. */
+    pub basePipelineIndex : i32;
+}
+
+/** `VkSpecializationMapEntry` — 16 bytes. */
+pub extern "C" struct VkSpecializationMapEntry {
+    /** `constantID`, at byte 0. */
+    pub constantID : i32;
+
+    /** `offset`, at byte 4. */
+    pub offset : i32;
+
+    /** `size`, at byte 8. */
+    pub size : i64;
+}
+
+/** `VkSpecializationInfo` — 32 bytes. */
+pub extern "C" struct VkSpecializationInfo {
+    /** `mapEntryCount`, at byte 0. */
+    pub mapEntryCount : i32;
+
+    /** `pMapEntries`, at byte 8. */
+    pub pMapEntries : ptr;
+
+    /** `dataSize`, at byte 16. */
+    pub dataSize : i64;
+
+    /** `pData`, at byte 24. */
+    pub pData : ptr;
+}
+
+/** `VkQueryPoolCreateInfo` — 32 bytes. */
+pub extern "C" struct VkQueryPoolCreateInfo {
+    /** `sType`, at byte 0. */
+    pub sType : i32;
+
+    /** `pNext`, at byte 8. */
+    pub pNext : ptr;
+
+    /** `flags`, at byte 16. */
+    pub flags : i32;
+
+    /** `queryType`, at byte 20. */
+    pub queryType : i32;
+
+    /** `queryCount`, at byte 24. */
+    pub queryCount : i32;
+
+    /** `pipelineStatistics`, at byte 28. */
+    pub pipelineStatistics : i32;
+}
+
+/** Each record with its `sType` set and everything else zero. */
+pub class VkComputeInit {
+    /** A `VkComputePipelineCreateInfo` with its `sType` set. */
+    pub static fn computePipelineCreateInfo() : VkComputePipelineCreateInfo {
+        return VkComputePipelineCreateInfo {
+            sType: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            pNext: Raw::nil(),
+            flags: 0,
+            stage: VkInit::pipelineShaderStageCreateInfo(),
+            layout: 0,
+            basePipelineHandle: 0,
+            basePipelineIndex: 0,
+        };
+    }
+
+    /** A `VkSpecializationMapEntry`, every field zero. */
+    pub static fn specializationMapEntry() : VkSpecializationMapEntry {
+        return VkSpecializationMapEntry {
+            constantID: 0,
+            offset: 0,
+            size: 0,
+        };
+    }
+
+    /** A `VkSpecializationInfo`, every field zero. */
+    pub static fn specializationInfo() : VkSpecializationInfo {
+        return VkSpecializationInfo {
+            mapEntryCount: 0,
+            pMapEntries: Raw::nil(),
+            dataSize: 0,
+            pData: Raw::nil(),
+        };
+    }
+
+    /** A `VkQueryPoolCreateInfo` with its `sType` set. */
+    pub static fn queryPoolCreateInfo() : VkQueryPoolCreateInfo {
+        return VkQueryPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+            pNext: Raw::nil(),
+            flags: 0,
+            queryType: 0,
+            queryCount: 0,
+            pipelineStatistics: 0,
+        };
+    }
+}

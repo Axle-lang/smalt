@@ -6,9 +6,12 @@
 // call the address is handed to: a caller keeps it in a local or a field.
 
 use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_compute_types::{
+    VkComputePipelineCreateInfo, VkSpecializationInfo, VkSpecializationMapEntry
+};
 use crate::sys::vk::vk_types::{
-    VkApplicationInfo, VkAttachmentDescription, VkAttachmentReference, VkBufferImageCopy,
-    VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorPoolSize,
+    VkApplicationInfo, VkAttachmentDescription, VkAttachmentReference, VkBufferCopy,
+    VkBufferImageCopy, VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorPoolSize,
     VkDescriptorSetLayoutBinding, VkDeviceQueueCreateInfo, VkGraphicsPipelineCreateInfo,
     VkImageBlit, VkImageMemoryBarrier, VkMemoryBarrier, VkPhysicalDeviceFeatures,
     VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
@@ -397,6 +400,46 @@ pub class VkAddr {
 
     /** The address of `a[0]`, for a `VkWriteDescriptorSet[]` the driver reads. */
     pub static fn writeDescriptorSet(a : VkWriteDescriptorSet[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkBufferCopy[]` the driver reads. */
+    pub static fn bufferCopy(a : VkBufferCopy[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkComputePipelineCreateInfo[]` the driver reads. */
+    pub static fn computePipelineCreateInfo(a : VkComputePipelineCreateInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkSpecializationMapEntry[]` the driver reads. */
+    pub static fn specializationMapEntry(a : VkSpecializationMapEntry[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkSpecializationInfo[]` the driver reads. */
+    pub static fn specializationInfo(a : VkSpecializationInfo[]) : ptr {
         if (a.length == 0) {
             return Raw::nil();
         }

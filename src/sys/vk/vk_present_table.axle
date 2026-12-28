@@ -6,6 +6,7 @@
 // calls. Same conventions as `vk_table`, which also resolves the addresses.
 
 use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_resolver::VkResolver;
 use crate::sys::vk::vk_table::VkTable;
 use crate::sys::vk::vk_types::{VkPresentInfoKHR, VkSwapchainCreateInfoKHR};
 
@@ -22,51 +23,35 @@ pub class VkPresentTable {
     pAcquireNextImageKHR                     : ptr = Raw::nil();
     pQueuePresentKHR                         : ptr = Raw::nil();
 
-    /** The first command `load` could not resolve. */
-    missing : string = "";
-
     /** An empty table; `load` fills it. */
     constructor() {}
 
     /** Resolve every command through `table` against `instance`; the first missing name, or "". */
     pub fn load(mut self, table : VkTable, instance : i64) : string {
-        self.missing = "";
-        self.pDestroySurfaceKHR = self.need(table, instance, "vkDestroySurfaceKHR");
-        self.pGetPhysicalDeviceSurfaceSupportKHR = self.need(
+        let found = new VkResolver(instance);
+        self.pDestroySurfaceKHR = found.need(table, "vkDestroySurfaceKHR");
+        self.pGetPhysicalDeviceSurfaceSupportKHR = found.need(
             table,
-            instance,
             "vkGetPhysicalDeviceSurfaceSupportKHR"
         );
-        self.pGetPhysicalDeviceSurfaceCapabilitiesKHR = self.need(
+        self.pGetPhysicalDeviceSurfaceCapabilitiesKHR = found.need(
             table,
-            instance,
             "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"
         );
-        self.pGetPhysicalDeviceSurfaceFormatsKHR = self.need(
+        self.pGetPhysicalDeviceSurfaceFormatsKHR = found.need(
             table,
-            instance,
             "vkGetPhysicalDeviceSurfaceFormatsKHR"
         );
-        self.pGetPhysicalDeviceSurfacePresentModesKHR = self.need(
+        self.pGetPhysicalDeviceSurfacePresentModesKHR = found.need(
             table,
-            instance,
             "vkGetPhysicalDeviceSurfacePresentModesKHR"
         );
-        self.pCreateSwapchainKHR = self.need(table, instance, "vkCreateSwapchainKHR");
-        self.pDestroySwapchainKHR = self.need(table, instance, "vkDestroySwapchainKHR");
-        self.pGetSwapchainImagesKHR = self.need(table, instance, "vkGetSwapchainImagesKHR");
-        self.pAcquireNextImageKHR = self.need(table, instance, "vkAcquireNextImageKHR");
-        self.pQueuePresentKHR = self.need(table, instance, "vkQueuePresentKHR");
-        return self.missing;
-    }
-
-    /** The command `name`, noted in `missing` when it is the first the loader does not give. */
-    pub(file) fn need(mut self, table : VkTable, instance : i64, name : string) : ptr {
-        let p : ptr = table.proc(instance, name);
-        if (Raw::isNil(p) && self.missing.byteLength == 0) {
-            self.missing = name;
-        }
-        return p;
+        self.pCreateSwapchainKHR = found.need(table, "vkCreateSwapchainKHR");
+        self.pDestroySwapchainKHR = found.need(table, "vkDestroySwapchainKHR");
+        self.pGetSwapchainImagesKHR = found.need(table, "vkGetSwapchainImagesKHR");
+        self.pAcquireNextImageKHR = found.need(table, "vkAcquireNextImageKHR");
+        self.pQueuePresentKHR = found.need(table, "vkQueuePresentKHR");
+        return found.missing;
     }
 
     /** `void vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks* pAllocator)`. */

@@ -1,0 +1,77 @@
+// vk_compute_layout — the sizes and offsets of `vk_compute_types`, asserted.
+//
+// The numbers a C compiler measured from `<vulkan/vulkan.h>`. `VkLayout::verify` asks this
+// after its own checks, so whoever checks the records checks these too.
+
+use crate::sys::vk::vk_compute_types::{
+    VkComputePipelineCreateInfo, VkQueryPoolCreateInfo, VkSpecializationInfo,
+    VkSpecializationMapEntry
+};
+
+/** The compute records' layout check. */
+pub class VkComputeLayout {
+    /** 0 when every record is laid out as in C, else the number of the first check that failed. */
+    pub static fn verify() : i32 {
+        if (sizeof<VkComputePipelineCreateInfo>() != 96) {
+            return 601;
+        }
+        if (offsetof(VkComputePipelineCreateInfo, pNext) != 8) {
+            return 602;
+        }
+        if (offsetof(VkComputePipelineCreateInfo, flags) != 16) {
+            return 603;
+        }
+        if (offsetof(VkComputePipelineCreateInfo, stage) != 24) {
+            return 604;
+        }
+        if (offsetof(VkComputePipelineCreateInfo, layout) != 72) {
+            return 605;
+        }
+        if (offsetof(VkComputePipelineCreateInfo, basePipelineHandle) != 80) {
+            return 606;
+        }
+        if (offsetof(VkComputePipelineCreateInfo, basePipelineIndex) != 88) {
+            return 607;
+        }
+        if (sizeof<VkSpecializationMapEntry>() != 16) {
+            return 608;
+        }
+        if (offsetof(VkSpecializationMapEntry, offset) != 4) {
+            return 609;
+        }
+        if (offsetof(VkSpecializationMapEntry, size) != 8) {
+            return 610;
+        }
+        if (sizeof<VkSpecializationInfo>() != 32) {
+            return 611;
+        }
+        if (offsetof(VkSpecializationInfo, pMapEntries) != 8) {
+            return 612;
+        }
+        if (offsetof(VkSpecializationInfo, dataSize) != 16) {
+            return 613;
+        }
+        if (offsetof(VkSpecializationInfo, pData) != 24) {
+            return 614;
+        }
+        if (sizeof<VkQueryPoolCreateInfo>() != 32) {
+            return 615;
+        }
+        if (offsetof(VkQueryPoolCreateInfo, pNext) != 8) {
+            return 616;
+        }
+        if (offsetof(VkQueryPoolCreateInfo, flags) != 16) {
+            return 617;
+        }
+        if (offsetof(VkQueryPoolCreateInfo, queryType) != 20) {
+            return 618;
+        }
+        if (offsetof(VkQueryPoolCreateInfo, queryCount) != 24) {
+            return 619;
+        }
+        if (offsetof(VkQueryPoolCreateInfo, pipelineStatistics) != 28) {
+            return 620;
+        }
+        return 0;
+    }
+}

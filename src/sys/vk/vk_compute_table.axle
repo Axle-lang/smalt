@@ -1,0 +1,179 @@
+// vk_compute_table — the commands of compute work: pipelines, dispatches, buffer copies and
+// timestamps.
+//
+// All of them are Vulkan 1.0's and every device has them; they are apart from `VkTable`
+// because the renderer calls none. Same conventions as `vk_table`, which also resolves the
+// addresses.
+
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_compute_types::VkQueryPoolCreateInfo;
+use crate::sys::vk::vk_resolver::VkResolver;
+use crate::sys::vk::vk_table::VkTable;
+
+/** The loaded compute entry points. */
+pub class VkComputeTable {
+    pCreateComputePipelines : ptr = Raw::nil();
+    pCmdDispatch            : ptr = Raw::nil();
+    pCmdDispatchIndirect    : ptr = Raw::nil();
+    pCmdCopyBuffer          : ptr = Raw::nil();
+    pCmdFillBuffer          : ptr = Raw::nil();
+    pCreateQueryPool        : ptr = Raw::nil();
+    pDestroyQueryPool       : ptr = Raw::nil();
+    pCmdResetQueryPool      : ptr = Raw::nil();
+    pCmdWriteTimestamp      : ptr = Raw::nil();
+    pGetQueryPoolResults    : ptr = Raw::nil();
+
+    /** An empty table; `load` fills it. */
+    constructor() {}
+
+    /** Resolve every command through `table` against `instance`; the first missing name, or "". */
+    pub fn load(mut self, table : VkTable, instance : i64) : string {
+        let found = new VkResolver(instance);
+        self.pCreateComputePipelines = found.need(table, "vkCreateComputePipelines");
+        self.pCmdDispatch = found.need(table, "vkCmdDispatch");
+        self.pCmdDispatchIndirect = found.need(table, "vkCmdDispatchIndirect");
+        self.pCmdCopyBuffer = found.need(table, "vkCmdCopyBuffer");
+        self.pCmdFillBuffer = found.need(table, "vkCmdFillBuffer");
+        self.pCreateQueryPool = found.need(table, "vkCreateQueryPool");
+        self.pDestroyQueryPool = found.need(table, "vkDestroyQueryPool");
+        self.pCmdResetQueryPool = found.need(table, "vkCmdResetQueryPool");
+        self.pCmdWriteTimestamp = found.need(table, "vkCmdWriteTimestamp");
+        self.pGetQueryPoolResults = found.need(table, "vkGetQueryPoolResults");
+        return found.missing;
+    }
+
+    /** `VkResult vkCreateComputePipelines(VkDevice device, VkPipelineCache pipelineCache, uint32_t createInfoCount, const VkComputePipelineCreateInfo* pCreateInfos, const VkAllocationCallbacks* pAllocator, VkPipeline* pPipelines)`. */
+    pub fn createComputePipelines(
+        self,
+        device : i64,
+        pipelineCache : i64,
+        createInfoCount : i32,
+        pCreateInfos : ptr,
+        pPipelines : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i64, i32, ptr, ptr, ptr) => i32 = self.pCreateComputePipelines as extern "C" (i64, i64, i32, ptr, ptr, ptr) => i32;
+            return f(device, pipelineCache, createInfoCount, pCreateInfos, Raw::nil(), pPipelines);
+        }
+    }
+
+    /** `void vkCmdDispatch(VkCommandBuffer commandBuffer, uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ)`. */
+    pub fn cmdDispatch(
+        self,
+        commandBuffer : i64,
+        groupCountX : i32,
+        groupCountY : i32,
+        groupCountZ : i32
+    ) : void {
+        unsafe {
+            let f : extern "C" (i64, i32, i32, i32) => void = self.pCmdDispatch as extern "C" (i64, i32, i32, i32) => void;
+            f(commandBuffer, groupCountX, groupCountY, groupCountZ);
+        }
+    }
+
+    /** `void vkCmdDispatchIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset)`. */
+    pub fn cmdDispatchIndirect(self, commandBuffer : i64, buffer : i64, offset : i64) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, i64) => void = self.pCmdDispatchIndirect as extern "C" (i64, i64, i64) => void;
+            f(commandBuffer, buffer, offset);
+        }
+    }
+
+    /** `void vkCmdCopyBuffer(VkCommandBuffer commandBuffer, VkBuffer srcBuffer, VkBuffer dstBuffer, uint32_t regionCount, const VkBufferCopy* pRegions)`. */
+    pub fn cmdCopyBuffer(
+        self,
+        commandBuffer : i64,
+        srcBuffer : i64,
+        dstBuffer : i64,
+        regionCount : i32,
+        pRegions : ptr
+    ) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, i64, i32, ptr) => void = self.pCmdCopyBuffer as extern "C" (i64, i64, i64, i32, ptr) => void;
+            f(commandBuffer, srcBuffer, dstBuffer, regionCount, pRegions);
+        }
+    }
+
+    /** `void vkCmdFillBuffer(VkCommandBuffer commandBuffer, VkBuffer dstBuffer, VkDeviceSize dstOffset, VkDeviceSize size, uint32_t data)`. */
+    pub fn cmdFillBuffer(
+        self,
+        commandBuffer : i64,
+        dstBuffer : i64,
+        dstOffset : i64,
+        size : i64,
+        data : i32
+    ) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, i64, i64, i32) => void = self.pCmdFillBuffer as extern "C" (i64, i64, i64, i64, i32) => void;
+            f(commandBuffer, dstBuffer, dstOffset, size, data);
+        }
+    }
+
+    /** `VkResult vkCreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkQueryPool* pQueryPool)`. */
+    pub fn createQueryPool(
+        self,
+        device : i64,
+        pCreateInfo : VkQueryPoolCreateInfo,
+        pQueryPool : ptr
+    ) : i32 {
+        unsafe {
+            let info : VkQueryPoolCreateInfo = pCreateInfo;
+            let f : extern "C" (i64, ptr, ptr, ptr) => i32 = self.pCreateQueryPool as extern "C" (i64, ptr, ptr, ptr) => i32;
+            return f(device, (&info) as ptr, Raw::nil(), pQueryPool);
+        }
+    }
+
+    /** `void vkDestroyQueryPool(VkDevice device, VkQueryPool queryPool, const VkAllocationCallbacks* pAllocator)`. */
+    pub fn destroyQueryPool(self, device : i64, queryPool : i64) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr) => void = self.pDestroyQueryPool as extern "C" (i64, i64, ptr) => void;
+            f(device, queryPool, Raw::nil());
+        }
+    }
+
+    /** `void vkCmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount)`. */
+    pub fn cmdResetQueryPool(
+        self,
+        commandBuffer : i64,
+        queryPool : i64,
+        firstQuery : i32,
+        queryCount : i32
+    ) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, i32, i32) => void = self.pCmdResetQueryPool as extern "C" (i64, i64, i32, i32) => void;
+            f(commandBuffer, queryPool, firstQuery, queryCount);
+        }
+    }
+
+    /** `void vkCmdWriteTimestamp(VkCommandBuffer commandBuffer, VkPipelineStageFlagBits pipelineStage, VkQueryPool queryPool, uint32_t query)`. */
+    pub fn cmdWriteTimestamp(
+        self,
+        commandBuffer : i64,
+        pipelineStage : i32,
+        queryPool : i64,
+        query : i32
+    ) : void {
+        unsafe {
+            let f : extern "C" (i64, i32, i64, i32) => void = self.pCmdWriteTimestamp as extern "C" (i64, i32, i64, i32) => void;
+            f(commandBuffer, pipelineStage, queryPool, query);
+        }
+    }
+
+    /** `VkResult vkGetQueryPoolResults(VkDevice device, VkQueryPool queryPool, uint32_t firstQuery, uint32_t queryCount, size_t dataSize, void* pData, VkDeviceSize stride, VkQueryResultFlags flags)`. */
+    pub fn getQueryPoolResults(
+        self,
+        device : i64,
+        queryPool : i64,
+        firstQuery : i32,
+        queryCount : i32,
+        dataSize : i64,
+        pData : ptr,
+        stride : i64,
+        flags : i32
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i64, i32, i32, i64, ptr, i64, i32) => i32 = self.pGetQueryPoolResults as extern "C" (i64, i64, i32, i32, i64, ptr, i64, i32) => i32;
+            return f(device, queryPool, firstQuery, queryCount, dataSize, pData, stride, flags);
+        }
+    }
+}
