@@ -66,6 +66,10 @@ pub(crate) class VkReadback {
     w          : i32 = 0;
     h          : i32 = 0;
 
+    /** The size of the frame being copied; `w` and `h` take it once its pixels are read. */
+    copyW : i32 = 0;
+    copyH : i32 = 0;
+
     /** The byte order of the texels being copied. */
     bgra : bool = true;
 
@@ -177,8 +181,8 @@ pub(crate) class VkReadback {
         );
         self.bgra = order == TexelOrder::Bgra;
         self.pending = true;
-        self.w = w;
-        self.h = h;
+        self.copyW = w;
+        self.copyH = h;
     }
 
     /** Whether the frame just submitted copies itself out, and so has to be waited for. */
@@ -208,7 +212,7 @@ pub(crate) class VkReadback {
         }
         self.pending = false;
         self.wanted = false;
-        let n : i64 = (self.w as i64) * (self.h as i64);
+        let n : i64 = (self.copyW as i64) * (self.copyH as i64);
         if (self.pixelBytes < n * 4) {
             if (self.pixels != 0) {
                 Mem::release(self.pixels);
@@ -217,9 +221,13 @@ pub(crate) class VkReadback {
             self.pixelBytes = n * 4;
             if (self.pixels == 0) {
                 self.pixelBytes = 0;
+                self.w = 0;
+                self.h = 0;
                 return;
             }
         }
+        self.w = self.copyW;
+        self.h = self.copyH;
         let src : i64 = self.buffer.mapped();
         for (i of 0..n) {
             var word : i32 = Mem::wordOf(src, i);
