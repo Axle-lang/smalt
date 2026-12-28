@@ -36,7 +36,23 @@ pub struct KernelHandle {
     }
 }
 
-/** The buffers a dispatch works on, in binding order (`GpuDevice::bind`). */
+/** A raster — shaders that draw, and how — of a `GpuDevice`. */
+pub struct RasterHandle {
+    pub index : i32 = -1;
+    pub gen   : i32 = 0;
+
+    /** The handle that names no raster. */
+    pub static fn none() : RasterHandle {
+        return RasterHandle { index: -1, gen: 0 };
+    }
+
+    /** Whether this names no raster at all. */
+    pub fn isNone(self) : bool {
+        return self.index < 0;
+    }
+}
+
+/** What a dispatch or a draw works on, in binding order (`GpuDevice::bind`, `bindAll`). */
 pub struct BindingHandle {
     pub index : i32 = -1;
     pub gen   : i32 = 0;

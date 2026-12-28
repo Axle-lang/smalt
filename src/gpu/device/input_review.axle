@@ -1,0 +1,65 @@
+// input_review — is a pipeline given what it reads?
+//
+// The same question for a kernel and for a raster: the bindings, by number and kind, and the
+// push constants.
+
+use crate::gpu::device::binding_review::BindingReview;
+use crate::gpu::device::bound::BoundShape;
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_handles::BindingHandle;
+use crate::gpu::device::pipeline_table::PipelineEntry;
+
+/** Looks over what pipelines are given. */
+pub(crate) class InputReview {
+    /** What is wrong with giving `bindings` and `pushed` bytes of constants to `entry`, or "". */
+    pub(crate) static fn problem(
+        entry : PipelineEntry,
+        bindings : BindingHandle,
+        pushed : i32,
+        objects : DeviceObjects
+    ) : string {
+        if (entry.pushBytes > pushed) {
+            let wanted : i32 = entry.pushBytes;
+            return "its shaders read ${wanted} bytes of push constants and ${pushed} were set";
+        }
+        if (bindings.isNone() && entry.shape.count() == 0) {
+            return "";
+        }
+        if (!objects.bindings.holds(bindings)) {
+            return "the bindings were released, or never were";
+        }
+        let shape : string = InputReview::shape(entry.shape, objects.bindings.shapeOf(bindings));
+        if (shape.byteLength != 0) {
+            return shape;
+        }
+        return InputReview::released(bindings, objects);
+    }
+
+    /** Whether `given` is what is `wanted`. */
+    pub(file) static fn shape(wanted : BoundShape, given : BoundShape) : string {
+        let count : i32 = wanted.count();
+        if (count != given.count()) {
+            let other : i32 = given.count();
+            return "its shaders have ${count} bindings and are given ${other}";
+        }
+        for (i of 0..count) {
+            if (wanted.kindAt(i) != given.kindAt(i)) {
+                let kind : string = wanted.nameAt(i);
+                let other : string = given.nameAt(i);
+                return "binding ${i} of its shaders is ${kind} and is given ${other}";
+            }
+        }
+        return "";
+    }
+
+    /** Whether all that `bindings` gives is still there. */
+    pub(file) static fn released(bindings : BindingHandle, objects : DeviceObjects) : string {
+        for (i of 0..objects.bindings.shapeOf(bindings).count()) {
+            let gone : string = BindingReview::released(objects, objects.bindings.at(bindings, i));
+            if (gone.byteLength != 0) {
+                return "binding ${i}: ${gone}";
+            }
+        }
+        return "";
+    }
+}

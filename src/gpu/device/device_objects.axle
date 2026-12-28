@@ -9,7 +9,10 @@ use crate::gpu::device::device_bindings::DeviceBindings;
 use crate::gpu::device::device_buffers::DeviceBuffers;
 use crate::gpu::device::device_images::DeviceImages;
 use crate::gpu::device::device_kernels::DeviceKernels;
+use crate::gpu::device::device_passes::DevicePasses;
+use crate::gpu::device::device_rasters::DeviceRasters;
 use crate::gpu::device::device_samplers::DeviceSamplers;
+use crate::gpu::device::draw_desc::DrawDesc;
 use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault};
 use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle};
@@ -17,10 +20,12 @@ use crate::gpu::device::set_writer::SetWriter;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_heap::GpuHeap;
 
-/** A device's buffers, images, samplers, kernels and bindings. */
+/** A device's buffers, images, samplers, kernels, rasters and bindings. */
 pub(crate) class DeviceObjects {
     pub(crate) buffers  : DeviceBuffers;
     pub(crate) kernels  : DeviceKernels;
+    pub(crate) rasters  : DeviceRasters;
+    pub(crate) passes   : DevicePasses;
     pub(crate) bindings : DeviceBindings;
     pub(crate) images   : DeviceImages;
     pub(crate) samplers : DeviceSamplers;
@@ -33,6 +38,8 @@ pub(crate) class DeviceObjects {
     constructor(seed : i32) {
         self.buffers = new DeviceBuffers(seed);
         self.kernels = new DeviceKernels(seed);
+        self.rasters = new DeviceRasters(seed);
+        self.passes = new DevicePasses();
         self.bindings = new DeviceBindings(seed);
         self.images = new DeviceImages(seed);
         self.samplers = new DeviceSamplers(seed);
@@ -40,13 +47,14 @@ pub(crate) class DeviceObjects {
     }
 
     /**
-     * What `barrier_plan` calls buffer `h`, and part `part` of the images: even numbers and odd
-     * ones, so that neither has to know how many of the other there are.
+     * What `barrier_plan` calls buffer `h`. Buffers have the even numbers and parts of images the
+     * odd ones, so that neither has to know how many of the other there are.
      */
     pub(crate) static fn numberOfBuffer(h : BufferHandle) : i32 {
         return h.index * 2;
     }
 
+    /** What it calls part `part` of the images (`DeviceImages::partOf`). */
     pub(crate) static fn numberOfPart(part : i32) : i32 {
         return part * 2 + 1;
     }
@@ -57,10 +65,22 @@ pub(crate) class DeviceObjects {
             let op : BatchOp = batch.op(i);
             self.noteBuffer(op.target, serial);
             self.noteBuffer(op.source, serial);
-            if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
+            if (!op.bindings.isNone()) {
                 self.noteBindings(op.bindings, serial);
             }
+            if (op.kind == OpKind::Draw) {
+                self.noteDraw(batch.drawOf(op), serial);
+            }
         }
+    }
+
+    /** `noteUse` for the vertices, the indices and the counts of `draw`. */
+    pub(file) fn noteDraw(mut self, draw : DrawDesc, serial : i64) : void {
+        for (i of 0..self.rasters.factsOf(draw.raster).streams) {
+            self.noteBuffer(draw.vertices.at(i).buffer, serial);
+        }
+        self.noteBuffer(draw.indices.buffer, serial);
+        self.noteBuffer(draw.counts.buffer, serial);
     }
 
     /** `noteUse` for one buffer, if there is one. */
@@ -102,6 +122,8 @@ pub(crate) class DeviceObjects {
     /** Destroy everything: teardown, on an idle device. */
     pub(crate) fn destroyAll(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
         self.kernels.destroyAll(ctx);
+        self.rasters.destroyAll(ctx);
+        self.passes.destroyAll(ctx);
         self.layouts.destroyAll(ctx);
         self.samplers.destroyAll(ctx);
         self.images.destroyAll(ctx, mut heap);

@@ -11,6 +11,7 @@ use crate::gpu::device::gpu_error::GpuError;
 use crate::gpu::device::gpu_handles::ImageHandle;
 use crate::gpu::device::image_desc::{ImageDesc, ImageShape};
 use crate::gpu::device::image_format::{ImageFormat, ImageFormats};
+use crate::gpu::device::image_part::ImagePart;
 use crate::gpu::device::image_views::ImageViews;
 use crate::gpu::device::number_runs::NumberRuns;
 use crate::gpu::device::vk_context::VkContext;
@@ -238,6 +239,31 @@ pub(crate) class DeviceImages {
         mip : i32
     ) : i64 ! GpuError {
         return self.viewOf(ctx, h, mip, 1);
+    }
+
+    /** The view of `part` alone, as a flat image: what is drawn into. */
+    pub(crate) fn partView(mut self, ctx : VkContext, part : ImagePart) : i64 ! GpuError {
+        let format : ImageFormat = self.descOf(part.image).format;
+        return self.views.find(ctx, part.image.index, ViewSpec {
+            image: self.at(part.image),
+            format: ImageFormats::vulkan(format),
+            viewType: VK_IMAGE_VIEW_TYPE_2D,
+            aspect: DeviceImages::aspectOf(format),
+            mip: part.mip,
+            layer: part.layer,
+        });
+    }
+
+    /** Why there is no such part, or "". */
+    pub(crate) fn partProblem(self, part : ImagePart) : string {
+        if (!self.holds(part.image)) {
+            return "the image was released, or never was";
+        }
+        let desc : ImageDesc = self.descOf(part.image);
+        if (part.mip < 0 || part.mip >= desc.mips || part.layer < 0 || part.layer >= desc.layers) {
+            return "the image has no level ${part.mip} of layer ${part.layer}";
+        }
+        return "";
     }
 
     /** The view of the `mips` levels of `h` from `mip`, in its own shape. */

@@ -1,4 +1,4 @@
-// binding_layouts — the shapes of what kernels are given, and the memory descriptor sets come from.
+// binding_layouts — the shapes of what shaders are given, and where descriptor sets come from.
 //
 // A kernel sees what it is given at bindings 0, 1, 2… of set 0, so its descriptor set layout
 // depends only on the kind of each (`BoundShape`). One layout a shape, made on first use, is all
@@ -18,7 +18,8 @@ use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT
 };
 use crate::sys::vk::vk_types::{
     VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSetAllocateInfo,
@@ -29,6 +30,10 @@ use crate::sys::vk::vk_types::{
 const BINDING_POOL_SETS : i32 = 256;
 const BINDING_POOLS : i32 = 32;
 
+/** Who sees them: kernels and rasters alike, so that the same bindings serve both. */
+const BINDING_STAGES : i32 = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT
+    | VK_SHADER_STAGE_FRAGMENT_BIT;
+
 /** Shapes a device can know: a program has a handful. */
 const BINDING_SHAPES : i32 = 256;
 
@@ -38,6 +43,7 @@ class ShapeEntry {
     pub(file) layout : i64;
     pub(file) shelf  : SetShelf;
 
+    /** With no set yet. */
     constructor(key : i64, layout : i64) {
         self.key = key;
         self.layout = layout;
@@ -108,7 +114,7 @@ pub(crate) class BindingLayouts {
             }
         }
         if (self.nShapes >= self.shapes.length) {
-            throw GpuError(GpuFault::OutOfMemory, "bind: more shapes of bindings than there can be");
+            throw GpuError(GpuFault::OutOfMemory, "bind: too many shapes of bindings");
         }
         self.shapes[self.nShapes] = new ShapeEntry(
             shape.key,
@@ -121,13 +127,13 @@ pub(crate) class BindingLayouts {
     /** A new layout. */
     pub(file) static fn makeLayout(ctx : VkContext, shape : BoundShape) : i64 ! GpuError {
         let count : i32 = shape.count();
-        let bindings : VkDescriptorSetLayoutBinding[] = new VkDescriptorSetLayoutBinding[count as i64];
+        let bindings = new VkDescriptorSetLayoutBinding[count as i64];
         for (i of 0..count) {
             bindings[i as i64] = VkDescriptorSetLayoutBinding {
                 binding: i,
                 descriptorType: BindingLayouts::typeOf(shape.kindAt(i)),
                 descriptorCount: 1,
-                stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
+                stageFlags: BINDING_STAGES,
                 pImmutableSamplers: Raw::nil(),
             };
         }
@@ -156,7 +162,7 @@ pub(crate) class BindingLayouts {
         return Mem::qwordAt(ctx.scratch, 0);
     }
 
-    /** Make another pool, in which every set could have as many bindings of any kind as there can be. */
+    /** Make another pool, with room for sets that all have the most bindings of any kind. */
     pub(file) fn addPool(mut self, ctx : VkContext) : void ! GpuError {
         if (self.nPools >= BINDING_POOLS) {
             throw GpuError(GpuFault::OutOfMemory, "bind: the device has as many as it can");

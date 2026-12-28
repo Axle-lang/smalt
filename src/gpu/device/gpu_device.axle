@@ -1,4 +1,4 @@
-// gpu_device — a GPU to compute with, and no window anywhere.
+// gpu_device — a GPU to compute and draw with, and no window anywhere.
 //
 //     let gpu = new GpuDevice(GpuDesc { need: [Cap::Float64] });
 //     defer gpu.close();
@@ -45,7 +45,8 @@ use crate::gpu::device::gpu_desc::{BufferDesc, BufferMemory, GpuDesc, KernelDesc
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
 use crate::gpu::device::gpu_facts::{GpuFloats, GpuSpace};
 use crate::gpu::device::gpu_handles::{
-    BindingHandle, BufferHandle, GpuTicket, ImageHandle, KernelHandle, SamplerHandle
+    BindingHandle, BufferHandle, GpuTicket, ImageHandle, KernelHandle, RasterHandle,
+    SamplerHandle
 };
 use crate::gpu::device::gpu_limits::{GpuIdentity, GpuLimits};
 use crate::gpu::device::gpu_opening::GpuOpening;
@@ -54,6 +55,8 @@ use crate::gpu::device::image_desc::{ImageDesc, SamplingDesc};
 use crate::gpu::device::image_format::ImageFormat;
 use crate::gpu::device::image_review::ImageReview;
 use crate::gpu::device::kernel_review::KernelReview;
+use crate::gpu::device::raster_desc::RasterDesc;
+use crate::gpu::device::raster_review::RasterReview;
 use crate::gpu::device::staging_shelf::StagingShelf;
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_graveyard::VkGraveyard;
@@ -214,6 +217,21 @@ pub class GpuDevice : Closeable {
         }
     }
 
+    /** Shaders that draw, compiled for this GPU with the state `desc` gives. Needs `Cap::Draw`. */
+    pub fn raster(mut self, desc : RasterDesc) : RasterHandle ! GpuError {
+        synchronized (self) {
+            self.checkOpen();
+            let ctx = self.vulkan.ctx;
+            RasterReview::check(ctx, desc, self.info, self.vulkan.version(self.info));
+            return self.objects.rasters.make(
+                ctx,
+                mut self.objects.layouts,
+                mut self.objects.passes,
+                desc
+            );
+        }
+    }
+
     /** Whether the GPU samples `format`, and stores or draws into it when asked. */
     pub fn takes(self, format : ImageFormat, storage : bool, target : bool) : bool ! GpuError {
         synchronized (self) {
@@ -257,8 +275,8 @@ pub class GpuDevice : Closeable {
     }
 
     /**
-     * `list` as the buffers of a kernel: the first is binding 0 of set 0, and so on. They serve
-     * any kernel with as many buffers and nothing else.
+     * `list` as the buffers of a kernel or a raster: the first is binding 0 of set 0, and so on.
+     * They serve any with as many buffers and nothing else.
      */
     pub fn bind(mut self, list : BufferHandle[]) : BindingHandle ! GpuError {
         let all : Bound[] = new Bound[list.length];
@@ -268,7 +286,10 @@ pub class GpuDevice : Closeable {
         return self.bindAll(all);
     }
 
-    /** `bind`, for a kernel that is given images too. They serve any that wants the same kinds. */
+    /**
+     * `bind`, with images too. They serve any kernel or raster that wants the same kinds. A level
+     * is sampled or stored, not both: name one with `Bound::sampledAt`.
+     */
     pub fn bindAll(mut self, list : Bound[]) : BindingHandle ! GpuError {
         synchronized (self) {
             self.checkOpen();
@@ -418,6 +439,16 @@ pub class GpuDevice : Closeable {
         }
     }
 
+    /** Let a raster go. */
+    pub fn releaseRaster(mut self, h : RasterHandle) : void {
+        synchronized (self) {
+            if (!self.closed) {
+                self.makeRoom(1);
+                self.objects.rasters.release(self.vulkan.ctx, mut self.grave, h, self.subs.next());
+            }
+        }
+    }
+
     /** Let bindings go. What they give stays. */
     pub fn releaseBindings(mut self, h : BindingHandle) : void {
         synchronized (self) {
@@ -539,8 +570,8 @@ pub class GpuDevice : Closeable {
         self.encoder.record(
             self.vulkan,
             mut self.cmd,
-            self.objects,
-            slot,
+            mut self.objects,
+            mut slot,
             self.staging.at(block),
             batch
         );

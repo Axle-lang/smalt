@@ -1,0 +1,106 @@
+// target_frame — a `TargetDesc` as Vulkan's render pass and framebuffer.
+
+use crate::gpu::device::device_images::DeviceImages;
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_error::{GpuError, GpuFaults};
+use crate::gpu::device::image_desc::ImageDesc;
+use crate::gpu::device::image_part::ImagePart;
+use crate::gpu::device::pass_builder::PASS_COLORS;
+use crate::gpu::device::pass_shape::{PLACE_DEPTH, PassShape};
+use crate::gpu::device::target_desc::{ColorTarget, TargetDesc};
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_types::{VkFramebufferCreateInfo, VkInit};
+
+/** What a render pass is begun with. */
+pub(crate) struct TargetFrame {
+    /** The `VkRenderPass`, and a new `VkFramebuffer`. */
+    pub pass        : i64;
+    pub framebuffer : i64;
+
+    /** The size of the images. */
+    pub width  : i32;
+    pub height : i32;
+
+    /** For `target`, which has been checked. */
+    pub(crate) static fn make(
+        ctx : VkContext,
+        mut objects : DeviceObjects,
+        target : TargetDesc
+    ) : TargetFrame ! GpuError {
+        let part : ImagePart = target.anyPart();
+        let desc : ImageDesc = objects.images.descOf(part.image);
+        let pass : i64 = objects.passes.find(ctx, TargetFrame::shapeOf(objects.images, target));
+        let views : i64[] = TargetFrame::viewsOf(ctx, mut objects.images, target);
+        var info : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
+        info.renderPass = pass;
+        info.attachmentCount = views.length as i32;
+        info.pAttachments = VkAddr::handles(views);
+        info.width = desc.widthAt(part.mip);
+        info.height = desc.heightAt(part.mip);
+        info.layers = 1;
+        let r : i32 = ctx.table.createFramebuffer(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "making a target");
+        return TargetFrame {
+            pass: pass,
+            framebuffer: Mem::qwordAt(ctx.scratch, 0),
+            width: info.width,
+            height: info.height,
+        };
+    }
+
+    /** The shape of the pass that draws into `target`. */
+    pub(crate) static fn shapeOf(images : DeviceImages, target : TargetDesc) : PassShape {
+        var shape : PassShape = PassShape::begin(images.descOf(target.anyPart().image).samples);
+        for (i of 0..target.colorCount()) {
+            let color : ColorTarget = target.colorAt(i);
+            shape = shape.with(
+                i,
+                images.descOf(color.part.image).format,
+                color.load,
+                !color.resolve.image.isNone()
+            );
+        }
+        if (target.hasDepth()) {
+            let format = images.descOf(target.depth.part.image).format;
+            shape = shape.with(PLACE_DEPTH, format, target.depth.load, false);
+        }
+        return shape;
+    }
+
+    /** The views of its images in the pass's order: colours, depth, then resolved colours. */
+    pub(file) static fn viewsOf(
+        ctx : VkContext,
+        mut images : DeviceImages,
+        target : TargetDesc
+    ) : i64[] ! GpuError {
+        var found : i64[] = new i64[(PASS_COLORS * 2 + 1) as i64];
+        var count : i64 = 0;
+        for (i of 0..target.colorCount()) {
+            found[count] = images.partView(ctx, target.colorAt(i).part);
+            count += 1;
+        }
+        if (target.hasDepth()) {
+            found[count] = images.partView(ctx, target.depth.part);
+            count += 1;
+        }
+        for (i of 0..target.colorCount()) {
+            if (!target.colorAt(i).resolve.image.isNone()) {
+                found[count] = images.partView(ctx, target.colorAt(i).resolve);
+                count += 1;
+            }
+        }
+        return TargetFrame::firstOf(found, count);
+    }
+
+    /** The first `count` of `list`. */
+    pub(file) static fn firstOf(list : i64[], count : i64) : i64[] {
+        let kept : i64[] = new i64[count];
+        for (i of 0..count) {
+            kept[i] = list[i];
+        }
+        return kept;
+    }
+}

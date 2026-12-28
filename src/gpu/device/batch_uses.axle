@@ -6,15 +6,18 @@
 use crate::gpu::device::barrier_plan::{Barrier, BarrierPlan, ResourceUse};
 use crate::gpu::device::bound::{ALL_MIPS, Bound, BoundKind};
 use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::draw_desc::DrawDesc;
 use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
 use crate::gpu::device::gpu_desc::BufferMemory;
-use crate::gpu::device::gpu_handles::{BufferHandle, ImageHandle};
+use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, ImageHandle};
 use crate::gpu::device::gpu_lanes::Lane;
 use crate::gpu::device::image_desc::ImageDesc;
 use crate::gpu::device::image_part::ImagePart;
 use crate::gpu::device::pipeline_table::PipelineEntry;
 use crate::gpu::device::set_writer::SetWriter;
+use crate::gpu::device::target_desc::{ColorTarget, Load, TargetDesc};
 use crate::sys::vk::vk_const::{
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
 };
 
@@ -43,7 +46,7 @@ pub(crate) class BatchUses {
         objects : DeviceObjects,
         batch : GpuBatch
     ) : Barrier {
-        if (op.kind == OpKind::Mark) {
+        if (op.kind == OpKind::Mark || op.kind == OpKind::Draw || op.kind == OpKind::TargetEnd) {
             return Barrier::none();
         }
         if (op.kind == OpKind::Barrier) {
@@ -55,6 +58,94 @@ pub(crate) class BatchUses {
             self.transfer(op, objects);
         }
         return self.plan.step(batch.barriers());
+    }
+
+    /**
+     * The barrier before command `begin`, which begins a target, for everything up to its end:
+     * inside there can be none.
+     */
+    pub(crate) fn beforeTarget(
+        mut self,
+        objects : DeviceObjects,
+        batch : GpuBatch,
+        begin : i64
+    ) : Barrier {
+        self.target(objects, batch.targetOf(batch.op(begin)));
+        var last : i32 = BindingHandle::none().index;
+        var i : i64 = begin + 1;
+        while (batch.op(i).kind != OpKind::TargetEnd) {
+            let op : BatchOp = batch.op(i);
+            if (op.kind == OpKind::Draw) {
+                self.drawBuffers(objects, batch.drawOf(op));
+                // Draws often share their bindings: once is enough.
+                if (op.bindings.index != last) {
+                    self.drawBindings(objects, op.bindings);
+                    last = op.bindings.index;
+                }
+            }
+            i += 1;
+        }
+        return self.plan.step(batch.barriers());
+    }
+
+    /** The images of `target`, drawn into. */
+    pub(file) fn target(mut self, objects : DeviceObjects, target : TargetDesc) : void {
+        for (i of 0..target.colorCount()) {
+            let color : ColorTarget = target.colorAt(i);
+            self.drawn(objects, color.part, Lane::Color, color.load);
+            if (!color.resolve.image.isNone()) {
+                self.drawn(objects, color.resolve, Lane::Color, Load::Discard);
+            }
+        }
+        if (target.hasDepth()) {
+            self.drawn(objects, target.depth.part, Lane::Depth, target.depth.load);
+        }
+    }
+
+    /** `part` is drawn into, in `lane`. */
+    pub(file) fn drawn(
+        mut self,
+        objects : DeviceObjects,
+        part : ImagePart,
+        lane : Lane,
+        load : Load
+    ) : void {
+        var layout : i32 = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        if (lane == Lane::Depth) {
+            layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        }
+        self.plan.add(ResourceUse {
+            resource: BatchUses::numberOf(objects, part.image, part.mip, part.layer),
+            lane: lane,
+            writes: true,
+            layout: layout,
+            discards: load != Load::Keep,
+        });
+    }
+
+    /** The vertices, the indices and the counts of `draw`. */
+    pub(file) fn drawBuffers(mut self, objects : DeviceObjects, draw : DrawDesc) : void {
+        for (i of 0..objects.rasters.factsOf(draw.raster).streams) {
+            self.buffer(objects, draw.vertices.at(i).buffer, Lane::Vertices, false);
+        }
+        if (!draw.indices.isNone()) {
+            self.buffer(objects, draw.indices.buffer, Lane::Vertices, false);
+        }
+        if (!draw.counts.isNone()) {
+            self.buffer(objects, draw.counts.buffer, Lane::Indirect, false);
+        }
+    }
+
+    /** What shaders that draw are given, which either of them may read. */
+    pub(file) fn drawBindings(mut self, objects : DeviceObjects, bindings : BindingHandle) : void {
+        if (bindings.isNone()) {
+            return;
+        }
+        for (i of 0..objects.bindings.shapeOf(bindings).count()) {
+            let bound : Bound = objects.bindings.at(bindings, i);
+            self.binding(objects, bound, Lane::VertexShader, false);
+            self.binding(objects, bound, Lane::FragmentShader, false);
+        }
     }
 
     /** The barrier before level `mip` of `image` is made from the one before it. */

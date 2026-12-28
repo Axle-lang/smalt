@@ -18,9 +18,11 @@
 // `problem`, and submitting the batch raises it with whatever the device finds.
 
 use crate::gpu::device::byte_store::ByteStore;
+use crate::gpu::device::draw_desc::DrawDesc;
 use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, ImageHandle, KernelHandle};
 use crate::gpu::device::image_part::{ImageColor, ImagePart};
 use crate::gpu::device::push_state::PushState;
+use crate::gpu::device::target_desc::TargetDesc;
 use crate::kernel::growing::longerArray;
 use crate::kernel::mem::Mem;
 
@@ -54,6 +56,9 @@ pub(crate) enum OpKind as i8 {
     ImageCopy = 10,
     ImageClear = 11,
     ImageShrink = 12,
+    TargetBegin = 13,
+    TargetEnd = 14,
+    Draw = 15,
 }
 
 /** One command. Which fields mean something depends on its kind; see `GpuBatch`'s methods. */
@@ -75,7 +80,7 @@ pub(crate) struct BatchOp {
     /** How many bytes are written. */
     pub bytes : i64 = 0;
 
-    /** The word a fill writes, or the number of a mark. */
+    /** The word a fill writes, or the number of a mark, a target or a draw. */
     pub word : i32 = 0;
 
     /** The part of an image that is worked on, and the one copied from. */
@@ -93,7 +98,7 @@ pub(crate) struct BatchOp {
     pub y : i32 = 0;
     pub z : i32 = 0;
 
-    /** The push constants of a dispatch: where their snapshot is, and how many bytes were set. */
+    /** The push constants of a dispatch or a draw: where they are kept, and how many bytes. */
     pub push      : i64 = 0;
     pub pushBytes : i32 = 0;
 
@@ -113,6 +118,9 @@ pub(crate) struct BatchOp {
             OpKind::ImageCopy => "copyImage",
             OpKind::ImageClear => "clearImage",
             OpKind::ImageShrink => "shrinkImage",
+            OpKind::TargetBegin => "beginTarget",
+            OpKind::TargetEnd => "endTarget",
+            OpKind::Draw => "draw",
         };
     }
 }
@@ -135,6 +143,12 @@ pub class GpuBatch {
     names : string[];
     marks : i32 = 0;
 
+    /** The targets and the draws, which commands name by number. */
+    targets  : TargetDesc[];
+    nTargets : i64 = 0;
+    draws    : DrawDesc[];
+    nDraws   : i64 = 0;
+
     mode : BarrierMode = BarrierMode::Auto;
 
     /** The first mistake seen, or "". */
@@ -146,12 +160,16 @@ pub class GpuBatch {
         self.data = new ByteStore();
         self.pushed = new PushState();
         self.names = new string[GpuBatch::MAX_MARKS as i64];
+        self.targets = new TargetDesc[0];
+        self.draws = new DrawDesc[0];
     }
 
     /** Forget every command, to fill the batch again. The barrier mode stays. */
     pub fn reset(mut self) : void {
         self.count = 0;
         self.marks = 0;
+        self.nTargets = 0;
+        self.nDraws = 0;
         self.problem = "";
         self.data.clear();
         self.pushed.clear();
@@ -270,7 +288,42 @@ pub class GpuBatch {
         self.add(BatchOp { kind: OpKind::ImageShrink, part: ImagePart::first(target) });
     }
 
-    /** Set the push constant at byte `at`, for the dispatches added from here on. */
+    /**
+     * Draw into `target` from here to `endTarget`: only draws and marks go between the two. The
+     * draws are made in order, and see what the commands before `beginTarget` wrote. Needs
+     * `Cap::Draw`.
+     */
+    pub fn beginTarget(mut self, target : TargetDesc) : void {
+        if (self.nTargets == self.targets.length) {
+            self.targets = longerArray<TargetDesc>(self.targets, self.nTargets);
+        }
+        self.targets[self.nTargets] = target;
+        self.add(BatchOp { kind: OpKind::TargetBegin, word: self.nTargets as i32 });
+        self.nTargets += 1;
+    }
+
+    /** What is drawn is there for the commands that come after. */
+    pub fn endTarget(mut self) : void {
+        self.add(BatchOp { kind: OpKind::TargetEnd });
+    }
+
+    /** Draw, with the push constants set so far. */
+    pub fn draw(mut self, desc : DrawDesc) : void {
+        if (self.nDraws == self.draws.length) {
+            self.draws = longerArray<DrawDesc>(self.draws, self.nDraws);
+        }
+        self.draws[self.nDraws] = desc;
+        self.add(BatchOp {
+            kind: OpKind::Draw,
+            word: self.nDraws as i32,
+            bindings: desc.bindings,
+            push: self.pushed.snapshot(),
+            pushBytes: self.pushed.high,
+        });
+        self.nDraws += 1;
+    }
+
+    /** Set the push constant at byte `at`, for the dispatches and draws added from here on. */
     pub fn pushI32(mut self, at : i32, v : i32) : void {
         if (self.canPush(at, 4)) {
             Mem::putDword(self.pushed.slot(at, 4), 0, v);
@@ -377,6 +430,16 @@ pub class GpuBatch {
     /** Command `i`. */
     pub(crate) fn op(self, i : i64) : BatchOp {
         return self.ops[i];
+    }
+
+    /** The target `op` begins. */
+    pub(crate) fn targetOf(self, op : BatchOp) : TargetDesc {
+        return self.targets[op.word as i64];
+    }
+
+    /** The draw `op` makes. */
+    pub(crate) fn drawOf(self, op : BatchOp) : DrawDesc {
+        return self.draws[op.word as i64];
     }
 
     /** The barrier mode. */

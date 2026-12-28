@@ -13,6 +13,13 @@ pub struct ImagePart {
         return ImagePart { image: image, mip: 0, layer: 0 };
     }
 
+    /** Whether `other` is the same part. */
+    pub fn same(self, other : ImagePart) : bool {
+        return self.image.index == other.image.index && self.image.gen == other.image.gen
+            && self.mip == other.mip
+            && self.layer == other.layer;
+    }
+
     /** The part that is of no image. */
     pub static fn none() : ImagePart {
         return ImagePart::first(ImageHandle::none());

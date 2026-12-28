@@ -1,13 +1,13 @@
-# Computing on the GPU
+# Computing and drawing on the GPU
 
-`GpuDevice` is a GPU without a window: buffers, kernels, and lists of work to run on them. It
+`GpuDevice` is a GPU without a window: buffers, images, kernels, draws, and lists of work to run on them. It
 needs no `Platform`, no display and no renderer, and a program that uses only this imports nothing
 of the window system. What is built from it — a solver, a matcher, a sort — is the program's; smalt
 provides the parts and knows none of the uses.
 
-> **Status.** Compute works on Vulkan 1.0 and later. Images, drawing without a window, and sharing a
-> device with `Renderer` are not there yet: today a `Renderer` and a `GpuDevice` are two devices,
-> and what one makes the other cannot see.
+> **Status.** Computing, images and drawing work on Vulkan 1.0 and later. Sharing a device with
+> `Renderer`, and showing an image in a window, are not there yet: today a `Renderer` and a `GpuDevice`
+> are two devices, and what one makes the other cannot see.
 
 ## A whole program
 
@@ -39,7 +39,7 @@ if (gpu.wait(ticket, 1000)) {
 
 A kernel is a GLSL compute shader compiled to SPIR-V with `tools/spirv_tables.py`. Its storage
 buffers are `set = 0, binding = 0, 1, 2…`, in the order of `KernelDesc.access` and of the list given
-to `bind`. `examples/device_check` has nine of them.
+to `bind`. `examples/device_check` has a dozen of them.
 
 ## Batches
 
@@ -49,15 +49,91 @@ It can be sent again and again, and changed right after it was sent.
 | Command | |
 |---|---|
 | `upload`, `copy`, `fill` | Bytes from memory, from a buffer, or one word repeated. |
-| `pushI32`, `pushF32`, `pushI64`, `pushF64` | Push constants for the dispatches added after. |
+| `pushI32`, `pushF32`, `pushI64`, `pushF64` | Push constants for the dispatches and draws added after. |
 | `dispatch` | A kernel over a number of workgroups. |
 | `dispatchIndirect` | The same, the number read from a buffer when the GPU gets there. |
+| `uploadImage`, `copyToImage`, `copyFromImage`, `copyImage` | One level of one layer of an image, from memory, to and from a buffer, or to another. |
+| `clearImage` | A colour over every level and layer. |
+| `shrinkImage` | Each level from the one before it. Needs `Cap::Draw`. |
+| `beginTarget`, `draw`, `endTarget` | Drawing, below. |
 | `mark` | A time stamp, read with `times`. |
 | `barrier` | For `BarrierMode::Manual`. |
 
 `dispatchIndirect` is how the GPU decides. An iterative solver can be sent as one batch of hundreds of
 iterations, whose kernels zero the counts once the residual is small: what is left costs almost
 nothing, and the CPU is never asked. `examples/device_check/src/gradient.axle` does this.
+
+## Images
+
+```rs
+let picture = gpu.image(ImageDesc { format: ImageFormat::Rgba16Float, width: 1024, height: 1024,
+                                    mips: 11, storage: true });
+let mixed   = gpu.sampler(SamplingDesc { repeat: true });
+let bound   = gpu.bindAll([Bound::sampledAt(picture, mixed, 0), Bound::stored(picture, 1)]);
+```
+
+An image is flat, a volume or a cube, with levels and layers. Any can be sampled and copied; being written by
+kernels (`storage`) and drawn into (`target`) is asked for. Not every GPU takes every format for every use:
+`gpu.takes(format, storage, target)` says.
+
+`bindAll` gives a kernel buffers and images together, and `KernelDesc.access` says what it does with each:
+
+| `Access` | In GLSL | Given as |
+|---|---|---|
+| `Read`, `Write`, `ReadWrite` | `buffer` | `Bound::whole(buffer)` |
+| `Sampled` | `sampler2D` and its like | `Bound::sampled(image, sampler)`, or one level with `sampledAt` |
+| `ImageRead`, `ImageWrite`, `ImageReadWrite` | `image2D` and its like | `Bound::stored(image, level)` |
+
+A level cannot be sampled and stored by the same kernel: the GPU arranges its texels for one or the other.
+To make a level from another, name both, as above. An image of whole numbers, or of any format the GPU does
+not mix, needs a sampler made with `nearest`.
+
+In a buffer, the texels of a level are its rows one after the other with nothing between them
+(`ImageDesc::bytesAt`).
+
+## Drawing
+
+Drawing goes into images. A *raster* is two shaders and the fixed state of a draw; it is made once, for
+targets of given formats.
+
+```rs
+let color  = gpu.image(ImageDesc { format: ImageFormat::Rgba8, width: 640, height: 480, target: true });
+let depth  = gpu.image(ImageDesc { format: ImageFormat::Depth32, width: 640, height: 480, target: true });
+let raster = gpu.raster(RasterDesc {
+    vertex: ShaderCode { code: Shaders::vertex(), bytes: Shaders::vertexBytes() },
+    fragment: ShaderCode { code: Shaders::fragment(), bytes: Shaders::fragmentBytes() },
+    streams: [VertexStream { stride: 12 }],
+    fields: [VertexField { location: 0, format: VertexFormat::Float3 }],
+    access: [Access::Sampled],
+    colors: [ImageFormat::Rgba8],
+    depth: DepthTest { on: true },
+});
+
+work.beginTarget(TargetDesc {
+    color: ColorTarget { part: ImagePart::first(color) },
+    depth: DepthTarget { part: ImagePart::first(depth) },
+});
+work.draw(DrawDesc { raster: raster, bindings: bound, count: 36,
+                     vertices: VertexSpans { first: BufferSpan::whole(corners) } });
+work.endTarget();
+```
+
+* **A target** is up to four colours and a depth, each a level of a layer: `color`, `second`, `third`,
+  `fourth`, `depth`. Each is kept, cleared or discarded first (`Load`). With several samples a texel,
+  `resolve` is where their mean goes. A target with only a depth makes a shadow map; read it with a
+  sampler made with `shadow`.
+* **A draw** reads up to four streams of vertices, each going forward with the vertices or with the
+  instances, or none at all: a vertex shader can read buffers through its bindings instead. `indices` are
+  32 bits, or 16.
+* **`counts`** has the GPU read the numbers of the draw from a buffer when it gets there, so a kernel can
+  decide what is drawn, in the same batch.
+* **`area`** keeps a draw inside a rectangle of the target, which is how several maps share an image.
+* **Vulkan's corners are not OpenGL's:** (-1, -1) is the top left, and depth goes from 0 to 1.
+* **Shaders that draw only read:** `Access::Read` for buffers, declared `readonly` in GLSL, and
+  `Access::Sampled` for images.
+
+Between `beginTarget` and `endTarget` only draws and marks can come: the GPU waits before a target for
+everything its draws read, and never inside.
 
 ## Order, and who keeps it
 
@@ -101,6 +177,8 @@ The base is Vulkan 1.0. The rest is asked for by name, never by version:
 | `Timestamps` | `mark` and `times`. |
 | `FloatControls` | A kernel can fix rounding, denormals and NaN; `floats()` says which. |
 | `MemoryBudget` | `space().free`. |
+| `Draw` | `raster`, and `shrinkImage`. A GPU made only to compute lacks it. |
+| `StorageFormats` | Kernels store images of any format; without it, those of four channels and the 32-bit ones of one. |
 
 `GpuDesc.need` lists what the program cannot do without: a GPU lacking one is passed over, and when none
 is left the error (`GpuFault::Missing`) names it. For the others, `gpu.has(cap)`. A capability the GPU
@@ -128,7 +206,9 @@ several dispatches; `times` tells how long each takes.
 
 What is **not** checked: what a kernel does. It can run past the end of a buffer (kept inside it by
 `GpuDesc.robust`, which is on), write one it declared `Read`, use a binding it was not given, have
-workgroups larger than `limits()` says, or read indirect counts above the limit. `GpuDesc.validation`
+workgroups larger than `limits()` says, or read indirect counts above the limit. Nor is it checked that the
+vertices a draw reaches are inside their buffers (`robust` keeps them there too), or that a fragment shader
+writes the colours its raster lists. `GpuDesc.validation`
 turns on the Khronos layer, where it is installed.
 
 ## Threads
@@ -150,10 +230,13 @@ and the CPU, floats may differ. A sum is only reproducible if the kernel adds in
 ```
 gpu_device          the public face: the lock, the checks, the order of things
   gpu_opening         instance -> gpu_survey (every GPU, what each can do) -> device
-  device_objects      device_buffers, device_kernels, device_bindings, binding_layouts
-  batch_review        is this batch one that can run?
+  device_objects      device_buffers, device_images, device_samplers, device_bindings
+    device_kernels, device_rasters      both keep their pipelines in a pipeline_table
+    binding_layouts, device_passes      Vulkan objects that depend on a shape, made once each
+  batch_review        is this batch one that can run? with image_work_review, target_review, draw_review
   batch_uses          what each command touches, as barrier_plan is told it
   batch_encoder       a batch as Vulkan commands, each after its barrier
+    image_encoder, raster_encoder       those on images, and those that draw
   batch_slots         what each batch in flight has of its own; gpu_clock reads its times
   staging_shelf       the memory uploads go through
   vk_submissions, vk_graveyard, vk_heap      shared with the renderer (doc/GPU.md)
@@ -163,11 +246,16 @@ Some choices worth knowing:
 
 * **Barriers are global.** Drivers do the same work for a barrier on one buffer as on all of them, and one
   barrier then serves several results.
+* **An image is as many resources as it has levels and layers.** Each is in a layout of its own, which the
+  planner changes in the same barrier as the wait.
 * **Every wait is direct.** Vulkan also orders a stage after what the stage it waits for had waited for. The
   planner does not use that: recent validation layers lose track of it and report hazards that are not.
 * **Tables start empty and double.** What is read together is stored together, one record an object.
-* **Bindings belong to no kernel.** Every buffer is a storage buffer, so a set's layout depends only on how
-  many there are, and one set serves all kernels with as many.
+* **Bindings belong to no kernel.** A set's layout depends only on how many things there are and the kind of
+  each, so one set serves all the kernels and rasters that want the same.
+* **A pass waits for nothing.** All barriers are recorded before it, so a render pass depends on its formats,
+  samples and loads alone: 64 bits tell one from another (`pass_shape`).
+* **A draw is plain values.** Batches keep them side by side, and no draw allocates.
 * **Descriptor sets are never freed**, only used again once the GPU is done with them.
 * **A batch is recorded again each time it is sent.** Nothing is cached between two submissions, nor are
   compiled kernels between two runs of the program.
@@ -177,7 +265,9 @@ Some choices worth knowing:
 `examples/gpu_check`, without a GPU: the barrier planner against its judge, exact barrier counts, the reading
 of SPIR-V, and the layout of every record against the C headers.
 
-`examples/device_check`, with one: every command; dependent dispatches in all three barrier modes; forty
+`examples/device_check`, with one: every command; images of every shape and format against the bytes they
+were made from; draws read back texel by texel — instances and counts written by a kernel, depth, a shadow
+map, two targets, four samples a texel; dependent dispatches in all three barrier modes; forty
 random batches equal to the CPU doing one thing after the other; a hundred batches in flight; the nearest of
 2 048 words of 256 bits for 2 048 others, equal to the CPU's; a conjugate gradient in 64-bit floats that stops
 by itself, its residual computed by the CPU and two runs identical; mistakes refused; 5 000 buffers released

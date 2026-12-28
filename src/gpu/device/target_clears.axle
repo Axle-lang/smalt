@@ -1,0 +1,60 @@
+// target_clears — what each image of a target is cleared to, as the driver reads it.
+//
+// Four 32-bit words an image, in the pass's order: the colours, then the depth. They are floats
+// or whole numbers after the image's format, which a union says in C and raw words say here.
+
+use crate::gpu::device::device_images::DeviceImages;
+use crate::gpu::device::image_format::ImageFormats;
+use crate::gpu::device::image_part::ImageColor;
+use crate::gpu::device::pass_builder::PASS_COLORS;
+use crate::gpu::device::target_desc::{ColorTarget, TargetDesc};
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+
+/** Words of one `VkClearValue`. */
+const CLEAR_WORDS : i64 = 4;
+
+/** The clear values of one target at a time. */
+pub(crate) class TargetClears {
+    words : i32[];
+
+    /** How many images they are for. */
+    pub(crate) count : i32 = 0;
+
+    /** For no image. */
+    constructor() {
+        self.words = new i32[((PASS_COLORS + 1) as i64) * CLEAR_WORDS];
+    }
+
+    /** Those of `target`. */
+    pub(crate) fn set(mut self, images : DeviceImages, target : TargetDesc) : void {
+        self.count = 0;
+        for (i of 0..target.colorCount()) {
+            let color : ColorTarget = target.colorAt(i);
+            self.add(color.clear, ImageFormats::isWhole(images.descOf(color.part.image).format));
+        }
+        if (target.hasDepth()) {
+            // A depth is the first float.
+            self.add(ImageColor { r: target.depth.clear }, false);
+        }
+    }
+
+    /** Add the clear to `color`, `whole` numbers or not. */
+    pub(file) fn add(mut self, color : ImageColor, whole : bool) : void {
+        let channels : f64[] = [color.r, color.g, color.b, color.a];
+        let base : i64 = Mem::addressOf(self.words) + (self.count as i64) * CLEAR_WORDS * 4;
+        for (i of 0..CLEAR_WORDS) {
+            if (whole) {
+                Mem::putDword(base, i * 4, (channels[i] as i64) as i32);
+            } else {
+                Mem::putFloatOf(base, i, channels[i]);
+            }
+        }
+        self.count += 1;
+    }
+
+    /** Where they are. */
+    pub(crate) fn address(self) : ptr {
+        return Raw::at(Mem::addressOf(self.words));
+    }
+}

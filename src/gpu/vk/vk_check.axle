@@ -23,7 +23,7 @@ use calx::Mat4d;
 use crate::gpu::device::barrier_check::BarrierCheck;
 use crate::gpu::device::gpu_caps::CapSet;
 use crate::gpu::device::heap_check::HeapCheck;
-use crate::gpu::device::spirv_scan::SpirvScan;
+use crate::gpu::device::spirv_scan::{SPIRV_KERNEL, SpirvScan};
 use crate::gpu::image::Image;
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
@@ -207,7 +207,7 @@ pub class GpuCheck {
 
     /** Whether `code` has a kernel called `name`. */
     pub static fn hasKernel(code : i32[], name : string) : bool {
-        return SpirvScan::hasKernel(code, code.length * 4, name);
+        return SpirvScan::hasEntry(code, code.length * 4, SPIRV_KERNEL, name);
     }
 
     /** The matrix that turns OpenGL clip space into Vulkan's: Y flipped, depth [-1, 1] to [0, 1]. */

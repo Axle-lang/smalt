@@ -1,0 +1,192 @@
+// raster_encoder — targets and draws, as Vulkan's.
+//
+// The barrier of everything the draws read is recorded before the target begins
+// (`batch_uses`): inside, there is nothing left to wait for.
+
+use crate::gpu::device::batch_slots::BatchSlot;
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::device_rasters::RASTER_STAGES;
+use crate::gpu::device::draw_desc::{BufferSpan, DrawArea, DrawDesc};
+use crate::gpu::device::gpu_error::GpuError;
+use crate::gpu::device::gpu_opening::GpuOpening;
+use crate::gpu::device::pipeline_binder::{PipelineBinder, PipelineInput};
+use crate::gpu::device::raster_review::STREAMS_MAX;
+use crate::gpu::device::target_clears::TargetClears;
+use crate::gpu::device::target_desc::TargetDesc;
+use crate::gpu::device::target_frame::TargetFrame;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32, VK_PIPELINE_BIND_POINT_GRAPHICS,
+    VK_SUBPASS_CONTENTS_INLINE
+};
+use crate::sys::vk::vk_types::{
+    VkExtent2D, VkInit, VkOffset2D, VkRect2D, VkRenderPassBeginInfo, VkViewport
+};
+
+/** Records targets and draws. */
+pub(crate) class RasterEncoder {
+    binder : PipelineBinder;
+    clears : TargetClears;
+
+    /** What the driver reads by address: the area, twice, and the buffers of the streams. */
+    view    : VkViewport[];
+    cut     : VkRect2D[];
+    streams : i64[];
+    offsets : i64[];
+
+    /** The size of the target being drawn into. */
+    width  : i32 = 0;
+    height : i32 = 0;
+
+    /** Ready to record. */
+    constructor() {
+        self.binder = new PipelineBinder(VK_PIPELINE_BIND_POINT_GRAPHICS, RASTER_STAGES);
+        self.clears = new TargetClears();
+        self.view = new VkViewport[1];
+        self.cut = new VkRect2D[1];
+        self.streams = new i64[STREAMS_MAX as i64];
+        self.offsets = new i64[STREAMS_MAX as i64];
+    }
+
+    /** Begin drawing into `target`. */
+    pub(crate) fn begin(
+        mut self,
+        vulkan : GpuOpening,
+        mut objects : DeviceObjects,
+        mut slot : BatchSlot,
+        target : TargetDesc
+    ) : void ! GpuError {
+        let frame : TargetFrame = TargetFrame::make(vulkan.ctx, mut objects, target);
+        slot.keepFrame(frame.framebuffer);
+        self.binder.clear();
+        self.clears.set(objects.images, target);
+        self.width = frame.width;
+        self.height = frame.height;
+        var info : VkRenderPassBeginInfo = VkInit::renderPassBeginInfo();
+        info.renderPass = frame.pass;
+        info.framebuffer = frame.framebuffer;
+        info.renderArea.extent = VkExtent2D { width: frame.width, height: frame.height };
+        info.clearValueCount = self.clears.count;
+        info.pClearValues = self.clears.address();
+        vulkan.ctx.table.cmdBeginRenderPass(slot.commands, info, VK_SUBPASS_CONTENTS_INLINE);
+    }
+
+    /** End it. */
+    pub(crate) fn end(self, vulkan : GpuOpening, cb : i64) : void {
+        vulkan.ctx.table.cmdEndRenderPass(cb);
+    }
+
+    /** Record `draw`, whose set and constants are `input`. */
+    pub(crate) fn draw(
+        mut self,
+        vulkan : GpuOpening,
+        cb : i64,
+        objects : DeviceObjects,
+        draw : DrawDesc,
+        input : PipelineInput
+    ) : void {
+        self.binder.bind(vulkan.ctx, cb, objects.rasters.at(draw.raster), input);
+        self.setArea(vulkan, cb, draw.area);
+        self.bindVertices(vulkan, cb, objects, draw);
+        if (!draw.indices.isNone()) {
+            RasterEncoder::bindIndices(vulkan, cb, objects, draw);
+        }
+        if (draw.counts.isNone()) {
+            RasterEncoder::drawKnown(vulkan, cb, draw);
+        } else {
+            RasterEncoder::drawCounted(vulkan, cb, objects, draw);
+        }
+    }
+
+    /** Fit what is drawn to `area`, and cut the rest. */
+    pub(file) fn setArea(mut self, vulkan : GpuOpening, cb : i64, area : DrawArea) : void {
+        var width : i32 = area.width;
+        var height : i32 = area.height;
+        if (width == 0) {
+            width = self.width;
+            height = self.height;
+        }
+        self.view[0] = VkViewport {
+            x: area.x as f32,
+            y: area.y as f32,
+            width: width as f32,
+            height: height as f32,
+            minDepth: (0.0 as f32),
+            maxDepth: (1.0 as f32),
+        };
+        self.cut[0] = VkRect2D {
+            offset: VkOffset2D { x: area.x, y: area.y },
+            extent: VkExtent2D { width: width, height: height },
+        };
+        vulkan.ctx.table.cmdSetViewport(cb, 0, 1, VkAddr::viewport(self.view));
+        vulkan.ctx.table.cmdSetScissor(cb, 0, 1, VkAddr::rect2D(self.cut));
+    }
+
+    /** Bind the buffers behind the raster's streams, if it has any. */
+    pub(file) fn bindVertices(
+        mut self,
+        vulkan : GpuOpening,
+        cb : i64,
+        objects : DeviceObjects,
+        draw : DrawDesc
+    ) : void {
+        let count : i32 = objects.rasters.factsOf(draw.raster).streams;
+        if (count == 0) {
+            return;
+        }
+        for (i of 0..count) {
+            let span : BufferSpan = draw.vertices.at(i);
+            self.streams[i as i64] = objects.buffers.at(span.buffer).buffer;
+            self.offsets[i as i64] = span.at;
+        }
+        vulkan.ctx.table.cmdBindVertexBuffers(
+            cb,
+            0,
+            count,
+            VkAddr::handles(self.streams),
+            VkAddr::handles(self.offsets)
+        );
+    }
+
+    /** Bind the indices of `draw`. */
+    pub(file) static fn bindIndices(
+        vulkan : GpuOpening,
+        cb : i64,
+        objects : DeviceObjects,
+        draw : DrawDesc
+    ) : void {
+        let buffer : i64 = objects.buffers.at(draw.indices.buffer).buffer;
+        let bits : i32 = draw.shortIndices ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+        vulkan.ctx.table.cmdBindIndexBuffer(cb, buffer, draw.indices.at, bits);
+    }
+
+    /** The draw whose numbers the program gave. */
+    pub(file) static fn drawKnown(vulkan : GpuOpening, cb : i64, draw : DrawDesc) : void {
+        let table = vulkan.ctx.table;
+        let from : i32 = draw.firstInstance;
+        if (draw.indices.isNone()) {
+            table.cmdDraw(cb, draw.count, draw.instances, draw.first, from);
+        } else {
+            let base : i32 = draw.baseVertex;
+            table.cmdDrawIndexed(cb, draw.count, draw.instances, draw.first, base, from);
+        }
+    }
+
+    /** The draws whose numbers are in a buffer, one by one: more at once is a feature. */
+    pub(file) static fn drawCounted(
+        vulkan : GpuOpening,
+        cb : i64,
+        objects : DeviceObjects,
+        draw : DrawDesc
+    ) : void {
+        let buffer : i64 = objects.buffers.at(draw.counts.buffer).buffer;
+        for (i of 0..(draw.draws as i64)) {
+            let at : i64 = draw.counts.at + i * draw.recordBytes();
+            if (draw.indices.isNone()) {
+                vulkan.raster.cmdDrawIndirect(cb, buffer, at, 1, 0);
+            } else {
+                vulkan.raster.cmdDrawIndexedIndirect(cb, buffer, at, 1, 0);
+            }
+        }
+    }
+}

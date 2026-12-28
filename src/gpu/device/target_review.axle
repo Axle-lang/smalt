@@ -1,0 +1,145 @@
+// target_review — can these images be drawn into together?
+
+use crate::gpu::device::device_images::DeviceImages;
+use crate::gpu::device::image_desc::ImageDesc;
+use crate::gpu::device::image_format::ImageFormats;
+use crate::gpu::device::image_part::ImagePart;
+use crate::gpu::device::pass_builder::PASS_COLORS;
+use crate::gpu::device::target_desc::{DepthTarget, TargetDesc};
+use crate::gpu::device::target_frame::TargetFrame;
+
+/** The target that is being drawn into while a batch is looked over, if there is one. */
+pub(crate) struct OpenTarget {
+    /** The number of the command that began it; -1 for none. */
+    pub begun : i64 = -1;
+
+    pub desc : TargetDesc = TargetDesc { depth: DepthTarget { clear: 1.0 } };
+
+    /** What a raster has to look like to draw into it (`PassShape::look`). */
+    pub look : i64 = 0;
+
+    /** Nothing is being drawn into. */
+    pub(crate) static fn none() : OpenTarget {
+        return OpenTarget { begun: -1 };
+    }
+
+    /** `desc`, which has been checked, begun by command `i`. */
+    pub(crate) static fn begin(i : i64, desc : TargetDesc, images : DeviceImages) : OpenTarget {
+        let look : i64 = TargetFrame::shapeOf(images, desc).look();
+        return OpenTarget { begun: i, desc: desc, look: look };
+    }
+
+    /** Whether there is none. */
+    pub(crate) fn isNone(self) : bool {
+        return self.begun < 0;
+    }
+}
+
+/** Looks targets over. */
+pub(crate) class TargetReview {
+    /** What is wrong with `target`, or "". */
+    pub(crate) static fn problem(target : TargetDesc, images : DeviceImages) : string {
+        for (i of target.colorCount()..PASS_COLORS) {
+            if (!target.colorAt(i).part.image.isNone()) {
+                return "colour ${i} is there and one before it is not";
+            }
+        }
+        if (target.colorCount() == 0 && !target.hasDepth()) {
+            return "there is nothing to draw into";
+        }
+        for (i of 0..target.colorCount()) {
+            let color : string = TargetReview::color(target, i, images);
+            if (color.byteLength != 0) {
+                return "colour ${i}: ${color}";
+            }
+        }
+        if (target.hasDepth()) {
+            let depth : string = TargetReview::image(target, target.depth.part, true, images);
+            if (depth.byteLength != 0) {
+                return "depth: ${depth}";
+            }
+        }
+        return "";
+    }
+
+    /** Colour `i`, what it is resolved into, and that nothing before is the same image. */
+    pub(file) static fn color(target : TargetDesc, i : i32, images : DeviceImages) : string {
+        let part : ImagePart = target.colorAt(i).part;
+        let found : string = TargetReview::image(target, part, false, images);
+        if (found.byteLength != 0) {
+            return found;
+        }
+        for (k of 0..i) {
+            if (target.colorAt(k).part.same(part)) {
+                return "it is colour ${k} too";
+            }
+        }
+        return TargetReview::resolve(target, i, images);
+    }
+
+    /** Whether `part` is there, is made for that (`depth`, or colour), and fits the others. */
+    pub(file) static fn image(
+        target : TargetDesc,
+        part : ImagePart,
+        depth : bool,
+        images : DeviceImages
+    ) : string {
+        let missing : string = images.partProblem(part);
+        if (missing.byteLength != 0) {
+            return missing;
+        }
+        let desc : ImageDesc = images.descOf(part.image);
+        if (!desc.target || ImageFormats::isDepth(desc.format) != depth) {
+            return "the image was not made to be drawn into like this";
+        }
+        // The first is as large as itself, so there is nothing to fear from looking at it first.
+        let first : ImagePart = target.anyPart();
+        let other : ImageDesc = images.descOf(first.image);
+        if (!TargetReview::sameSize(desc, part, other, first) || desc.samples != other.samples) {
+            return "the images are not all of one size and as many samples";
+        }
+        return "";
+    }
+
+    /** What colour `i` is resolved into. */
+    pub(file) static fn resolve(target : TargetDesc, i : i32, images : DeviceImages) : string {
+        let part : ImagePart = target.colorAt(i).part;
+        let into : ImagePart = target.colorAt(i).resolve;
+        if (into.image.isNone() != target.colorAt(0).resolve.image.isNone()) {
+            return "either every colour is resolved, or none";
+        }
+        if (into.image.isNone()) {
+            return "";
+        }
+        let missing : string = images.partProblem(into);
+        if (missing.byteLength != 0) {
+            return "resolve: ${missing}";
+        }
+        let from : ImageDesc = images.descOf(part.image);
+        let to : ImageDesc = images.descOf(into.image);
+        if (from.samples == 1 || to.samples != 1 || ImageFormats::isWhole(from.format)) {
+            return "a resolve goes from several samples to one, and not with whole numbers";
+        }
+        if (!to.target || to.format != from.format
+            || !TargetReview::sameSize(from, part, to, into)) {
+            return "resolve: not a target of the same format and size";
+        }
+        for (k of 0..i) {
+            if (target.colorAt(k).resolve.same(into)) {
+                return "colour ${k} is resolved there too";
+            }
+        }
+        return "";
+    }
+
+    /** Whether part `a` of an image of `left` is as large as part `b` of one of `right`. */
+    pub(file) static fn sameSize(
+        left : ImageDesc,
+        a : ImagePart,
+        right : ImageDesc,
+        b : ImagePart
+    ) : bool {
+        return left.widthAt(a.mip) == right.widthAt(b.mip)
+            && left.heightAt(a.mip) == right.heightAt(b.mip);
+    }
+}

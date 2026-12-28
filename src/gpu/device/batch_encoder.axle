@@ -14,10 +14,13 @@ use crate::gpu::device::gpu_opening::GpuOpening;
 use crate::gpu::device::image_encoder::ImageEncoder;
 use crate::gpu::device::layout_moves::LayoutMoves;
 use crate::gpu::device::pipeline_binder::{PipelineBinder, PipelineInput};
+use crate::gpu::device::raster_encoder::RasterEncoder;
+use crate::gpu::device::target_desc::TargetDesc;
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
-    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_SHADER_STAGE_COMPUTE_BIT
+    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+    VK_SHADER_STAGE_COMPUTE_BIT
 };
 use crate::sys::vk::vk_types::{VkBufferCopy, VkInit, VkMemoryBarrier};
 
@@ -26,6 +29,7 @@ pub(crate) class BatchEncoder {
     uses    : BatchUses;
     moves   : LayoutMoves;
     images  : ImageEncoder;
+    rasters : RasterEncoder;
     kernels : PipelineBinder;
 
     /** The one region of a copy: the driver reads it by address. */
@@ -39,6 +43,7 @@ pub(crate) class BatchEncoder {
         self.uses = new BatchUses();
         self.moves = new LayoutMoves();
         self.images = new ImageEncoder();
+        self.rasters = new RasterEncoder();
         self.kernels = new PipelineBinder(
             VK_PIPELINE_BIND_POINT_COMPUTE,
             VK_SHADER_STAGE_COMPUTE_BIT
@@ -51,8 +56,8 @@ pub(crate) class BatchEncoder {
         mut self,
         vulkan : GpuOpening,
         mut cmd : VkCmd,
-        objects : DeviceObjects,
-        slot : BatchSlot,
+        mut objects : DeviceObjects,
+        mut slot : BatchSlot,
         staging : i64,
         batch : GpuBatch
     ) : void ! GpuError {
@@ -67,7 +72,11 @@ pub(crate) class BatchEncoder {
         }
         self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.start());
         for (i of 0..batch.length()) {
-            self.command(vulkan, mut cmd, objects, slot, batch, batch.op(i));
+            if (batch.op(i).kind == OpKind::TargetBegin) {
+                self.beginTarget(vulkan, mut cmd, mut objects, mut slot, batch, i);
+            } else {
+                self.command(vulkan, mut cmd, objects, slot, batch, batch.op(i));
+            }
         }
         self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.finish());
         GpuFaults::check(vulkan.ctx.table.endCommandBuffer(cb), "recording a batch");
@@ -111,6 +120,24 @@ pub(crate) class BatchEncoder {
         );
     }
 
+    /** Begin the target of command `i`, after the barrier of all that is drawn into it. */
+    pub(file) fn beginTarget(
+        mut self,
+        vulkan : GpuOpening,
+        mut cmd : VkCmd,
+        mut objects : DeviceObjects,
+        mut slot : BatchSlot,
+        batch : GpuBatch,
+        i : i64
+    ) : void ! GpuError {
+        let b : Barrier = self.uses.beforeTarget(objects, batch, i);
+        self.wait(vulkan, mut cmd, slot.commands, objects, b);
+        let target : TargetDesc = batch.targetOf(batch.op(i));
+        self.rasters.begin(vulkan, mut objects, mut slot, target);
+        // Constants pushed for a draw may take the place of a kernel's.
+        self.kernels.clear();
+    }
+
     /** Record `op`, and before it the barrier it needs. */
     pub(file) fn command(
         mut self,
@@ -129,6 +156,11 @@ pub(crate) class BatchEncoder {
         self.wait(vulkan, mut cmd, cb, objects, self.uses.before(op, objects, batch));
         if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
             self.dispatch(vulkan, cb, objects, batch, op);
+        } else if (op.kind == OpKind::Draw) {
+            let input : PipelineInput = BatchEncoder::inputOf(objects, batch, op);
+            self.rasters.draw(vulkan, cb, objects, batch.drawOf(op), input);
+        } else if (op.kind == OpKind::TargetEnd) {
+            self.rasters.end(vulkan, cb);
         } else if (op.kind == OpKind::Mark) {
             BatchEncoder::mark(vulkan, slot, op.word);
         } else {
@@ -146,17 +178,31 @@ pub(crate) class BatchEncoder {
         batch : GpuBatch,
         op : BatchOp
     ) : void {
-        self.kernels.bind(vulkan.ctx, cb, objects.kernels.at(op.kernel), PipelineInput {
-            set: objects.bindings.setOf(op.bindings),
-            push: op.push,
-            pushAddress: batch.pushAddress(op.push),
-        });
+        let input : PipelineInput = BatchEncoder::inputOf(objects, batch, op);
+        self.kernels.bind(vulkan.ctx, cb, objects.kernels.at(op.kernel), input);
         if (op.kind == OpKind::Dispatch) {
             vulkan.compute.cmdDispatch(cb, op.x, op.y, op.z);
         } else {
             let counts : i64 = objects.buffers.at(op.target).buffer;
             vulkan.compute.cmdDispatchIndirect(cb, counts, op.at);
         }
+    }
+
+    /** What `op`, a dispatch or a draw, gives its pipeline. */
+    pub(file) static fn inputOf(
+        objects : DeviceObjects,
+        batch : GpuBatch,
+        op : BatchOp
+    ) : PipelineInput {
+        var set : i64 = 0;
+        if (!op.bindings.isNone()) {
+            set = objects.bindings.setOf(op.bindings);
+        }
+        return PipelineInput {
+            set: set,
+            push: op.push,
+            pushAddress: batch.pushAddress(op.push),
+        };
     }
 
     /** Write the time into place `number`, once everything before is over. */

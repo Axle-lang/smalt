@@ -1,15 +1,17 @@
 // batch_slots — what each batch on its way through the GPU has of its own.
 //
-// A command buffer, and the timestamps it writes. The GPU uses them until the batch is over,
-// and then the next batch takes them: the slot that has been over for longest first, so that
-// times can still be asked for a while after. What uploads are copied from is not here but in
-// `staging_shelf`: going through every slot in turn would leave a block of memory in each.
+// A command buffer, the timestamps it writes, and the framebuffers it draws into. The GPU uses
+// them until the batch is over, and then the next batch takes the slot: the one that has been
+// over for longest first, so that times can still be asked for a while after. What uploads are
+// copied from is not here but in `staging_shelf`: going through every slot in turn would leave a
+// block of memory in each.
 
 use crate::gpu::device::gpu_batch::GpuBatch;
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_submissions::VkSubmissions;
+use crate::kernel::growing::longerArray;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_compute_table::VkComputeTable;
@@ -34,21 +36,44 @@ pub(crate) class BatchSlot {
     pub(crate) marks : i32 = 0;
     pub(crate) names : string[];
 
+    /** The `VkFramebuffer`s it draws into: `nFrames` of them. */
+    frames  : i64[];
+    nFrames : i64 = 0;
+
     /** An unused slot. */
     constructor() {
+        self.frames = new i64[0];
         self.names = new string[GpuBatch::MAX_MARKS as i64];
     }
 
-    /** Have room for the times of `batch`. */
+    /** Be ready for `batch`: nothing of the last one, and room for the times. */
     pub(crate) fn prepare(
         mut self,
         ctx : VkContext,
         compute : VkComputeTable,
         batch : GpuBatch
     ) : void ! GpuError {
+        self.dropFrames(ctx);
         if (batch.markCount() > 0 && self.queries == 0) {
             self.makeQueries(ctx, compute);
         }
+    }
+
+    /** Destroy `framebuffer` once the batch is over. */
+    pub(crate) fn keepFrame(mut self, framebuffer : i64) : void {
+        if (self.nFrames == self.frames.length) {
+            self.frames = longerArray<i64>(self.frames, self.nFrames);
+        }
+        self.frames[self.nFrames] = framebuffer;
+        self.nFrames += 1;
+    }
+
+    /** Destroy the framebuffers of the last batch, which is over. */
+    pub(file) fn dropFrames(mut self, ctx : VkContext) : void {
+        for (i of 0..self.nFrames) {
+            ctx.table.destroyFramebuffer(ctx.device, self.frames[i]);
+        }
+        self.nFrames = 0;
     }
 
     /** Make the timestamps. */
@@ -76,6 +101,7 @@ pub(crate) class BatchSlot {
 
     /** Destroy what it has: teardown, on an idle device. The command buffer goes with its pool. */
     pub(crate) fn destroy(mut self, ctx : VkContext, compute : VkComputeTable) : void {
+        self.dropFrames(ctx);
         if (self.queries != 0) {
             compute.destroyQueryPool(ctx.device, self.queries);
             self.queries = 0;

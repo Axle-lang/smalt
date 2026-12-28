@@ -59,8 +59,8 @@ pub(crate) class ImageReview {
             return "a size is not above zero";
         }
         if (desc.shape == ImageShape::Volume) {
-            if (desc.layers != 1 || ImageFormats::isDepth(desc.format)) {
-                return "a volume has one layer, and no depth format";
+            if (desc.layers != 1 || desc.target || ImageFormats::isDepth(desc.format)) {
+                return "a volume has one layer, no depth format, and is not drawn into";
             }
             return ImageReview::side(
                 desc.width.max(desc.height).max(desc.depth),
@@ -98,14 +98,22 @@ pub(crate) class ImageReview {
         if (!desc.target || desc.storage || desc.mips != 1 || desc.shape != ImageShape::Flat) {
             return "only a flat target of one level has several samples a texel";
         }
-        var taken : i32 = ctx.limits.colorSamples;
-        if (ImageFormats::isDepth(desc.format)) {
-            taken = ctx.limits.depthSamples;
-        }
-        // A power of two is a sample count and its own bit in the mask.
-        let n : i32 = desc.samples;
-        if ((n != 2 && n != 4 && n != 8) || (taken & n) == 0) {
-            return "the GPU does not take ${n} samples a texel";
+        let depth : bool = ImageFormats::isDepth(desc.format);
+        return ImageReview::samplesProblem(ctx, desc.samples, !depth, depth);
+    }
+
+    /** Why the GPU cannot draw `count` samples a texel, of `color`, `depth` or both; or "". */
+    pub(crate) static fn samplesProblem(
+        ctx : VkContext,
+        count : i32,
+        color : bool,
+        depth : bool
+    ) : string {
+        // A power of two is a sample count and its own bit in the masks.
+        let known : bool = count == 1 || count == 2 || count == 4 || count == 8;
+        if (!known || (color && (ctx.limits.colorSamples & count) == 0)
+            || (depth && (ctx.limits.depthSamples & count) == 0)) {
+            return "the GPU does not take ${count} samples a texel";
         }
         return "";
     }

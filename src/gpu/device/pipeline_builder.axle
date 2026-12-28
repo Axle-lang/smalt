@@ -146,9 +146,25 @@ pub(crate) class PipelineBuilder {
         self.streams = streams;
         self.attributes = attributes;
         self.input[0].vertexBindingDescriptionCount = streams.length as i32;
-        self.input[0].pVertexBindingDescriptions = VkAddr::vertexInputBindingDescription(self.streams);
+        let streamsAt : ptr = VkAddr::vertexInputBindingDescription(self.streams);
+        self.input[0].pVertexBindingDescriptions = streamsAt;
         self.input[0].vertexAttributeDescriptionCount = attributes.length as i32;
-        self.input[0].pVertexAttributeDescriptions = VkAddr::vertexInputAttributeDescription(self.attributes);
+        let attributesAt : ptr = VkAddr::vertexInputAttributeDescription(self.attributes);
+        self.input[0].pVertexAttributeDescriptions = attributesAt;
+    }
+
+    /** Make `VkPrimitiveTopology` `kind` of the vertices. */
+    pub(crate) fn topology(mut self, kind : i32) : void {
+        self.assembly[0].topology = kind;
+    }
+
+    /** Add to each depth `constant` steps of the format, and `slope` times how steep it is. */
+    pub(crate) fn bias(mut self, constant : f64, slope : f64) : void {
+        if (constant != 0.0 || slope != 0.0) {
+            self.faces[0].depthBiasEnable = 1;
+            self.faces[0].depthBiasConstantFactor = constant as f32;
+            self.faces[0].depthBiasSlopeFactor = slope as f32;
+        }
     }
 
     /** Leave out the faces of `VkCullModeFlags` `mode`. */

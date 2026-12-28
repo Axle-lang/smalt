@@ -47,14 +47,11 @@ pub(crate) class ImageWorkReview {
 
     /** Whether `part` is there, in an image that can be copied. */
     pub(file) static fn part(part : ImagePart, objects : DeviceObjects) : string {
-        let gone : string = ImageWorkReview::image(part.image, objects);
-        if (gone.byteLength != 0) {
-            return gone;
+        let missing : string = objects.images.partProblem(part);
+        if (missing.byteLength != 0) {
+            return missing;
         }
         let desc : ImageDesc = objects.images.descOf(part.image);
-        if (part.mip < 0 || part.mip >= desc.mips || part.layer < 0 || part.layer >= desc.layers) {
-            return "the image has no level ${part.mip} of layer ${part.layer}";
-        }
         if (desc.samples != 1) {
             return "an image with several samples a texel is not copied: resolve it first";
         }

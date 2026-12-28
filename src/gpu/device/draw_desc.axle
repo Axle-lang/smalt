@@ -1,0 +1,95 @@
+// draw_desc — one draw: a raster, what it reads, and how many vertices.
+//
+// Plain values all through: a batch keeps thousands of these side by side, and copies none of
+// them to the heap.
+
+use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, RasterHandle};
+
+/** A buffer from some byte on. */
+pub struct BufferSpan {
+    pub buffer : BufferHandle = BufferHandle { index: -1, gen: 0 };
+    pub at     : i64 = 0;
+
+    /** All of `buffer`. */
+    pub static fn whole(buffer : BufferHandle) : BufferSpan {
+        return BufferSpan { buffer: buffer, at: 0 };
+    }
+
+    /** Whether this is of no buffer. */
+    pub fn isNone(self) : bool {
+        return self.buffer.isNone();
+    }
+}
+
+/** The buffer behind each stream of a raster (`RasterDesc.streams`), in order. */
+pub struct VertexSpans {
+    pub first  : BufferSpan = BufferSpan { at: 0 };
+    pub second : BufferSpan = BufferSpan { at: 0 };
+    pub third  : BufferSpan = BufferSpan { at: 0 };
+    pub fourth : BufferSpan = BufferSpan { at: 0 };
+
+    /** The span of stream `i`, from 0 to 3. */
+    pub fn at(self, i : i32) : BufferSpan {
+        return match i {
+            0 => self.first,
+            1 => self.second,
+            2 => self.third,
+            _ => self.fourth,
+        };
+    }
+}
+
+/** A rectangle of a target, in texels from its top left corner. */
+pub struct DrawArea {
+    pub x : i32 = 0;
+    pub y : i32 = 0;
+
+    /** 0 for all of the target. */
+    pub width  : i32 = 0;
+    pub height : i32 = 0;
+}
+
+/** A draw. */
+pub struct DrawDesc {
+    pub raster : RasterHandle;
+
+    /** What its shaders are given. Left out when they take nothing. */
+    pub bindings : BindingHandle = BindingHandle { index: -1, gen: 0 };
+
+    /** Vertices, or indices when there are any, and the first one. */
+    pub count : i32 = 0;
+    pub first : i32 = 0;
+
+    /** How many times they are drawn, and the number of the first time. */
+    pub instances     : i32 = 1;
+    pub firstInstance : i32 = 0;
+
+    /** Where the vertices are, for a raster that reads some. */
+    pub vertices : VertexSpans = VertexSpans { first: BufferSpan { at: 0 } };
+
+    /** The indices: 32 bits each, or 16 when `shortIndices`. `baseVertex` is added to them. */
+    pub indices      : BufferSpan = BufferSpan { at: 0 };
+    pub shortIndices : bool = false;
+    pub baseVertex   : i32 = 0;
+
+    /**
+     * Where the GPU reads the numbers above when it gets there, in place of them: `draws` records
+     * of 32-bit words. Without indices: count, instances, first, firstInstance. With: count,
+     * instances, first, baseVertex, firstInstance. `firstInstance` has to be 0 there.
+     */
+    pub counts : BufferSpan = BufferSpan { at: 0 };
+    pub draws  : i32 = 1;
+
+    /** Where in the target: depths and corners -1 to 1 are fitted to it, and the rest is cut. */
+    pub area : DrawArea = DrawArea { x: 0 };
+
+    /** Bytes of one record of `counts`. */
+    pub(crate) fn recordBytes(self) : i64 {
+        return self.indices.isNone() ? 16 : 20;
+    }
+
+    /** Bytes of one index. */
+    pub(crate) fn indexBytes(self) : i64 {
+        return self.shortIndices ? 2 : 4;
+    }
+}

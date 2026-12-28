@@ -1,0 +1,87 @@
+// pass_shape — what tells one render pass from another, in 64 bits.
+//
+// Bits 0 to 3 are the samples a texel. Then come five places of 12 bits, the four colours and
+// the depth: the `VkFormat` (0 for none), what is done with what was there, and whether the
+// samples are resolved. A raster fits every pass that has the same samples and formats, whatever
+// the rest: that part alone is the pass's look.
+
+use crate::gpu::device::image_format::{ImageFormat, ImageFormats};
+use crate::gpu::device::pass_builder::PASS_COLORS;
+use crate::gpu::device::target_desc::Load;
+
+/** Bits of a place, and where the first one starts. */
+const PLACE_BITS : i32 = 12;
+const PLACE_FIRST : i32 = 4;
+
+/** Inside a place. */
+const PLACE_FORMAT : i64 = 0xFF;
+const PLACE_LOAD_AT : i32 = 8;
+const PLACE_RESOLVE_AT : i32 = 10;
+
+/** The place of the depth: after the colours. */
+pub(crate) const PLACE_DEPTH : i32 = PASS_COLORS;
+
+/** A render pass, described. */
+pub(crate) struct PassShape {
+    pub key : i64 = 0;
+
+    /** A pass of `samples` samples a texel, with nothing in it yet. */
+    pub(crate) static fn begin(samples : i32) : PassShape {
+        return PassShape { key: samples as i64 };
+    }
+
+    /** This, with `format` at `place`. */
+    pub(crate) fn with(
+        self,
+        place : i32,
+        format : ImageFormat,
+        load : Load,
+        resolved : bool
+    ) : PassShape {
+        var bits : i64 = ImageFormats::vulkan(format) as i64;
+        bits = bits | (((load as i32) as i64) << PLACE_LOAD_AT);
+        if (resolved) {
+            bits = bits | ((1 as i64) << PLACE_RESOLVE_AT);
+        }
+        return PassShape { key: self.key | (bits << PassShape::shiftOf(place)) };
+    }
+
+    /** Where `place` starts. */
+    pub(file) static fn shiftOf(place : i32) : i32 {
+        return PLACE_FIRST + place * PLACE_BITS;
+    }
+
+    /** What is at `place`. */
+    pub(file) fn placeAt(self, place : i32) : i64 {
+        return (self.key >>> PassShape::shiftOf(place)) & ((1 << PLACE_BITS) - 1) as i64;
+    }
+
+    /** Samples a texel. */
+    pub(crate) fn samples(self) : i32 {
+        return (self.key & 15) as i32;
+    }
+
+    /** The `VkFormat` at `place`, or 0. */
+    pub(crate) fn formatAt(self, place : i32) : i32 {
+        return (self.placeAt(place) & PLACE_FORMAT) as i32;
+    }
+
+    /** The `VkAttachmentLoadOp` at `place`. */
+    pub(crate) fn loadAt(self, place : i32) : i32 {
+        return ((self.placeAt(place) >>> PLACE_LOAD_AT) & 3) as i32;
+    }
+
+    /** Whether what is at `place` is resolved. */
+    pub(crate) fn resolvesAt(self, place : i32) : bool {
+        return (self.placeAt(place) >>> PLACE_RESOLVE_AT) != 0;
+    }
+
+    /** The part of it that a raster has to have too. */
+    pub(crate) fn look(self) : i64 {
+        var look : i64 = self.key & 15;
+        for (place of 0..(PLACE_DEPTH + 1)) {
+            look = look | ((self.formatAt(place) as i64) << PassShape::shiftOf(place));
+        }
+        return look;
+    }
+}
