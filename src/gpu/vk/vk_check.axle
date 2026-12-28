@@ -20,7 +20,10 @@
 // (`doc/GPU.md` says how) — Axle has no SPIR-V compiler to ask.
 use calx::Mat4d;
 
+use crate::gpu::device::barrier_check::BarrierCheck;
+use crate::gpu::device::gpu_caps::CapSet;
 use crate::gpu::device::heap_check::HeapCheck;
+use crate::gpu::device::spirv_scan::SpirvScan;
 use crate::gpu::image::Image;
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
@@ -172,6 +175,39 @@ pub class GpuCheck {
     pub static fn heapRanges(seed : i32, steps : i32) : i32 {
         let check = new HeapCheck(seed);
         return check.run(steps);
+    }
+
+    /**
+     * Whether `rounds` random batches of `commands` commands, from `seed`, each get every
+     * barrier they need, as judged by `barrier_check`.
+     */
+    pub static fn barriers(seed : i32, rounds : i32, commands : i32) : bool {
+        let check = new BarrierCheck(seed, commands);
+        for (i of 0..rounds) {
+            if (!check.run(commands)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * How many barriers a batch gets. A command is four characters: two buffers, each `r` or
+     * `w` and a digit — "r0w1" is a dispatch that reads buffer 0 and writes buffer 1. With
+     * capitals it is a copy.
+     */
+    pub static fn barrierCount(script : string) : i32 {
+        return BarrierCheck::countFor(script);
+    }
+
+    /** What a kernel of these SPIR-V words would need that a GPU with only the core lacks, or "". */
+    pub static fn kernelNeeds(code : i32[]) : string {
+        return SpirvScan::lacking(code, code.length * 4, CapSet::core());
+    }
+
+    /** Whether `code` has a kernel called `name`. */
+    pub static fn hasKernel(code : i32[], name : string) : bool {
+        return SpirvScan::hasKernel(code, code.length * 4, name);
     }
 
     /** The matrix that turns OpenGL clip space into Vulkan's: Y flipped, depth [-1, 1] to [0, 1]. */

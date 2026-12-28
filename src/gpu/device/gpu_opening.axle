@@ -1,0 +1,116 @@
+// gpu_opening — from a `GpuDesc` to an open Vulkan device.
+//
+// In order: an instance of the newest version allowed, a look at every GPU, the choice of
+// one, its device with whatever the capabilities it has ask for. `GpuDevice::list` stops
+// after the second step.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::device_extensions::DeviceExtensions;
+use crate::gpu::device::gpu_desc::{GpuDesc, GpuVersion};
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
+use crate::gpu::device::gpu_survey::{GpuInfo, GpuSurvey};
+use crate::gpu::device::vk_context::{ContextDesc, VkContext};
+use crate::gpu::device::vk_features::FeatureWish;
+use crate::gpu::device::vk_names::VkNames;
+use crate::sys::vk::vk_compute_table::VkComputeTable;
+use crate::sys::vk::vk_const::{VK_API_VERSION_1_0, VK_API_VERSION_1_1, VK_API_VERSION_1_2};
+use crate::sys::vk::vk_probe_table::VkProbeTable;
+
+/** An instance, what its GPUs are, and — once `choose` has run — a device. */
+pub(crate) class GpuOpening : Closeable {
+    pub(crate) ctx     : VkContext;
+    pub(crate) probe   : VkProbeTable;
+    pub(crate) compute : VkComputeTable;
+
+    /** The GPUs. */
+    pub(crate) survey : GpuSurvey;
+
+    /** Make the instance and look at the GPUs. */
+    constructor(desc : GpuDesc) ! PlatformError {
+        let none = new VkNames();
+        defer none.close();
+        let ctx = new VkContext(
+            ContextDesc {
+                appName: desc.appName,
+                validation: desc.validation,
+                software: desc.software || desc.index >= 0,
+                wish: FeatureWish { robust: desc.robust, wideTypes: true },
+                version: GpuOpening::versionOf(desc.maxVersion),
+            },
+            none
+        );
+        self.probe = new VkProbeTable();
+        self.compute = new VkComputeTable();
+        // On a 1.0 instance the queries of 1.1 are missing, and `has11` says so.
+        self.probe.load(ctx.table, ctx.instance);
+        try {
+            let missing : string = self.compute.load(ctx.table, ctx.instance);
+            if (missing.byteLength != 0) {
+                throw PlatformError("vulkan: the instance does not provide ${missing}");
+            }
+            self.survey = new GpuSurvey(ctx, self.probe, desc);
+        } catch e : PlatformError {
+            ctx.close();
+            throw PlatformError(e.message);
+        }
+        self.ctx = ctx;
+    }
+
+    /** `GpuOpening` of `desc`, with the error a program sees. */
+    pub(crate) static fn begin(desc : GpuDesc) : GpuOpening ! GpuError {
+        try {
+            return new GpuOpening(desc);
+        } catch e : PlatformError {
+            throw GpuError(GpuFault::Unavailable, e.message);
+        }
+    }
+
+    /** The Vulkan number of `v`. */
+    pub(file) static fn versionOf(v : GpuVersion) : i32 {
+        return match v {
+            GpuVersion::V1_0 => VK_API_VERSION_1_0,
+            GpuVersion::V1_1 => VK_API_VERSION_1_1,
+            GpuVersion::V1_2 => VK_API_VERSION_1_2,
+        };
+    }
+
+    /** Pick a GPU and make its device; on an error everything is closed. */
+    pub(crate) fn choose(mut self, desc : GpuDesc) : GpuInfo ! GpuError {
+        try {
+            return self.open(desc);
+        } catch e : PlatformError {
+            // Once a GPU is picked, what others lack is not the reason.
+            let lacked : bool = self.survey.lacked && self.ctx.physical == 0;
+            self.close();
+            if (lacked) {
+                throw GpuError(GpuFault::Missing, e.message);
+            }
+            throw GpuError(GpuFault::Unavailable, e.message);
+        }
+    }
+
+    /** `choose`, with nothing closed on an error. */
+    pub(file) fn open(mut self, desc : GpuDesc) : GpuInfo ! PlatformError {
+        if (desc.index >= 0 && desc.index as i64 >= self.survey.count()) {
+            let n : i64 = self.survey.count();
+            throw PlatformError("vulkan: there is no GPU ${desc.index}; the machine has ${n}");
+        }
+        self.ctx.pickAdapter(mut self.survey);
+        let info : GpuInfo = self.survey.info(self.survey.indexOf(self.ctx.physical));
+        let extensions = new VkNames();
+        defer extensions.close();
+        DeviceExtensions::enable(info.caps, mut extensions);
+        self.ctx.makeDevice(extensions);
+        return info;
+    }
+
+    /** The version in force: the instance's, or the GPU's if that is older. */
+    pub(crate) fn version(self, info : GpuInfo) : i32 {
+        return self.ctx.version.min(info.identity.api);
+    }
+
+    /** Close the device and the instance. */
+    pub(crate) fn close(mut self) : void {
+        self.ctx.close();
+    }
+}

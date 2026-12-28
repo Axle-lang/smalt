@@ -1,0 +1,78 @@
+// gpu_caps — what a GPU may or may not have, by name.
+//
+// Everything in `gpu/device` works on Vulkan 1.0. What needs more — a feature, an
+// extension, a version — is a capability: a program says which it cannot do without
+// (`GpuDesc.need`), and asks about the others (`GpuDevice::has`). It never asks for a
+// version, because a version promises little: most of what matters is optional in all of
+// them.
+
+/** An optional ability of a GPU. */
+pub enum Cap as i32 {
+    /** What this layer needs, and every GPU it opens has. */
+    Core = 0,
+
+    /** 64-bit floats in kernels. */
+    Float64 = 1,
+
+    /** 64-bit integers in kernels. */
+    Int64 = 2,
+
+    /** 16-bit integers in kernels. */
+    Int16 = 3,
+
+    /** `GpuBatch::mark` and `GpuDevice::times`. */
+    Timestamps = 4,
+
+    /** Kernels may declare how floats round and keep denormals, NaN and signed zero. */
+    FloatControls = 5,
+
+    /** `GpuDevice::space` knows how much is free, not only how much there is. */
+    MemoryBudget = 6,
+}
+
+/** A set of capabilities. */
+pub struct CapSet {
+    /** Bit `c` for capability `c`. */
+    bits : i32;
+
+    /** What every GPU has. */
+    pub(crate) static fn core() : CapSet {
+        return CapSet { bits: 1 << (Cap::Core as i32) };
+    }
+
+    /** Whether `cap` is in the set. */
+    pub fn has(self, cap : Cap) : bool {
+        return ((self.bits >>> (cap as i32)) & 1) != 0;
+    }
+
+    /** This set, with `cap` too when `present`. */
+    pub(crate) fn with(self, cap : Cap, present : bool) : CapSet {
+        if (!present) {
+            return self;
+        }
+        return CapSet { bits: self.bits | (1 << (cap as i32)) };
+    }
+
+    /** The first of `need` that is not in the set, or "" when they all are. */
+    pub(crate) fn lacking(self, need : Cap[]) : string {
+        for (i of 0..need.length) {
+            if (!self.has(need[i])) {
+                return CapSet::nameOf(need[i]);
+            }
+        }
+        return "";
+    }
+
+    /** `cap`, as it is written. */
+    pub static fn nameOf(cap : Cap) : string {
+        return match cap {
+            Cap::Core => "Core",
+            Cap::Float64 => "Float64",
+            Cap::Int64 => "Int64",
+            Cap::Int16 => "Int16",
+            Cap::Timestamps => "Timestamps",
+            Cap::FloatControls => "FloatControls",
+            Cap::MemoryBudget => "MemoryBudget",
+        };
+    }
+}

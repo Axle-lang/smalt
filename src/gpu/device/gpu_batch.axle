@@ -1,0 +1,375 @@
+// gpu_batch — a list of work for the GPU, built without touching it.
+//
+// Adding to a batch writes down what to do and nothing more: no Vulkan, no lock, no
+// device. So any thread can fill its own, a batch can be submitted again and again, and
+// what it asks for can be examined without a GPU. `GpuDevice::submit` checks it and turns
+// it into commands.
+//
+// # Order
+//
+// The commands behave as if they ran one after the other. What really happens is that two
+// that share no buffer, or only read the ones they share, may overlap; between the others
+// smalt puts the wait the GPU needs (`barrier_plan`), from what each kernel said it does
+// with its buffers. `BarrierMode` changes that.
+//
+// # Mistakes
+//
+// Adding never fails. A mistake a batch can see on its own (an offset below zero) is kept in
+// `problem`, and submitting the batch raises it with whatever the device finds.
+
+use crate::gpu::device::byte_store::ByteStore;
+use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, KernelHandle};
+use crate::gpu::device::push_state::PushState;
+use crate::kernel::growing::longerArray;
+use crate::kernel::mem::Mem;
+
+/** Who decides where the GPU waits between two commands. */
+pub enum BarrierMode as i8 {
+    /** smalt, from what the kernels declare. */
+    Auto = 0,
+
+    /** The program, with `GpuBatch::barrier`. Batches still follow one another. */
+    Manual = 1,
+
+    /**
+     * Everything waits for everything. Slow; if it changes a result, a kernel does
+     * something with a buffer that its `KernelDesc.access` does not say.
+     */
+    Full = 2,
+}
+
+/** What a command is. */
+pub(crate) enum OpKind as i8 {
+    Upload = 0,
+    Copy = 1,
+    Fill = 2,
+    Dispatch = 3,
+    Indirect = 4,
+    Barrier = 5,
+    Mark = 6,
+}
+
+/** One command. Which fields mean something depends on its kind; see `GpuBatch`'s methods. */
+pub(crate) struct BatchOp {
+    pub kind : OpKind;
+
+    /** The buffer written — or, for an indirect dispatch, the one its counts are read from. */
+    pub target : BufferHandle = BufferHandle { index: -1, gen: 0 };
+
+    /** Where in it. */
+    pub at : i64 = 0;
+
+    /** The buffer copied from. */
+    pub source : BufferHandle = BufferHandle { index: -1, gen: 0 };
+
+    /** Where in it; for an upload, where the bytes are in the batch's own. */
+    pub from : i64 = 0;
+
+    /** How many bytes are written. */
+    pub bytes : i64 = 0;
+
+    /** The word a fill writes, or the number of a mark. */
+    pub word : i32 = 0;
+
+    pub kernel   : KernelHandle = KernelHandle { index: -1, gen: 0 };
+    pub bindings : BindingHandle = BindingHandle { index: -1, gen: 0 };
+
+    /** The workgroups of a dispatch. */
+    pub x : i32 = 0;
+    pub y : i32 = 0;
+    pub z : i32 = 0;
+
+    /** The push constants of a dispatch: where their snapshot is, and how many bytes were set. */
+    pub push      : i64 = 0;
+    pub pushBytes : i32 = 0;
+
+    /** The method of `GpuBatch` that adds it. */
+    pub(crate) fn name(self) : string {
+        return match self.kind {
+            OpKind::Upload => "upload",
+            OpKind::Copy => "copy",
+            OpKind::Fill => "fill",
+            OpKind::Dispatch => "dispatch",
+            OpKind::Indirect => "dispatchIndirect",
+            OpKind::Barrier => "barrier",
+            OpKind::Mark => "mark",
+        };
+    }
+}
+
+/** Bytes in the arguments of an indirect dispatch: three 32-bit counts. */
+pub(crate) const INDIRECT_BYTES : i64 = 12;
+
+/** A list of work for a `GpuDevice`. */
+pub class GpuBatch {
+    /** Marks a batch can hold. */
+    pub static MAX_MARKS : i32 = 64;
+
+    ops   : BatchOp[];
+    count : i64 = 0;
+
+    data   : ByteStore;
+    pushed : PushState;
+
+    /** The marks' names. */
+    names : string[];
+    marks : i32 = 0;
+
+    mode : BarrierMode = BarrierMode::Auto;
+
+    /** The first mistake seen, or "". */
+    problem : string = "";
+
+    /** An empty batch. */
+    constructor() {
+        self.ops = new BatchOp[0];
+        self.data = new ByteStore();
+        self.pushed = new PushState();
+        self.names = new string[GpuBatch::MAX_MARKS as i64];
+    }
+
+    /** Forget every command, to fill the batch again. The barrier mode stays. */
+    pub fn reset(mut self) : void {
+        self.count = 0;
+        self.marks = 0;
+        self.problem = "";
+        self.data.clear();
+        self.pushed.clear();
+    }
+
+    /** Choose who decides where the GPU waits; for the whole batch. */
+    pub fn setBarriers(mut self, mode : BarrierMode) : void {
+        self.mode = mode;
+    }
+
+    /** Copy `bytes` bytes at `address` into `target` at `at`. They are read now. */
+    pub fn upload(mut self, target : BufferHandle, at : i64, address : i64, bytes : i64) : void {
+        if (address == 0 || at < 0 || bytes < 0) {
+            self.note("upload: a null address, or an offset or size below zero");
+            return;
+        }
+        if (bytes == 0) {
+            return;
+        }
+        self.add(BatchOp {
+            kind: OpKind::Upload,
+            target: target,
+            at: at,
+            from: self.data.add(address, bytes),
+            bytes: bytes,
+        });
+    }
+
+    /** Copy `bytes` bytes of `source` at `from` into `target` at `at`. */
+    pub fn copy(
+        mut self,
+        source : BufferHandle,
+        from : i64,
+        target : BufferHandle,
+        at : i64,
+        bytes : i64
+    ) : void {
+        if (from < 0 || at < 0 || bytes < 0) {
+            self.note("copy: an offset or size below zero");
+            return;
+        }
+        if (bytes == 0) {
+            return;
+        }
+        self.add(BatchOp {
+            kind: OpKind::Copy,
+            target: target,
+            at: at,
+            source: source,
+            from: from,
+            bytes: bytes,
+        });
+    }
+
+    /** Write `word` over `bytes` bytes of `target` at `at`; both are multiples of 4. */
+    pub fn fill(mut self, target : BufferHandle, at : i64, bytes : i64, word : i32) : void {
+        if (at < 0 || bytes < 0 || at % 4 != 0 || bytes % 4 != 0) {
+            self.note("fill: an offset or size below zero, or not a multiple of 4");
+            return;
+        }
+        if (bytes == 0) {
+            return;
+        }
+        self.add(BatchOp {
+            kind: OpKind::Fill,
+            target: target,
+            at: at,
+            bytes: bytes,
+            word: word,
+        });
+    }
+
+    /** Set the push constant at byte `at`, for the dispatches added from here on. */
+    pub fn pushI32(mut self, at : i32, v : i32) : void {
+        if (self.canPush(at, 4)) {
+            Mem::putDword(self.pushed.slot(at, 4), 0, v);
+        }
+    }
+
+    /** `pushI32`, with a 32-bit float. */
+    pub fn pushF32(mut self, at : i32, v : f64) : void {
+        if (self.canPush(at, 4)) {
+            Mem::putFloatOf(self.pushed.slot(at, 4), 0, v);
+        }
+    }
+
+    /** `pushI32`, with a 64-bit integer. */
+    pub fn pushI64(mut self, at : i32, v : i64) : void {
+        if (self.canPush(at, 8)) {
+            Mem::putQword(self.pushed.slot(at, 8), 0, v);
+        }
+    }
+
+    /** `pushI32`, with a 64-bit float. */
+    pub fn pushF64(mut self, at : i32, v : f64) : void {
+        if (self.canPush(at, 8)) {
+            Mem::putRealOf(self.pushed.slot(at, 8), 0, v);
+        }
+    }
+
+    /** Run `kernel` on `bindings` over `x` * `y` * `z` workgroups. */
+    pub fn dispatch(
+        mut self,
+        kernel : KernelHandle,
+        bindings : BindingHandle,
+        x : i32,
+        y : i32,
+        z : i32
+    ) : void {
+        if (x < 0 || y < 0 || z < 0) {
+            self.note("dispatch: a number of workgroups below zero");
+            return;
+        }
+        self.add(BatchOp {
+            kind: OpKind::Dispatch,
+            kernel: kernel,
+            bindings: bindings,
+            x: x,
+            y: y,
+            z: z,
+            push: self.pushed.snapshot(),
+            pushBytes: self.pushed.high,
+        });
+    }
+
+    /**
+     * `dispatch`, over as many workgroups as the three 32-bit counts in `counts` at `at` say
+     * when the GPU gets there — written by an earlier kernel, or uploaded. `at` is a
+     * multiple of 4. Counts above the device's limit are not caught.
+     */
+    pub fn dispatchIndirect(
+        mut self,
+        kernel : KernelHandle,
+        bindings : BindingHandle,
+        counts : BufferHandle,
+        at : i64
+    ) : void {
+        if (at < 0 || at % 4 != 0) {
+            self.note("dispatchIndirect: an offset below zero, or not a multiple of 4");
+            return;
+        }
+        self.add(BatchOp {
+            kind: OpKind::Indirect,
+            target: counts,
+            at: at,
+            kernel: kernel,
+            bindings: bindings,
+            push: self.pushed.snapshot(),
+            pushBytes: self.pushed.high,
+        });
+    }
+
+    /** What comes after waits for everything before. Only `BarrierMode::Manual` needs it. */
+    pub fn barrier(mut self) : void {
+        self.add(BatchOp { kind: OpKind::Barrier });
+    }
+
+    /**
+     * Note the time when everything before is done, under `name` (`GpuDevice::times`).
+     * Needs `Cap::Timestamps`.
+     */
+    pub fn mark(mut self, name : string) : void {
+        if (self.marks >= GpuBatch::MAX_MARKS) {
+            self.note("mark: a batch holds at most 64");
+            return;
+        }
+        self.names[self.marks as i64] = name;
+        self.add(BatchOp { kind: OpKind::Mark, word: self.marks });
+        self.marks += 1;
+    }
+
+    /** How many commands there are. */
+    pub fn length(self) : i64 {
+        return self.count;
+    }
+
+    /** Command `i`. */
+    pub(crate) fn op(self, i : i64) : BatchOp {
+        return self.ops[i];
+    }
+
+    /** The barrier mode. */
+    pub(crate) fn barriers(self) : BarrierMode {
+        return self.mode;
+    }
+
+    /** How many marks there are. */
+    pub(crate) fn markCount(self) : i32 {
+        return self.marks;
+    }
+
+    /** The name of mark `i`. */
+    pub(crate) fn markName(self, i : i32) : string {
+        return self.names[i as i64];
+    }
+
+    /** The first mistake seen while filling it, or "". */
+    pub(crate) fn mistake(self) : string {
+        return self.problem;
+    }
+
+    /** How many bytes its uploads hold. */
+    pub(crate) fn uploadBytes(self) : i64 {
+        return self.data.size();
+    }
+
+    /** The address its uploads' bytes start at. */
+    pub(crate) fn uploadBase(self) : i64 {
+        return self.data.addressAt(0);
+    }
+
+    /** The address of the push constants kept at `offset`. */
+    pub(crate) fn pushAddress(self, offset : i64) : i64 {
+        return self.pushed.addressAt(offset);
+    }
+
+    /** Append a command. */
+    pub(file) fn add(mut self, op : BatchOp) : void {
+        if (self.count == self.ops.length) {
+            self.ops = longerArray<BatchOp>(self.ops, self.count);
+        }
+        self.ops[self.count] = op;
+        self.count += 1;
+    }
+
+    /** Whether a push constant of `bytes` bytes goes at `at`; noted when it does not. */
+    pub(file) fn canPush(mut self, at : i32, bytes : i32) : bool {
+        if (PushState::fits(at, bytes)) {
+            return true;
+        }
+        self.note("push: outside the 256 bytes there are, or not at a multiple of 4");
+        return false;
+    }
+
+    /** Keep `what` if it is the first mistake. */
+    pub(file) fn note(mut self, what : string) : void {
+        if (self.problem.byteLength == 0) {
+            self.problem = what;
+        }
+    }
+}

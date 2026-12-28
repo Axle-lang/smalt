@@ -1,0 +1,241 @@
+// batch_encoder — a checked batch, turned into a Vulkan command buffer.
+//
+// For each command: tell the planner what it reads and writes, record the barrier it
+// answers, record the command. Pipelines, descriptor sets and push constants are recorded
+// only when they change.
+
+use crate::gpu::device::barrier_plan::{Barrier, BarrierPlan, ResourceUse};
+use crate::gpu::device::batch_slots::BatchSlot;
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
+use crate::gpu::device::gpu_desc::BufferMemory;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::gpu_handles::BufferHandle;
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_compute_table::VkComputeTable;
+use crate::sys::vk::vk_const::{
+    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_SHADER_STAGE_COMPUTE_BIT
+};
+use crate::sys::vk::vk_types::VkBufferCopy;
+
+/** Records batches. */
+pub(crate) class BatchEncoder {
+    plan : BarrierPlan;
+
+    /** The one region of a copy, and the one set of a bind: the driver reads them by address. */
+    region : VkBufferCopy[];
+    set    : i64[];
+
+    /** The `VkBuffer` uploads are copied from. */
+    staging : i64 = 0;
+
+    /** What the command buffer has bound so far. */
+    boundPipeline : i64 = 0;
+    boundSet      : i64 = 0;
+    boundLayout   : i64 = 0;
+    pushed        : i64 = -1;
+
+    /** Ready to record. */
+    constructor() {
+        self.plan = new BarrierPlan();
+        self.region = new VkBufferCopy[1];
+        self.set = new i64[1];
+    }
+
+    /** Record `batch` into `slot`'s command buffer; its uploads are in `VkBuffer` `staging`. */
+    pub(crate) fn record(
+        mut self,
+        ctx : VkContext,
+        compute : VkComputeTable,
+        mut cmd : VkCmd,
+        objects : DeviceObjects,
+        slot : BatchSlot,
+        staging : i64,
+        batch : GpuBatch
+    ) : void ! GpuError {
+        let cb : i64 = slot.commands;
+        if (!cmd.begin(ctx, cb)) {
+            throw GpuError(GpuFault::OutOfMemory, "submit: the commands could not be begun");
+        }
+        self.staging = staging;
+        self.boundPipeline = 0;
+        self.boundSet = 0;
+        self.boundLayout = 0;
+        self.pushed = -1;
+        if (batch.markCount() > 0) {
+            compute.cmdResetQueryPool(cb, slot.queries, 0, batch.markCount());
+        }
+        BatchEncoder::wait(ctx, mut cmd, cb, self.plan.start());
+        for (i of 0..batch.length()) {
+            let op : BatchOp = batch.op(i);
+            BatchEncoder::wait(ctx, mut cmd, cb, self.before(op, objects, batch));
+            self.command(ctx, compute, objects, slot, batch, op);
+        }
+        BatchEncoder::wait(ctx, mut cmd, cb, self.plan.finish());
+        GpuFaults::check(ctx.table.endCommandBuffer(cb), "recording a batch");
+    }
+
+    /** Record barrier `b`, if there is one. */
+    pub(file) static fn wait(ctx : VkContext, mut cmd : VkCmd, cb : i64, b : Barrier) : void {
+        if (!b.isNone()) {
+            cmd.memoryBarrier(ctx, cb, b.sourceAccess(), b.targetAccess(), b.from, b.to);
+        }
+    }
+
+    /** The barrier `op` needs before it. */
+    pub(file) fn before(
+        mut self,
+        op : BatchOp,
+        objects : DeviceObjects,
+        batch : GpuBatch
+    ) : Barrier {
+        if (op.kind == OpKind::Mark) {
+            return Barrier::none();
+        }
+        if (op.kind == OpKind::Barrier) {
+            return self.plan.explicit();
+        }
+        if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
+            self.describeKernel(op, objects);
+        } else {
+            self.describe(objects, op.target, VK_PIPELINE_STAGE_TRANSFER_BIT, true);
+        }
+        if (op.kind == OpKind::Copy) {
+            self.describe(objects, op.source, VK_PIPELINE_STAGE_TRANSFER_BIT, false);
+        }
+        return self.plan.step(batch.barriers());
+    }
+
+    /** Tell the planner what a dispatch does with its buffers. */
+    pub(file) fn describeKernel(mut self, op : BatchOp, objects : DeviceObjects) : void {
+        if (op.kind == OpKind::Indirect) {
+            self.describe(objects, op.target, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, false);
+        }
+        for (i of 0..objects.bindings.count(op.bindings)) {
+            self.describe(
+                objects,
+                objects.bindings.buffer(op.bindings, i),
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                objects.kernels.writes(op.kernel, i)
+            );
+        }
+    }
+
+    /** Tell the planner of one use of one buffer. */
+    pub(file) fn describe(
+        mut self,
+        objects : DeviceObjects,
+        h : BufferHandle,
+        stage : i32,
+        writes : bool
+    ) : void {
+        self.plan.add(ResourceUse {
+            resource: h.index,
+            stage: stage,
+            writes: writes,
+            host: objects.buffers.memoryOf(h) == BufferMemory::Readback,
+        });
+    }
+
+    /** Record `op` itself. */
+    pub(file) fn command(
+        mut self,
+        ctx : VkContext,
+        compute : VkComputeTable,
+        objects : DeviceObjects,
+        slot : BatchSlot,
+        batch : GpuBatch,
+        op : BatchOp
+    ) : void {
+        let cb : i64 = slot.commands;
+        if (op.kind == OpKind::Upload) {
+            self.copy(compute, cb, self.staging, objects.buffers.at(op.target).buffer, op);
+        } else if (op.kind == OpKind::Copy) {
+            let source : i64 = objects.buffers.at(op.source).buffer;
+            self.copy(compute, cb, source, objects.buffers.at(op.target).buffer, op);
+        } else if (op.kind == OpKind::Fill) {
+            let target : i64 = objects.buffers.at(op.target).buffer;
+            compute.cmdFillBuffer(cb, target, op.at, op.bytes, op.word);
+        } else if (op.kind == OpKind::Dispatch) {
+            self.bind(ctx, cb, objects, batch, op);
+            compute.cmdDispatch(cb, op.x, op.y, op.z);
+        } else if (op.kind == OpKind::Indirect) {
+            self.bind(ctx, cb, objects, batch, op);
+            compute.cmdDispatchIndirect(cb, objects.buffers.at(op.target).buffer, op.at);
+        } else if (op.kind == OpKind::Mark) {
+            compute.cmdWriteTimestamp(
+                cb,
+                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                slot.queries,
+                op.word
+            );
+        }
+    }
+
+    /** Copy `op`'s range from one `VkBuffer` to another. */
+    pub(file) fn copy(
+        mut self,
+        compute : VkComputeTable,
+        cb : i64,
+        source : i64,
+        target : i64,
+        op : BatchOp
+    ) : void {
+        self.region[0] = VkBufferCopy { srcOffset: op.from, dstOffset: op.at, size: op.bytes };
+        compute.cmdCopyBuffer(cb, source, target, 1, VkAddr::bufferCopy(self.region));
+    }
+
+    /** Bind what `op`'s kernel needs and is not bound already. */
+    pub(file) fn bind(
+        mut self,
+        ctx : VkContext,
+        cb : i64,
+        objects : DeviceObjects,
+        batch : GpuBatch,
+        op : BatchOp
+    ) : void {
+        let layout : i64 = objects.kernels.layoutOf(op.kernel);
+        if (layout != self.boundLayout) {
+            // Another layout may disturb the set and the constants: both are given again.
+            self.boundLayout = layout;
+            self.boundSet = 0;
+            self.pushed = -1;
+        }
+        let pipeline : i64 = objects.kernels.pipelineOf(op.kernel);
+        if (pipeline != self.boundPipeline) {
+            ctx.table.cmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            self.boundPipeline = pipeline;
+        }
+        self.bindSet(ctx, cb, objects.bindings.setOf(op.bindings));
+        let bytes : i32 = objects.kernels.pushBytesOf(op.kernel);
+        if (bytes > 0 && op.push != self.pushed) {
+            let from : ptr = Raw::at(batch.pushAddress(op.push));
+            ctx.table.cmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, from);
+            self.pushed = op.push;
+        }
+    }
+
+    /** Bind descriptor set `set` for the bound layout, unless it is already. */
+    pub(file) fn bindSet(mut self, ctx : VkContext, cb : i64, set : i64) : void {
+        if (set == self.boundSet) {
+            return;
+        }
+        self.set[0] = set;
+        ctx.table.cmdBindDescriptorSets(
+            cb,
+            VK_PIPELINE_BIND_POINT_COMPUTE,
+            self.boundLayout,
+            0,
+            1,
+            VkAddr::handles(self.set),
+            0,
+            Raw::nil()
+        );
+        self.boundSet = set;
+    }
+}

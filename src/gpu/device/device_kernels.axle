@@ -1,0 +1,282 @@
+// device_kernels — a device's kernels, by handle, and how one is made.
+
+use crate::gpu::device::binding_layouts::BindingLayouts;
+use crate::gpu::device::gpu_desc::{Access, KernelDesc};
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::gpu_handles::KernelHandle;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::device::vk_names::VkNames;
+use crate::gpu::handle::HandleTable;
+use crate::kernel::growing::longerArray;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_compute_table::VkComputeTable;
+use crate::sys::vk::vk_compute_types::{
+    VkComputeInit, VkComputePipelineCreateInfo, VkSpecializationInfo, VkSpecializationMapEntry
+};
+use crate::sys::vk::vk_const::VK_SHADER_STAGE_COMPUTE_BIT;
+use crate::sys::vk::vk_types::{
+    VkInit, VkPipelineLayoutCreateInfo, VkPushConstantRange, VkShaderModuleCreateInfo
+};
+
+/** A kernel and what a dispatch asks about it. All zero bits for one that is not there. */
+struct KernelEntry {
+    /** Its `VkPipeline` and `VkPipelineLayout`. */
+    pub pipeline : i64 = 0;
+    pub layout   : i64 = 0;
+
+    pub pushBytes : i32 = 0;
+
+    /** How many buffers it has, and bit `i` for each one it writes. */
+    pub buffers : i32 = 0;
+    pub writes  : i32 = 0;
+}
+
+/** The kernels. */
+pub(crate) class DeviceKernels {
+    /** Kernels a device can have at once. */
+    pub static MAX : i32 = 1024;
+
+    table   : HandleTable;
+    entries : KernelEntry[];
+
+    /** None; the handles' generations start at `seed`. */
+    constructor(seed : i32) {
+        self.table = new HandleTable(DeviceKernels::MAX, seed);
+        self.entries = new KernelEntry[0];
+    }
+
+    /** The kernel of `desc`, which has been checked. */
+    pub(crate) fn make(
+        mut self,
+        ctx : VkContext,
+        compute : VkComputeTable,
+        mut sets : BindingLayouts,
+        desc : KernelDesc
+    ) : KernelHandle ! GpuError {
+        let index : i32 = self.table.acquire(0);
+        if (index < 0) {
+            throw GpuError(GpuFault::OutOfMemory, "kernel: the device has as many as it can");
+        }
+        let i : i64 = index as i64;
+        let h : KernelHandle = KernelHandle { index: index, gen: self.table.generation(index) };
+        if (i >= self.entries.length) {
+            self.entries = longerArray<KernelEntry>(self.entries, i);
+        }
+        try {
+            self.build(ctx, compute, mut sets, i, desc);
+        } catch e : GpuError {
+            self.dropLayout(ctx, i);
+            self.table.release(h.index, h.gen);
+            throw GpuError(e.kind, e.message);
+        }
+        return h;
+    }
+
+    /** Fill entry `i`. On an error it may be left with a layout. */
+    pub(file) fn build(
+        mut self,
+        ctx : VkContext,
+        compute : VkComputeTable,
+        mut sets : BindingLayouts,
+        i : i64,
+        desc : KernelDesc
+    ) : void ! GpuError {
+        let count : i32 = desc.access.length as i32;
+        let layout : i64 = DeviceKernels::makeLayout(
+            ctx,
+            sets.layoutFor(ctx, count),
+            desc.pushBytes
+        );
+        self.entries[i] = KernelEntry {
+            pipeline: 0,
+            layout: layout,
+            pushBytes: desc.pushBytes,
+            buffers: count,
+            writes: DeviceKernels::writesOf(desc),
+        };
+        self.entries[i].pipeline = DeviceKernels::makePipeline(ctx, compute, layout, desc);
+    }
+
+    /** Bit `i` for each buffer `i` that `desc` says is written. */
+    pub(file) static fn writesOf(desc : KernelDesc) : i32 {
+        var writes : i32 = 0;
+        for (i of 0..(desc.access.length as i32)) {
+            if (desc.access[i as i64] != Access::Read) {
+                writes = writes | (1 << i);
+            }
+        }
+        return writes;
+    }
+
+    /** A pipeline layout: set 0 as `setLayout` says, and `pushBytes` of push constants. */
+    pub(file) static fn makeLayout(
+        ctx : VkContext,
+        setLayout : i64,
+        pushBytes : i32
+    ) : i64 ! GpuError {
+        var sets : i64[] = new i64[1];
+        sets[0] = setLayout;
+        var ranges : VkPushConstantRange[] = new VkPushConstantRange[1];
+        ranges[0] = VkPushConstantRange {
+            stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
+            offset: 0,
+            size: pushBytes,
+        };
+        var info : VkPipelineLayoutCreateInfo = VkInit::pipelineLayoutCreateInfo();
+        info.setLayoutCount = 1;
+        info.pSetLayouts = VkAddr::handles(sets);
+        if (pushBytes > 0) {
+            info.pushConstantRangeCount = 1;
+            info.pPushConstantRanges = VkAddr::pushConstantRange(ranges);
+        }
+        let r : i32 = ctx.table.createPipelineLayout(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "making a kernel's layout");
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** The `VkShaderModule` of `desc`. */
+    pub(file) static fn makeShader(ctx : VkContext, desc : KernelDesc) : i64 ! GpuError {
+        var info : VkShaderModuleCreateInfo = VkInit::shaderModuleCreateInfo();
+        info.codeSize = desc.bytes;
+        info.pCode = VkAddr::ints(desc.code);
+        let r : i32 = ctx.table.createShaderModule(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "reading a kernel's SPIR-V");
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** The pipeline of `desc`, with `layout`. */
+    pub(file) static fn makePipeline(
+        ctx : VkContext,
+        compute : VkComputeTable,
+        layout : i64,
+        desc : KernelDesc
+    ) : i64 ! GpuError {
+        let shader : i64 = DeviceKernels::makeShader(ctx, desc);
+        defer ctx.table.destroyShaderModule(ctx.device, shader);
+
+        // The arrays the records point at live until the call is over.
+        let entries : VkSpecializationMapEntry[] = DeviceKernels::entriesOf(desc);
+        let values : i32[] = DeviceKernels::valuesOf(desc);
+        var special : VkSpecializationInfo[] = new VkSpecializationInfo[1];
+        special[0] = VkComputeInit::specializationInfo();
+        special[0].mapEntryCount = entries.length as i32;
+        special[0].pMapEntries = VkAddr::specializationMapEntry(entries);
+        special[0].dataSize = values.length * 4;
+        special[0].pData = VkAddr::ints(values);
+
+        let entry = new VkNames();
+        defer entry.close();
+        if (!entry.add(desc.entry)) {
+            throw GpuError(GpuFault::OutOfMemory, "kernel: no memory for its name");
+        }
+        var info : VkComputePipelineCreateInfo = VkComputeInit::computePipelineCreateInfo();
+        info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        info.stage.module_ = shader;
+        info.stage.pName = Raw::at(entry.nameAt(0));
+        info.stage.pSpecializationInfo = VkAddr::specializationInfo(special);
+        info.layout = layout;
+        var infos : VkComputePipelineCreateInfo[] = new VkComputePipelineCreateInfo[1];
+        infos[0] = info;
+        let r : i32 = compute.createComputePipelines(
+            ctx.device,
+            0,
+            1,
+            VkAddr::computePipelineCreateInfo(infos),
+            Raw::at(ctx.scratch)
+        );
+        GpuFaults::check(r, "compiling a kernel");
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** Where each of `desc`'s constants is among `valuesOf`. An id no shader has does nothing. */
+    pub(file) static fn entriesOf(desc : KernelDesc) : VkSpecializationMapEntry[] {
+        let entries : VkSpecializationMapEntry[] = new VkSpecializationMapEntry[desc.constants.length];
+        for (i of 0..desc.constants.length) {
+            entries[i] = VkSpecializationMapEntry {
+                constantID: desc.constants[i].id,
+                offset: (i * 4) as i32,
+                size: 4,
+            };
+        }
+        return entries;
+    }
+
+    /** The bits of `desc`'s constants, one after the other. */
+    pub(file) static fn valuesOf(desc : KernelDesc) : i32[] {
+        let values : i32[] = new i32[desc.constants.length];
+        for (i of 0..desc.constants.length) {
+            values[i] = desc.constants[i].bits;
+        }
+        return values;
+    }
+
+    /** Whether `h` names a kernel. */
+    pub(crate) fn holds(self, h : KernelHandle) : bool {
+        return self.table.holds(h.index, h.gen);
+    }
+
+    /** Its `VkPipeline`. */
+    pub(crate) fn pipelineOf(self, h : KernelHandle) : i64 {
+        return self.entries[h.index as i64].pipeline;
+    }
+
+    /** Its `VkPipelineLayout`. */
+    pub(crate) fn layoutOf(self, h : KernelHandle) : i64 {
+        return self.entries[h.index as i64].layout;
+    }
+
+    /** How many bytes of push constants it reads. */
+    pub(crate) fn pushBytesOf(self, h : KernelHandle) : i32 {
+        return self.entries[h.index as i64].pushBytes;
+    }
+
+    /** How many buffers it has. */
+    pub(crate) fn bufferCount(self, h : KernelHandle) : i32 {
+        return self.entries[h.index as i64].buffers;
+    }
+
+    /** Whether it writes its buffer `binding`. */
+    pub(crate) fn writes(self, h : KernelHandle, binding : i32) : bool {
+        return ((self.entries[h.index as i64].writes >>> binding) & 1) != 0;
+    }
+
+    /** Let `h` go; its pipeline is destroyed when the submissions before `serial` are over. */
+    pub(crate) fn release(
+        mut self,
+        ctx : VkContext,
+        mut grave : VkGraveyard,
+        h : KernelHandle,
+        serial : i64
+    ) : void {
+        if (self.table.release(h.index, h.gen) == -1) {
+            return;
+        }
+        let i : i64 = h.index as i64;
+        grave.buryPipeline(self.entries[i].pipeline, serial);
+        self.entries[i].pipeline = 0;
+        // Only recording reads a layout, and nothing is being recorded.
+        self.dropLayout(ctx, i);
+    }
+
+    /** Destroy entry `i`'s layout if it has one. */
+    pub(file) fn dropLayout(mut self, ctx : VkContext, i : i64) : void {
+        if (self.entries[i].layout != 0) {
+            ctx.table.destroyPipelineLayout(ctx.device, self.entries[i].layout);
+            self.entries[i].layout = 0;
+        }
+    }
+
+    /** Destroy them all: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext) : void {
+        for (i of 0..self.entries.length) {
+            if (self.entries[i].pipeline != 0) {
+                ctx.table.destroyPipeline(ctx.device, self.entries[i].pipeline);
+                self.entries[i].pipeline = 0;
+            }
+            self.dropLayout(ctx, i);
+        }
+    }
+}

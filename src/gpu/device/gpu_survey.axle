@@ -1,0 +1,154 @@
+// gpu_survey — every GPU of the machine, what each can do, and which one to take.
+//
+// The questions are asked once, before any device exists: `GpuDevice::list` shows the
+// answers, and opening a device picks from them. A GPU qualifies when it has everything the
+// program needs and a queue that computes; the renderer's ranking then decides between those
+// that do (`VkAdapter`), and a queue that also draws is preferred, so that work and pictures
+// can share it.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::device_extensions::DeviceExtensions;
+use crate::gpu::device::gpu_caps::{Cap, CapSet};
+use crate::gpu::device::gpu_desc::GpuDesc;
+use crate::gpu::device::gpu_limits::{GpuIdentity, GpuLimits};
+use crate::gpu::device::vk_adapter::{QueueFilter, VkAdapter};
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_features::{FeatureWish, VkFeatures};
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{VK_API_VERSION_1_1, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT};
+use crate::sys::vk::vk_out::{
+    VKO_PHYSICAL_DEVICE_PROPERTIES_BYTES,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_COMPUTE_AND_GRAPHICS
+};
+use crate::sys::vk::vk_probe_table::VkProbeTable;
+
+/** A GPU of the machine. */
+pub struct GpuInfo {
+    /** Which one it is. */
+    pub identity : GpuIdentity;
+
+    /** How much it takes at once. */
+    pub limits : GpuLimits;
+
+    /** What it can do. */
+    pub caps : CapSet;
+}
+
+/** The machine's GPUs, and the choice of one for a `GpuDesc`. */
+pub(crate) class GpuSurvey : QueueFilter {
+    /** The `VkPhysicalDevice`s, in the loader's order. */
+    physicals : i64[];
+    infos     : GpuInfo[];
+
+    /** What is needed, and the one GPU asked for (-1: any). */
+    need  : Cap[];
+    index : i32;
+
+    /** Why the last GPU looked at would not do. */
+    reason : string = "vulkan: no GPU that computes (a software Vulkan is ignored unless GpuDesc.software is set)";
+
+    /** Whether a GPU was passed over for want of a capability. */
+    pub(crate) lacked : bool = false;
+
+    /** Look at every GPU of `ctx`'s instance, for `desc`. */
+    constructor(ctx : VkContext, probe : VkProbeTable, desc : GpuDesc) ! PlatformError {
+        self.physicals = VkAdapter::devicesOf(ctx.table, ctx.instance);
+        self.infos = new GpuInfo[self.physicals.length];
+        self.index = desc.index;
+        self.need = new Cap[desc.need.length];
+        for (i of 0..desc.need.length) {
+            self.need[i] = desc.need[i];
+        }
+        for (i of 0..self.physicals.length) {
+            self.infos[i] = GpuSurvey::look(ctx, probe, self.physicals[i]);
+        }
+    }
+
+    /** How many GPUs there are. */
+    pub(crate) fn count(self) : i64 {
+        return self.physicals.length;
+    }
+
+    /** GPU `i`. */
+    pub(crate) fn info(self, i : i64) : GpuInfo {
+        return self.infos[i];
+    }
+
+    /** Which GPU `physical` is. */
+    pub(crate) fn indexOf(self, physical : i64) : i64 {
+        for (i of 0..self.physicals.length) {
+            if (self.physicals[i] == physical) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    /** 2 for a family that computes and draws, 1 for one that computes, 0 when the GPU will not do. */
+    pub(crate) fn score(mut self, physical : i64, family : i32, flags : i32) : i32 {
+        let i : i64 = self.indexOf(physical);
+        if ((flags & VK_QUEUE_COMPUTE_BIT) == 0 || (self.index >= 0 && self.index as i64 != i)) {
+            return 0;
+        }
+        let missing : string = self.infos[i].caps.lacking(self.need);
+        if (missing.byteLength != 0) {
+            let name : string = self.infos[i].identity.name;
+            self.lacked = true;
+            self.reason = "vulkan: ${name} lacks ${missing}";
+            return 0;
+        }
+        if ((flags & VK_QUEUE_GRAPHICS_BIT) != 0) {
+            return 2;
+        }
+        return 1;
+    }
+
+    /** Why no GPU would do. */
+    pub(crate) fn refusal(self) : string {
+        return self.reason;
+    }
+
+    /** What `physical` is and can do. */
+    pub(file) static fn look(
+        ctx : VkContext,
+        probe : VkProbeTable,
+        physical : i64
+    ) : GpuInfo ! PlatformError {
+        let props : i64 = Mem::takeZeroed(VKO_PHYSICAL_DEVICE_PROPERTIES_BYTES);
+        if (props == 0) {
+            throw PlatformError("vulkan: out of memory reading a GPU's properties");
+        }
+        defer Mem::release(props);
+        ctx.table.getPhysicalDeviceProperties(physical, Raw::at(props));
+        let identity : GpuIdentity = GpuIdentity::from(props);
+        let timed : i32 = Mem::dwordAt(
+            props,
+            VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_COMPUTE_AND_GRAPHICS
+        );
+        var caps : CapSet = GpuSurvey::featureCaps(ctx, physical).with(
+            Cap::Timestamps,
+            timed != 0
+        );
+        // What the extensions give is asked about with queries of Vulkan 1.1.
+        if (ctx.version.min(identity.api) >= VK_API_VERSION_1_1 && probe.has11()) {
+            caps = DeviceExtensions::addTo(caps, probe, physical);
+        }
+        return GpuInfo {
+            limits: GpuLimits::from(props),
+            caps: caps,
+            identity: identity,
+        };
+    }
+
+    /** The capabilities that are plain Vulkan 1.0 features. */
+    pub(file) static fn featureCaps(ctx : VkContext, physical : i64) : CapSet ! PlatformError {
+        let found : VkFeatures = VkFeatures::read(ctx.table, physical, FeatureWish {
+            wideTypes: true,
+        });
+        return CapSet::core()
+            .with(Cap::Float64, found.float64)
+            .with(Cap::Int64, found.int64)
+            .with(Cap::Int16, found.int16);
+    }
+}

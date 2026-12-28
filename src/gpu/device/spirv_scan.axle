@@ -1,0 +1,138 @@
+// spirv_scan — what a SPIR-V module says about itself, before a driver sees it.
+//
+// A driver may crash on a module that is not one, or on one that uses a feature the device
+// was not made with: Vulkan calls both the program's fault. The header and the list of
+// capabilities, which comes first in every module, are enough to refuse them in words; so is
+// a kernel's name that the module does not have.
+
+use crate::gpu::device::gpu_caps::{Cap, CapSet};
+use crate::sys::vk::vk_const::{VK_API_VERSION_1_1, VK_API_VERSION_1_2};
+
+/** The first word of every module. */
+const SPIRV_MAGIC_WORD : i32 = 119734787;
+
+/** SPIR-V 1.0, 1.3 and 1.5: the newest that Vulkan 1.0, 1.1 and 1.2 take. */
+const SPIRV_1_0 : i32 = 65536;
+const SPIRV_1_3 : i32 = 66304;
+const SPIRV_1_5 : i32 = 66816;
+
+/** Words in the header. */
+const SPIRV_HEADER_WORDS : i64 = 5;
+
+/** `OpCapability`, and its operands for what every GPU has and for what `Cap` names. */
+const SPIRV_OP_CAPABILITY : i32 = 17;
+const SPIRV_CAP_MATRIX : i32 = 0;
+const SPIRV_CAP_SHADER : i32 = 1;
+const SPIRV_CAP_FLOAT64 : i32 = 10;
+const SPIRV_CAP_INT64 : i32 = 11;
+const SPIRV_CAP_INT16 : i32 = 22;
+
+/** `DenormPreserve` to `RoundingModeRTZ`: what `SPV_KHR_float_controls` adds. */
+const SPIRV_CAP_FLOATS_FIRST : i32 = 4464;
+const SPIRV_CAP_FLOATS_LAST : i32 = 4468;
+
+/** `OpEntryPoint`, and the execution model of a kernel. */
+const SPIRV_OP_ENTRY_POINT : i32 = 15;
+const SPIRV_GL_COMPUTE : i32 = 5;
+
+/** Looks at a module's words. */
+pub(crate) class SpirvScan {
+    /** Why `code`, of `bytes` bytes, is not a module Vulkan `version` takes; "" when it looks like one. */
+    pub(crate) static fn problem(code : i32[], bytes : i64, version : i32) : string {
+        if (bytes % 4 != 0 || bytes / 4 > code.length || bytes / 4 <= SPIRV_HEADER_WORDS) {
+            return "the size is not that of a SPIR-V module, or is more than the words given";
+        }
+        if (code[0] != SPIRV_MAGIC_WORD) {
+            return "the words are not SPIR-V";
+        }
+        if (code[1] > SpirvScan::newestFor(version)) {
+            return "the SPIR-V is of a newer version than the GPU was opened with";
+        }
+        return "";
+    }
+
+    /** The newest SPIR-V Vulkan `version` takes. */
+    pub(file) static fn newestFor(version : i32) : i32 {
+        if (version >= VK_API_VERSION_1_2) {
+            return SPIRV_1_5;
+        }
+        if (version >= VK_API_VERSION_1_1) {
+            return SPIRV_1_3;
+        }
+        return SPIRV_1_0;
+    }
+
+    /** Whether the module has a kernel called `name`. */
+    pub(crate) static fn hasKernel(code : i32[], bytes : i64, name : string) : bool {
+        let end : i64 = bytes / 4;
+        var at : i64 = SPIRV_HEADER_WORDS;
+        while (at < end) {
+            let words : i64 = (code[at] >>> 16) as i64;
+            if (words == 0 || at + words > end) {
+                return false;
+            }
+            if ((code[at] & 0xFFFF) == SPIRV_OP_ENTRY_POINT && words > 3
+                && code[at + 1] == SPIRV_GL_COMPUTE
+                && SpirvScan::spells(code, at + 3, at + words, name)) {
+                return true;
+            }
+            at += words;
+        }
+        return false;
+    }
+
+    /** Whether the text packed four bytes a word from `at`, before `end`, is `name`. */
+    pub(file) static fn spells(code : i32[], at : i64, end : i64, name : string) : bool {
+        let n : i64 = name.byteLength;
+        if (at + n / 4 >= end) {
+            return false;
+        }
+        for (i of 0..n) {
+            if (SpirvScan::byteOf(code, at, i) != name.byteAt(i)) {
+                return false;
+            }
+        }
+        return SpirvScan::byteOf(code, at, n) == 0;
+    }
+
+    /** Byte `i` of the text at word `at`. */
+    pub(file) static fn byteOf(code : i32[], at : i64, i : i64) : i32 {
+        return (code[at + i / 4] >>> ((i % 4) as i32 * 8)) & 0xFF;
+    }
+
+    /** The first capability the module declares that `caps` lacks, or "". */
+    pub(crate) static fn lacking(code : i32[], bytes : i64, caps : CapSet) : string {
+        var at : i64 = SPIRV_HEADER_WORDS;
+        while (at + 1 < bytes / 4 && (code[at] & 0xFFFF) == SPIRV_OP_CAPABILITY) {
+            let missing : string = SpirvScan::check(code[at + 1], caps);
+            if (missing.byteLength != 0) {
+                return missing;
+            }
+            at += 2;
+        }
+        return "";
+    }
+
+    /**
+     * What to call SPIR-V capability `declared` when a device with `caps` does not have it on, or
+     * "". One this layer knows nothing of is never on.
+     */
+    pub(file) static fn check(declared : i32, caps : CapSet) : string {
+        if (declared == SPIRV_CAP_MATRIX || declared == SPIRV_CAP_SHADER) {
+            return "";
+        }
+        if (declared == SPIRV_CAP_FLOAT64) {
+            return caps.lacking([Cap::Float64]);
+        }
+        if (declared == SPIRV_CAP_INT64) {
+            return caps.lacking([Cap::Int64]);
+        }
+        if (declared == SPIRV_CAP_INT16) {
+            return caps.lacking([Cap::Int16]);
+        }
+        if (declared >= SPIRV_CAP_FLOATS_FIRST && declared <= SPIRV_CAP_FLOATS_LAST) {
+            return caps.lacking([Cap::FloatControls]);
+        }
+        return "SPIR-V capability ${declared}";
+    }
+}

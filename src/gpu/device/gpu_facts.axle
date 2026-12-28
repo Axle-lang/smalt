@@ -1,0 +1,168 @@
+// gpu_facts — two answers that need Vulkan 1.1's chained queries: how much memory is free,
+// and what the GPU can promise about floats.
+//
+// A chained query is a record whose `pNext` points at another the driver fills too. Both
+// records here are blocks read at measured offsets, as in `vk_limits`.
+
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_MEMORY_HEAP_DEVICE_LOCAL_BIT, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2
+};
+use crate::sys::vk::vk_out::{
+    VKO_MEMORY_HEAP_BYTES, VKO_MEMORY_HEAP_FLAGS, VKO_MEMORY_HEAP_SIZE,
+    VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_BYTES,
+    VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_DENORM_PRESERVE_FLOAT32,
+    VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_DENORM_PRESERVE_FLOAT64,
+    VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_ROUNDING_MODE_RTE_FLOAT32,
+    VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_ROUNDING_MODE_RTE_FLOAT64,
+    VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_SIGNED_ZERO_INF_NAN_PRESERVE_FLOAT32,
+    VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_SIGNED_ZERO_INF_NAN_PRESERVE_FLOAT64,
+    VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_BYTES,
+    VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_HEAP_BUDGET,
+    VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_HEAP_USAGE,
+    VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2_BYTES,
+    VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2_MEMORY_PROPERTIES,
+    VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_HEAPS,
+    VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_HEAP_COUNT, VKO_PHYSICAL_DEVICE_PROPERTIES_2_BYTES
+};
+use crate::sys::vk::vk_probe_table::VkProbeTable;
+use crate::sys::vk::vk_table::VkTable;
+
+/** Two records, the first pointing at the second. */
+class ChainedQuery {
+    /**
+     * A zeroed block for a record of type `type_` and `bytes` bytes, then one of `nextType` and
+     * `nextBytes`, linked; 0 when there is no memory. The caller frees it.
+     */
+    pub(file) static fn take(type_ : i32, bytes : i64, nextType : i32, nextBytes : i64) : i64 {
+        let block : i64 = Mem::takeZeroed(bytes + nextBytes);
+        if (block != 0) {
+            // `sType`, then `pNext` at the next multiple of 8.
+            Mem::putDword(block, 0, type_);
+            Mem::putQword(block, 8, block + bytes);
+            Mem::putDword(block + bytes, 0, nextType);
+        }
+        return block;
+    }
+}
+
+/** The GPU's own memory. */
+pub struct GpuSpace {
+    /** How much there is; -1 when the question could not be asked. */
+    pub total : i64 = -1;
+
+    /** How much this program can still take before it starts to page; -1 when not known. */
+    pub free : i64 = -1;
+
+    /** The space of `physical`: with `budget`, what is free as well. */
+    pub(crate) static fn read(
+        table : VkTable,
+        probe : VkProbeTable,
+        physical : i64,
+        budget : bool
+    ) : GpuSpace {
+        let block : i64 = ChainedQuery::take(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+            VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2_BYTES,
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+            VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_BYTES
+        );
+        if (block == 0) {
+            return GpuSpace { total: -1 };
+        }
+        defer Mem::release(block);
+        let heaps : i64 = block + VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2_MEMORY_PROPERTIES;
+        if (!budget) {
+            table.getPhysicalDeviceMemoryProperties(physical, Raw::at(heaps));
+            return GpuSpace { total: GpuSpace::sum(heaps, 0), free: -1 };
+        }
+        probe.getPhysicalDeviceMemoryProperties2(physical, Raw::at(block));
+        return GpuSpace {
+            total: GpuSpace::sum(heaps, 0),
+            free: GpuSpace::sum(heaps, block + VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2_BYTES),
+        };
+    }
+
+    /**
+     * The device-local heaps of the `VkPhysicalDeviceMemoryProperties` at `heaps` together:
+     * their sizes, or what the budget record at `budget` leaves of them.
+     */
+    pub(file) static fn sum(heaps : i64, budget : i64) : i64 {
+        var total : i64 = 0;
+        let n : i32 = Mem::dwordAt(heaps, VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_HEAP_COUNT);
+        for (i of 0..(n as i64)) {
+            let heap : i64 = heaps + VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_HEAPS
+                + i * VKO_MEMORY_HEAP_BYTES;
+            let flags : i32 = Mem::dwordAt(heap, VKO_MEMORY_HEAP_FLAGS);
+            if ((flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0) {
+                continue;
+            }
+            if (budget == 0) {
+                total += Mem::qwordAt(heap, VKO_MEMORY_HEAP_SIZE);
+            } else {
+                total += GpuSpace::left(budget, i);
+            }
+        }
+        return total;
+    }
+
+    /** What the budget record at `budget` leaves of heap `i`. */
+    pub(file) static fn left(budget : i64, i : i64) : i64 {
+        let most : i64 = Mem::qwordAt(
+            budget,
+            VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_HEAP_BUDGET + i * 8
+        );
+        let used : i64 = Mem::qwordAt(
+            budget,
+            VKO_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT_HEAP_USAGE + i * 8
+        );
+        return (most - used).max(0);
+    }
+}
+
+/**
+ * What a kernel that declares it (`SPV_KHR_float_controls`) can count on. All false
+ * without `Cap::FloatControls`.
+ */
+pub struct GpuFloats {
+    /** NaN, infinities and the sign of zero survive, in 32 and in 64 bits. */
+    pub keepsNan32 : bool = false;
+    pub keepsNan64 : bool = false;
+
+    /** Denormals are not flushed to zero. */
+    pub keepsDenorm32 : bool = false;
+    pub keepsDenorm64 : bool = false;
+
+    /** Rounding is to nearest, ties to even. */
+    pub roundsEven32 : bool = false;
+    pub roundsEven64 : bool = false;
+
+    /** What `physical` answers. The caller has checked that it can be asked. */
+    pub(crate) static fn read(probe : VkProbeTable, physical : i64) : GpuFloats {
+        let block : i64 = ChainedQuery::take(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            VKO_PHYSICAL_DEVICE_PROPERTIES_2_BYTES,
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES,
+            VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_BYTES
+        );
+        if (block == 0) {
+            return GpuFloats { keepsNan32: false };
+        }
+        defer Mem::release(block);
+        probe.getPhysicalDeviceProperties2(physical, Raw::at(block));
+        let floats : i64 = block + VKO_PHYSICAL_DEVICE_PROPERTIES_2_BYTES;
+        let has = (at: i64) => Mem::dwordAt(floats, at) != 0;
+        return GpuFloats {
+            keepsNan32: has(VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_SIGNED_ZERO_INF_NAN_PRESERVE_FLOAT32),
+            keepsNan64: has(VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_SIGNED_ZERO_INF_NAN_PRESERVE_FLOAT64),
+            keepsDenorm32: has(VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_DENORM_PRESERVE_FLOAT32),
+            keepsDenorm64: has(VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_DENORM_PRESERVE_FLOAT64),
+            roundsEven32: has(VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_ROUNDING_MODE_RTE_FLOAT32),
+            roundsEven64: has(VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_ROUNDING_MODE_RTE_FLOAT64),
+        };
+    }
+}

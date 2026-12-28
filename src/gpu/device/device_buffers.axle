@@ -1,0 +1,174 @@
+// device_buffers — a device's buffers, by handle.
+//
+// Every buffer can be read and written by kernels, copied from and to, and give an indirect
+// dispatch its counts: on the GPUs there are, asking for all of it costs nothing, and a
+// program does not have to say it in advance.
+//
+// `lastUse` is the serial of the last submission that names a buffer. The CPU may touch a
+// mapped one only when that submission is over, and that is checked rather than hoped for.
+
+use crate::gpu::device::gpu_desc::BufferMemory;
+use crate::gpu::device::gpu_handles::BufferHandle;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::handle::HandleTable;
+use crate::kernel::growing::longerArray;
+use crate::sys::vk::vk_const::{
+    VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+};
+
+/** What every buffer can be used for. */
+const BUFFERS_USAGE : i32 = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+    | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+    | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+/** A buffer and what is known of it. All zero bits for one that is not there. */
+struct BufferEntry {
+    pub buffer : GpuBuffer;
+
+    /** The last submission that uses it. */
+    pub lastUse : i64 = 0;
+
+    pub memory : BufferMemory = BufferMemory::Device;
+}
+
+/** The buffers. */
+pub(crate) class DeviceBuffers {
+    /** Buffers a device can have at once. */
+    pub static MAX : i32 = 16384;
+
+    table   : HandleTable;
+    entries : BufferEntry[];
+
+    /** None; the handles' generations start at `seed`. */
+    constructor(seed : i32) {
+        self.table = new HandleTable(DeviceBuffers::MAX, seed);
+        self.entries = new BufferEntry[0];
+    }
+
+    /** Whether another fits. */
+    pub(crate) fn hasRoom(self) : bool {
+        return self.table.live() < DeviceBuffers::MAX;
+    }
+
+    /** A new buffer; none when there is no memory for it. */
+    pub(crate) fn make(
+        mut self,
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        bytes : i64,
+        memory : BufferMemory
+    ) : BufferHandle {
+        let made : GpuBuffer = VkMem::makeBuffer(
+            ctx,
+            mut heap,
+            bytes,
+            BUFFERS_USAGE,
+            DeviceBuffers::useOf(memory)
+        );
+        if (made.isNone()) {
+            return BufferHandle::none();
+        }
+        let index : i32 = self.table.acquire(0);
+        if (index < 0) {
+            VkMem::destroyBuffer(ctx, mut heap, made);
+            return BufferHandle::none();
+        }
+        let i : i64 = index as i64;
+        if (i >= self.entries.length) {
+            self.entries = longerArray<BufferEntry>(self.entries, i);
+        }
+        self.entries[i] = BufferEntry { buffer: made, lastUse: 0, memory: memory };
+        return BufferHandle { index: index, gen: self.table.generation(index) };
+    }
+
+    /** The memory behind each kind. */
+    pub(file) static fn useOf(memory : BufferMemory) : MemUse {
+        return match memory {
+            BufferMemory::Device => MemUse::Device,
+            BufferMemory::Upload => MemUse::Stream,
+            BufferMemory::Readback => MemUse::Readback,
+        };
+    }
+
+    /** Whether `h` names a buffer. */
+    pub(crate) fn holds(self, h : BufferHandle) : bool {
+        return self.table.holds(h.index, h.gen);
+    }
+
+    /** The buffer `h`, which must be held, names. */
+    pub(crate) fn at(self, h : BufferHandle) : GpuBuffer {
+        return self.entries[h.index as i64].buffer;
+    }
+
+    /** The memory it is in. */
+    pub(crate) fn memoryOf(self, h : BufferHandle) : BufferMemory {
+        return self.entries[h.index as i64].memory;
+    }
+
+    /** Why `bytes` bytes at `at` are not inside a buffer `h` names, or "". */
+    pub(crate) fn rangeProblem(self, h : BufferHandle, at : i64, bytes : i64) : string {
+        if (!self.holds(h)) {
+            return "the buffer was released, or never was";
+        }
+        let size : i64 = self.at(h).size;
+        if (at < 0 || bytes < 0 || at > size - bytes) {
+            return "${bytes} bytes at ${at} are not inside a buffer of ${size}";
+        }
+        return "";
+    }
+
+    /**
+     * Why the CPU cannot reach those bytes, in a buffer that has to be in `memory`, when the
+     * submissions up to `completed` are over; or "".
+     */
+    pub(crate) fn hostProblem(
+        self,
+        h : BufferHandle,
+        at : i64,
+        bytes : i64,
+        memory : BufferMemory,
+        completed : i64
+    ) : string {
+        let range : string = self.rangeProblem(h, at, bytes);
+        if (range.byteLength != 0) {
+            return range;
+        }
+        if (self.memoryOf(h) != memory) {
+            return "the buffer is not in memory made for that";
+        }
+        if (self.entries[h.index as i64].lastUse > completed) {
+            return "submitted work still uses the buffer";
+        }
+        return "";
+    }
+
+    /** Note that submission `serial` uses `h`. */
+    pub(crate) fn markUse(mut self, h : BufferHandle, serial : i64) : void {
+        self.entries[h.index as i64].lastUse = serial;
+    }
+
+    /** Let `h` go; its memory is freed when the submissions before `serial` are over. */
+    pub(crate) fn release(
+        mut self,
+        mut grave : VkGraveyard,
+        h : BufferHandle,
+        serial : i64
+    ) : void {
+        if (self.table.release(h.index, h.gen) != -1) {
+            grave.buryBuffer(self.at(h), serial);
+            self.entries[h.index as i64].buffer = GpuBuffer::none();
+        }
+    }
+
+    /** Destroy them all: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
+        for (i of 0..self.entries.length) {
+            VkMem::destroyBuffer(ctx, mut heap, self.entries[i].buffer);
+            self.entries[i].buffer = GpuBuffer::none();
+        }
+    }
+}

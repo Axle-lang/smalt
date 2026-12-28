@@ -1,0 +1,69 @@
+// push_state — the push constants of a batch: what they are now, and what they were.
+//
+// A program sets them one value at a time and they stay set, dispatch after dispatch. Each
+// dispatch needs the ones that were set when it was added, so a snapshot is kept whenever
+// they changed since the last one.
+
+use crate::gpu::device::byte_store::ByteStore;
+use crate::kernel::mem::Mem;
+
+/** Bytes a batch can set: more than most devices take (128 to 256). */
+const PUSH_BYTES : i64 = 256;
+
+/** The current push constants and the snapshots taken of them. */
+pub(crate) class PushState {
+    current : i32[];
+    kept    : ByteStore;
+
+    /** Whether `current` changed since the last snapshot. */
+    dirty : bool = true;
+
+    /** Where the last snapshot is. */
+    last : i64 = 0;
+
+    /** One past the last byte ever set. */
+    pub(crate) high : i32 = 0;
+
+    /** All zero. */
+    constructor() {
+        self.current = new i32[PUSH_BYTES / 4];
+        self.kept = new ByteStore();
+        self.clear();
+    }
+
+    /** Whether `bytes` bytes at `at` can be set: inside, and aligned to 4. */
+    pub(crate) static fn fits(at : i32, bytes : i32) : bool {
+        return at >= 0 && at % 4 == 0 && (at as i64) + (bytes as i64) <= PUSH_BYTES;
+    }
+
+    /** Where `bytes` bytes at `at` are written, which must fit. */
+    pub(crate) fn slot(mut self, at : i32, bytes : i32) : i64 {
+        self.dirty = true;
+        self.high = self.high.max(at + bytes);
+        return Mem::addressOf(self.current) + (at as i64);
+    }
+
+    /** Keep the values set so far, up to `high`; the offset of the snapshot. */
+    pub(crate) fn snapshot(mut self) : i64 {
+        if (self.dirty) {
+            self.last = self.kept.add(Mem::addressOf(self.current), self.high as i64);
+            self.dirty = false;
+        }
+        return self.last;
+    }
+
+    /** The address of the snapshot at `offset`. */
+    pub(crate) fn addressAt(self, offset : i64) : i64 {
+        return self.kept.addressAt(offset);
+    }
+
+    /** Back to all zero, with no snapshot. */
+    pub(crate) fn clear(mut self) : void {
+        for (i of 0..self.current.length) {
+            self.current[i] = 0;
+        }
+        self.kept.clear();
+        self.dirty = true;
+        self.high = 0;
+    }
+}

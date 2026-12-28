@@ -1,0 +1,58 @@
+// kernel_review — can this GPU make this kernel?
+//
+// The counterpart of `batch_review` for `GpuDevice::kernel`: what a driver would not check,
+// said in words. That a kernel uses the buffers its description lists is not looked at.
+
+use crate::gpu::device::gpu_desc::KernelDesc;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
+use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::spirv_scan::SpirvScan;
+
+/** Looks a kernel's description over. */
+pub(crate) class KernelReview {
+    /** Raise what is wrong with `desc` on the GPU `info`, opened with Vulkan `version`. */
+    pub(crate) static fn check(desc : KernelDesc, info : GpuInfo, version : i32) : void ! GpuError {
+        let mistake : string = KernelReview::problem(desc, info, version);
+        if (mistake.byteLength != 0) {
+            throw GpuError(GpuFault::Invalid, "kernel: ${mistake}");
+        }
+        let missing : string = SpirvScan::lacking(desc.code, desc.bytes, info.caps);
+        if (missing.byteLength != 0) {
+            throw GpuError(GpuFault::Missing, "kernel: it uses ${missing}, which is not on");
+        }
+    }
+
+    /** What is wrong with it apart from the capabilities, or "". */
+    pub(file) static fn problem(desc : KernelDesc, info : GpuInfo, version : i32) : string {
+        let code : string = SpirvScan::problem(desc.code, desc.bytes, version);
+        if (code.byteLength != 0) {
+            return code;
+        }
+        if (!SpirvScan::hasKernel(desc.code, desc.bytes, desc.entry)) {
+            let entry : string = desc.entry;
+            return "the module has no compute entry point called ${entry}";
+        }
+        let most : i32 = info.limits.buffers;
+        if (desc.access.length > most as i64) {
+            return "more than the ${most} buffers the GPU takes";
+        }
+        let room : i32 = info.limits.pushBytes;
+        if (desc.pushBytes < 0 || desc.pushBytes % 4 != 0 || desc.pushBytes > room) {
+            return "pushBytes is not a multiple of 4 from 0 to ${room}";
+        }
+        return KernelReview::constants(desc);
+    }
+
+    /** Whether each constant is given once. */
+    pub(file) static fn constants(desc : KernelDesc) : string {
+        for (i of 0..desc.constants.length) {
+            for (k of 0..i) {
+                if (desc.constants[i].id == desc.constants[k].id) {
+                    let id : i32 = desc.constants[i].id;
+                    return "constant ${id} is given twice";
+                }
+            }
+        }
+        return "";
+    }
+}

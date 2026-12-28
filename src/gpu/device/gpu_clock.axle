@@ -1,0 +1,78 @@
+// gpu_clock — what a batch's marks say, in nanoseconds.
+
+use crate::gpu::device::batch_slots::BatchSlot;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_compute_table::VkComputeTable;
+use crate::sys::vk::vk_const::VK_QUERY_RESULT_64_BIT;
+
+/** When a mark was reached. */
+pub struct GpuTime {
+    /** The mark's name. */
+    pub name : string = "";
+
+    /** Nanoseconds since the batch's first mark. */
+    pub ns : i64 = 0;
+}
+
+/** Turns a queue's ticks into nanoseconds. */
+pub(crate) struct GpuClock {
+    /** Nanoseconds a tick. */
+    period : f64;
+
+    /** The bits of a timestamp that count; the others are zero, and the count wraps. */
+    mask : i64;
+
+    /** The clock of the queue `ctx` was opened with. */
+    pub(crate) static fn ofQueue(ctx : VkContext) : GpuClock {
+        return GpuClock { period: ctx.limits.tickNs, mask: GpuClock::maskOf(ctx.clockBits) };
+    }
+
+    /** The lowest `bits` bits. */
+    pub(file) static fn maskOf(bits : i32) : i64 {
+        if (bits >= 64) {
+            return -1;
+        }
+        return ((1 as i64) << bits) - 1;
+    }
+
+    /** The times of the batch in `slot`, which is over. */
+    pub(crate) fn read(
+        self,
+        ctx : VkContext,
+        compute : VkComputeTable,
+        slot : BatchSlot
+    ) : GpuTime[] ! GpuError {
+        let n : i64 = slot.marks as i64;
+        let times : GpuTime[] = new GpuTime[n];
+        if (n == 0) {
+            return times;
+        }
+        let ticks : i64 = Mem::takeZeroed(n * 8);
+        if (ticks == 0) {
+            throw GpuError(GpuFault::OutOfMemory, "times: no memory to read them into");
+        }
+        defer Mem::release(ticks);
+        let r : i32 = compute.getQueryPoolResults(
+            ctx.device,
+            slot.queries,
+            0,
+            slot.marks,
+            n * 8,
+            Raw::at(ticks),
+            8,
+            VK_QUERY_RESULT_64_BIT
+        );
+        GpuFaults::check(r, "reading timestamps");
+        for (i of 0..n) {
+            let passed : i64 = (Mem::qwordOf(ticks, i) - Mem::qwordOf(ticks, 0)) & self.mask;
+            times[i] = GpuTime {
+                name: slot.names[i],
+                ns: ((passed as f64) * self.period) as i64,
+            };
+        }
+        return times;
+    }
+}

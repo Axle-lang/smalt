@@ -1,0 +1,144 @@
+// batch_slots — what each batch on its way through the GPU has of its own.
+//
+// A command buffer, and the timestamps it writes. The GPU uses them until the batch is over,
+// and then the next batch takes them: the slot that has been over for longest first, so that
+// times can still be asked for a while after. What uploads are copied from is not here but in
+// `staging_shelf`: going through every slot in turn would leave a block of memory in each.
+
+use crate::gpu::device::gpu_batch::GpuBatch;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_submissions::VkSubmissions;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_compute_table::VkComputeTable;
+use crate::sys::vk::vk_compute_types::{VkComputeInit, VkQueryPoolCreateInfo};
+use crate::sys::vk::vk_const::VK_QUERY_TYPE_TIMESTAMP;
+
+/** Batches that can be unfinished at once; one more waits for the oldest. */
+pub(crate) const SLOTS_MAX : i64 = 32;
+
+/** One batch's things. */
+pub(crate) class BatchSlot {
+    /** `VkCommandBuffer`; 0 until the slot is first used. */
+    pub(crate) commands : i64 = 0;
+
+    /** `VkQueryPool` of `GpuBatch::MAX_MARKS` timestamps; 0 until a batch has marks. */
+    pub(crate) queries : i64 = 0;
+
+    /** The submission it was last used by; 0 for none. */
+    pub(crate) serial : i64 = 0;
+
+    /** The marks of that batch. */
+    pub(crate) marks : i32 = 0;
+    pub(crate) names : string[];
+
+    /** An unused slot. */
+    constructor() {
+        self.names = new string[GpuBatch::MAX_MARKS as i64];
+    }
+
+    /** Have room for the times of `batch`. */
+    pub(crate) fn prepare(
+        mut self,
+        ctx : VkContext,
+        compute : VkComputeTable,
+        batch : GpuBatch
+    ) : void ! GpuError {
+        if (batch.markCount() > 0 && self.queries == 0) {
+            self.makeQueries(ctx, compute);
+        }
+    }
+
+    /** Make the timestamps. */
+    pub(file) fn makeQueries(
+        mut self,
+        ctx : VkContext,
+        compute : VkComputeTable
+    ) : void ! GpuError {
+        var info : VkQueryPoolCreateInfo = VkComputeInit::queryPoolCreateInfo();
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = GpuBatch::MAX_MARKS;
+        let r : i32 = compute.createQueryPool(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "making timestamps");
+        self.queries = Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** `batch` left as submission `serial`. */
+    pub(crate) fn sent(mut self, serial : i64, batch : GpuBatch) : void {
+        self.serial = serial;
+        self.marks = batch.markCount();
+        for (i of 0..self.marks) {
+            self.names[i as i64] = batch.markName(i);
+        }
+    }
+
+    /** Destroy what it has: teardown, on an idle device. The command buffer goes with its pool. */
+    pub(crate) fn destroy(mut self, ctx : VkContext, compute : VkComputeTable) : void {
+        if (self.queries != 0) {
+            compute.destroyQueryPool(ctx.device, self.queries);
+            self.queries = 0;
+        }
+    }
+}
+
+/** The slots. */
+pub(crate) class BatchSlots {
+    slots : BatchSlot[];
+
+    /** Unused ones. */
+    constructor() {
+        self.slots = new BatchSlot[SLOTS_MAX];
+        for (i of 0..SLOTS_MAX) {
+            self.slots[i] = new BatchSlot();
+        }
+    }
+
+    /** Slot `i`. */
+    pub(crate) fn at(self, i : i64) : BatchSlot {
+        return self.slots[i];
+    }
+
+    /** The slot for the next batch, waiting for its last one to be over if it is not. */
+    pub(crate) fn take(
+        mut self,
+        ctx : VkContext,
+        cmd : VkCmd,
+        mut subs : VkSubmissions
+    ) : i64 ! GpuError {
+        var oldest : i64 = 0;
+        for (i of 0..SLOTS_MAX) {
+            if (self.slots[i].serial < self.slots[oldest].serial) {
+                oldest = i;
+            }
+        }
+        let slot : BatchSlot = self.slots[oldest];
+        let r : i32 = subs.wait(ctx, slot.serial, VkSubmissions::FOREVER);
+        GpuFaults::check(r, "waiting for an earlier batch");
+        if (slot.commands == 0) {
+            if (!cmd.allocate(ctx, 1, ctx.scratch)) {
+                throw GpuError(GpuFault::OutOfMemory, "submit: no memory for the commands");
+            }
+            slot.commands = Mem::qwordAt(ctx.scratch, 0);
+        }
+        return oldest;
+    }
+
+    /** The slot submission `serial` used, or -1 when a later one took it. */
+    pub(crate) fn find(self, serial : i64) : i64 {
+        for (i of 0..SLOTS_MAX) {
+            if (serial > 0 && self.slots[i].serial == serial) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Destroy what they have: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext, compute : VkComputeTable) : void {
+        for (i of 0..SLOTS_MAX) {
+            self.slots[i].destroy(ctx, compute);
+        }
+    }
+}

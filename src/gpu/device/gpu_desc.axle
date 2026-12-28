@@ -1,0 +1,102 @@
+// gpu_desc — what a device, a buffer and a kernel are made from.
+
+use crate::gpu::device::gpu_caps::Cap;
+
+/** The newest Vulkan a device may be opened with. */
+pub enum GpuVersion as i8 {
+    V1_0 = 0,
+    V1_1 = 1,
+    V1_2 = 2,
+}
+
+/** How a `GpuDevice` is opened. */
+pub struct GpuDesc {
+    /** The program's name, as the driver is told it. */
+    pub appName : string = "smalt";
+
+    /** The capabilities the program cannot do without: a GPU lacking one is not opened. */
+    pub need : Cap[] = [Cap::Core];
+
+    /** Which GPU, as `GpuDevice::list` numbers them; -1 for the best that has `need`. */
+    pub index : i32 = -1;
+
+    /** Accept a Vulkan that runs on the CPU. A GPU chosen by `index` is accepted whatever it is. */
+    pub software : bool = false;
+
+    /** Ask for the validation layer; ignored where it is not installed. */
+    pub validation : bool = false;
+
+    /**
+     * Keep a kernel that reads or writes past the end of a buffer inside it. It costs a
+     * little on some GPUs; without it such a kernel may do anything.
+     */
+    pub robust : bool = true;
+
+    /** The newest version to use. Lowering it is for testing: capabilities come and go with it. */
+    pub maxVersion : GpuVersion = GpuVersion::V1_2;
+}
+
+/** Where a buffer lives, which is who can reach it. */
+pub enum BufferMemory as i8 {
+    /** The GPU's own memory. The CPU goes through `GpuBatch::upload` and `GpuBatch::copy`. */
+    Device = 0,
+
+    /** Memory the CPU writes directly (`GpuDevice::write`) and the GPU reads. */
+    Upload = 1,
+
+    /** Memory the GPU writes and the CPU reads directly (`GpuDevice::read`). */
+    Readback = 2,
+}
+
+/** A buffer. */
+pub struct BufferDesc {
+    /** Its size. */
+    pub bytes : i64;
+
+    /** Where it lives. */
+    pub memory : BufferMemory = BufferMemory::Device;
+}
+
+/** What a kernel does with one of its buffers. */
+pub enum Access as i8 {
+    Read = 0,
+    Write = 1,
+    ReadWrite = 2,
+}
+
+/** A 32-bit value a kernel is specialized with when it is made (`constant_id` in GLSL). */
+pub struct KernelConstant {
+    /** The constant's id. */
+    pub id : i32;
+
+    /** Its bits. */
+    pub bits : i32;
+}
+
+/** A compute shader, as SPIR-V, and what it declares. */
+pub struct KernelDesc {
+    /** The SPIR-V words. */
+    pub code : i32[];
+
+    /** Their size in bytes. */
+    pub bytes : i64;
+
+    /** The entry point. */
+    pub entry : string = "main";
+
+    /**
+     * What it does with each of its storage buffers: entry `i` is `set = 0, binding = i`.
+     * The order of work is worked out from this, so a buffer it writes and does not say so
+     * is a race.
+     */
+    pub access : Access[];
+
+    /** Bytes of push constants it reads. */
+    pub pushBytes : i32 = 0;
+
+    /**
+     * The specialization constants to set; the others keep the shader's defaults. An
+     * id the shader does not have is ignored.
+     */
+    pub constants : KernelConstant[] = [KernelConstant { id: -1, bits: 0 }];
+}

@@ -1,0 +1,92 @@
+// device_extensions — the capabilities that are device extensions.
+//
+// One list, read twice: to learn which of them a GPU has, and to turn on those it has when
+// its device is made.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::gpu_caps::{Cap, CapSet};
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_names::VkNames;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME
+};
+use crate::sys::vk::vk_out::VKO_EXTENSION_PROPERTIES_BYTES;
+use crate::sys::vk::vk_probe_table::VkProbeTable;
+
+/** Extensions read from a device, at most; drivers list two to three hundred. */
+const EXTENSIONS_MAX : i32 = 1024;
+
+/** The extensions behind capabilities. */
+pub(crate) class DeviceExtensions {
+    /** The capabilities that are extensions. */
+    pub(file) static fn known() : Cap[] {
+        return [Cap::FloatControls, Cap::MemoryBudget];
+    }
+
+    /** The extension `cap`, one of `known`, is. */
+    pub(file) static fn nameOf(cap : Cap) : string {
+        if (cap == Cap::FloatControls) {
+            return VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
+        }
+        return VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+    }
+
+    /** `base`, and those `physical` has. */
+    pub(crate) static fn addTo(
+        base : CapSet,
+        probe : VkProbeTable,
+        physical : i64
+    ) : CapSet ! PlatformError {
+        let bytes : i64 = (EXTENSIONS_MAX as i64) * VKO_EXTENSION_PROPERTIES_BYTES;
+        let list : i64 = Mem::takeZeroed(bytes + 8);
+        if (list == 0) {
+            throw PlatformError("vulkan: out of memory listing a GPU's extensions");
+        }
+        defer Mem::release(list);
+        // The count, in and out, sits after the records; VK_INCOMPLETE still lists good ones.
+        let countAt : i64 = list + bytes;
+        Mem::putDword(countAt, 0, EXTENSIONS_MAX);
+        let r : i32 = probe.enumerateDeviceExtensionProperties(
+            physical,
+            Raw::at(countAt),
+            Raw::at(list)
+        );
+        if (!VkErr::ok(r)) {
+            return base;
+        }
+        return DeviceExtensions::among(base, list, Mem::dwordAt(countAt, 0).min(EXTENSIONS_MAX));
+    }
+
+    /** `base`, and those among the `n` `VkExtensionProperties` at `list`. */
+    pub(file) static fn among(base : CapSet, list : i64, n : i32) : CapSet ! PlatformError {
+        let known : Cap[] = DeviceExtensions::known();
+        let names = new VkNames();
+        defer names.close();
+        var caps : CapSet = base;
+        for (i of 0..(known.length as i32)) {
+            if (!names.add(DeviceExtensions::nameOf(known[i as i64]))) {
+                throw PlatformError("vulkan: out of memory naming a GPU's extensions");
+            }
+            let found : bool = VkNames::isListed(
+                names.nameAt(i),
+                list,
+                n,
+                VKO_EXTENSION_PROPERTIES_BYTES
+            );
+            caps = caps.with(known[i as i64], found);
+        }
+        return caps;
+    }
+
+    /** Add the names of those in `caps` to `names`. */
+    pub(crate) static fn enable(caps : CapSet, mut names : VkNames) : void {
+        let known : Cap[] = DeviceExtensions::known();
+        for (i of 0..known.length) {
+            if (caps.has(known[i])) {
+                names.add(DeviceExtensions::nameOf(known[i]));
+            }
+        }
+    }
+}
