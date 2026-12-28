@@ -31,11 +31,11 @@
 
 use crate::gpu::backend::OverlayView;
 use crate::gpu::image::SamplerDesc;
-use crate::gpu::vk::vk_cmd::VkCmd;
-use crate::gpu::vk::vk_context::VkContext;
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::vk::vk_frame::FRAMES_IN_FLIGHT;
-use crate::gpu::vk::vk_heap::GpuHeap;
-use crate::gpu::vk::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::gpu::vk::vk_pipelines::VkPipelines;
 use crate::gpu::vk::vk_textures::VkTextures;
 use crate::kernel::mem::Mem;
@@ -46,7 +46,7 @@ use crate::sys::vk::vk_const::{
     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_BIND_POINT_GRAPHICS,
     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
 };
-use crate::sys::vk::vk_table::VkAddr;
+use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
     VkBufferImageCopy, VkExtent2D, VkExtent3D, VkImageSubresourceLayers, VkOffset2D, VkOffset3D,
     VkRect2D, VkViewport
@@ -118,7 +118,7 @@ pub(crate) class VkOverlay {
      * Copy the layer `ov` into frame slot `f`'s staging buffer, growing the buffer if
      * it is too small; whether the overlay can be drawn this frame.
      *
-     * Slot `f`'s fence was waited on before this runs, so the frame that last read the
+     * Slot `f`'s last submission was waited for before this runs, so the frame that last read the
      * old buffer is finished and it can be destroyed on the spot.
      */
     pub(crate) fn stage(

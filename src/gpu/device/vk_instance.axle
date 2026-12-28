@@ -1,0 +1,131 @@
+// vk_instance — creating the `VkInstance`: the application, the extensions, the layers.
+//
+// Which extensions is the caller's to say: a window needs the surface ones, a program
+// that only computes needs none. The validation layer is a debugging aid, so one that is
+// not installed is not a reason to lose the GPU: it is enabled only when the loader lists
+// it, and `validating` says whether it was.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_names::VkNames;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::VK_API_VERSION_1_0;
+use crate::sys::vk::vk_table::VkTable;
+use crate::sys::vk::vk_types::{VkApplicationInfo, VkInit, VkInstanceCreateInfo};
+
+/** The validation layer. */
+const INSTANCE_VALIDATION_LAYER : string = "VK_LAYER_KHRONOS_validation";
+
+/** Bytes in a `VkLayerProperties`: its name is the first 256. */
+const INSTANCE_LAYER_BYTES : i64 = 520;
+
+/** Layers read from the loader, at most. */
+const INSTANCE_MAX_LAYERS : i32 = 64;
+
+/** Creates the instance. */
+pub(crate) class VkInstanceMaker {
+    /** Whether the last instance made has the validation layer. */
+    pub(crate) validating : bool = false;
+
+    /** The names of the layers to enable. */
+    layers : VkNames;
+
+    /** The application's name, as a C string. */
+    app : VkNames;
+
+    /** Ready to make an instance. */
+    constructor() {
+        self.layers = new VkNames();
+        self.app = new VkNames();
+    }
+
+    /**
+     * The instance for an application called `appName`, with `extensions` and — when
+     * `validation` asks and the loader has it — the validation layer. `scratch` is a
+     * block of at least 8 bytes for the handle.
+     */
+    pub(crate) fn make(
+        mut self,
+        table : VkTable,
+        appName : string,
+        extensions : VkNames,
+        validation : bool,
+        scratch : i64
+    ) : i64 ! PlatformError {
+        if (validation) {
+            self.askValidation(table);
+        }
+        // Some drivers key a profile on the application's name.
+        self.app.add(appName);
+        if (self.app.incomplete || self.layers.incomplete || extensions.incomplete) {
+            throw PlatformError("vulkan: out of memory naming the instance's extensions and layers");
+        }
+        var app : VkApplicationInfo[] = new VkApplicationInfo[1];
+        var ai : VkApplicationInfo = VkInit::applicationInfo();
+        ai.pApplicationName = Raw::at(self.app.nameAt(0));
+        ai.apiVersion = VK_API_VERSION_1_0;
+        app[0] = ai;
+
+        var info : VkInstanceCreateInfo = VkInit::instanceCreateInfo();
+        info.pApplicationInfo = VkAddr::applicationInfo(app);
+        info.enabledExtensionCount = extensions.count;
+        info.ppEnabledExtensionNames = extensions.table();
+        info.enabledLayerCount = self.layers.count;
+        info.ppEnabledLayerNames = self.layers.table();
+
+        let r : i32 = table.createInstance(info, Raw::at(scratch));
+        if (!VkErr::ok(r)) {
+            throw PlatformError(VkErr::message("vkCreateInstance", r));
+        }
+        return Mem::qwordAt(scratch, 0);
+    }
+
+    /** Put the validation layer in `layers` if the loader has it. */
+    pub(file) fn askValidation(mut self, table : VkTable) : void ! PlatformError {
+        if (!table.canListLayers() || !self.layers.add(INSTANCE_VALIDATION_LAYER)) {
+            return;
+        }
+        self.validating = VkInstanceMaker::hasLayer(table, self.layers.nameAt(0));
+        if (!self.validating) {
+            self.layers.dropLast();
+        }
+    }
+
+    /** Whether the loader lists the layer whose NUL-terminated name is at `name`. */
+    pub(file) static fn hasLayer(table : VkTable, name : i64) : bool ! PlatformError {
+        let bytes : i64 = (INSTANCE_MAX_LAYERS as i64) * INSTANCE_LAYER_BYTES;
+        let list : i64 = Mem::takeZeroed(bytes + 8);
+        if (list == 0) {
+            throw PlatformError("vulkan: out of memory listing the layers");
+        }
+        defer Mem::release(list);
+        // The count, in and out, sits after the records. More layers than fit answer
+        // VK_INCOMPLETE, a success code: the ones read are good.
+        let countAt : i64 = list + bytes;
+        Mem::putDword(countAt, 0, INSTANCE_MAX_LAYERS);
+        let r : i32 = table.enumerateInstanceLayerProperties(Raw::at(countAt), Raw::at(list));
+        if (!VkErr::ok(r)) {
+            return false;
+        }
+        let n : i32 = Mem::dwordAt(countAt, 0).min(INSTANCE_MAX_LAYERS);
+        return VkInstanceMaker::lists(list, n, name);
+    }
+
+    /** Whether one of the `n` `VkLayerProperties` at `list` is called `name`. */
+    pub(file) static fn lists(list : i64, n : i32, name : i64) : bool {
+        for (i of 0..n) {
+            if (VkNames::same(list + (i as i64) * INSTANCE_LAYER_BYTES, name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Free the names, once the instance is made or has failed. */
+    pub(crate) fn close(mut self) : void {
+        self.layers.close();
+        self.app.close();
+    }
+}

@@ -1,0 +1,382 @@
+// vk_heap — device memory, taken from the driver in blocks and handed out in pieces.
+//
+// A driver promises only 4096 `vkAllocateMemory` calls, and a voxel world has more
+// chunk meshes than that. So memory is taken in big blocks and sub-allocated, and
+// this file decides which block a piece comes from. Which bytes of a block are free is
+// `heap_ranges`, the half that needs no device and is tested without one.
+//
+// The algorithm:
+//
+//   * A block belongs to one (memory type, linear | optimal) pair. Buffers are
+//     linear and images are optimal-tiled, and keeping them in separate blocks is
+//     the simplest honest way to respect `bufferImageGranularity` without reading it.
+//   * Blocks grow with use: a pair's first block is 4 MiB, and each new one as big as
+//     what the pair already holds, up to 64 MiB. A program that draws a cube does not
+//     pay 64 MiB for every kind of memory it touches once, and a streamed world still
+//     reaches 64 MiB blocks after a handful — far under the driver's 4096.
+//   * A request over half a full-size block gets a block of its own, exactly sized, which
+//     goes back to the driver when it empties. So does any emptied block that is
+//     not the last of its kind, and any emptied block of plain system memory (host
+//     visible, not device-local): that is where texture uploads stage, and keeping
+//     64 MiB of it for an upload that happened once is waste.
+//   * When the driver refuses a new block, the request is tried once more with a
+//     block exactly its size: a heap with 40 MiB left can still take a 1 MiB texture.
+//     A memory type the driver has refused is remembered as full — the next request
+//     does not ask again — until a block of that type is given back.
+//   * A host-visible block is mapped once, whole, and stays mapped. An allocation's
+//     `mapped` is that mapping plus its offset, so writing a mesh is a `memcpy`.
+//
+// Host-visible memory is requested *coherent* by the callers, so nothing here
+// flushes or invalidates: a write is visible to the next submit.
+//
+// A piece whose return finds its block's free list full is leaked (`leakedBytes`): a block
+// with a leaked piece never empties, and so is never given back.
+//
+// # Windows of mutation
+//
+// Single-threaded, like everything in the backend: only the thread that owns the
+// window calls in.
+
+use crate::gpu::device::heap_ranges::HeapRanges;
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+};
+use crate::sys::vk::vk_types::VkInit;
+
+/** A piece of a block: where it is, how big, and — if host-visible — its address. */
+pub(crate) struct HeapAlloc {
+    /** The block it came from; -1 when the allocation failed. */
+    pub block : i32 = -1;
+
+    /** Byte offset of the piece within the block's `VkDeviceMemory`. */
+    pub offset : i64 = 0;
+
+    /** Bytes in the piece. */
+    pub size : i64 = 0;
+
+    /** The piece's address when its block is host-visible, otherwise 0. */
+    pub mapped : i64 = 0;
+
+    /** The allocation that names nothing — what a failed request answers. */
+    pub(crate) static fn none() : HeapAlloc {
+        return HeapAlloc { block: -1, offset: 0, size: 0, mapped: 0 };
+    }
+
+    /** Whether this names nothing. */
+    pub(crate) fn isNone(self) : bool {
+        return self.block < 0;
+    }
+}
+
+/** What a block's memory is for: pieces of different kinds never share one. */
+struct BlockKind {
+    /** The memory type. */
+    memType : i32;
+
+    /** 1 for buffers, 0 for optimal-tiling images. */
+    linear : i32;
+}
+
+/** One `VkDeviceMemory`. */
+class HeapBlock {
+    /** Whether it holds memory; a slot that does not is free to. */
+    pub(file) live : bool = false;
+
+    /** `VkDeviceMemory`. */
+    pub(file) mem : i64 = 0;
+
+    pub(file) kind : BlockKind;
+
+    /** Whether it was made for a single piece. */
+    pub(file) dedicated : bool = false;
+
+    /** The mapping's address, for host-visible memory; else 0. */
+    pub(file) mapped : i64 = 0;
+
+    /** Which of its bytes are free. */
+    pub(file) ranges : HeapRanges;
+
+    /** A free slot. */
+    constructor() {
+        self.kind = BlockKind { memType: 0, linear: 0 };
+        self.ranges = new HeapRanges();
+    }
+
+    /** Whether a piece of `kind` may share this block. */
+    pub(file) fn shares(self, kind : BlockKind) : bool {
+        return self.live && !self.dedicated && self.kind.memType == kind.memType
+            && self.kind.linear == kind.linear;
+    }
+}
+
+/** The sub-allocator over one device's memory. */
+pub(crate) class GpuHeap {
+    /** Bytes in a full-size block, the most a shared block grows to. */
+    pub static BLOCK_BYTES : i64 = 67108864;
+
+    /** Bytes in a pair's first block. */
+    pub static FIRST_BLOCK_BYTES : i64 = 4194304;
+
+    /** Blocks the heap can hold at once. */
+    pub static MAX_BLOCKS : i32 = 256;
+
+    typeCount : i32;
+    typeFlags : i32[];
+
+    /** Per memory type: whether the driver refused a block of it, until one is given back. */
+    full : bool[];
+
+    blocks : HeapBlock[];
+
+    /** One past the highest block index in use. */
+    high : i32 = 0;
+
+    /** Bytes released into a block whose free list had no slot left (see the header). */
+    pub(crate) leakedBytes : i64 = 0;
+
+    /** A heap over the memory types `ctx` reported. */
+    constructor(ctx : VkContext) {
+        self.typeCount = ctx.memoryTypeCount();
+        self.typeFlags = new i32[self.typeCount.max(1) as i64];
+        self.full = new bool[self.typeCount.max(1) as i64];
+        for (i of 0..self.typeCount) {
+            self.typeFlags[i as i64] = ctx.typeFlags(i);
+            self.full[i as i64] = false;
+        }
+        self.blocks = new HeapBlock[GpuHeap::MAX_BLOCKS as i64];
+        for (i of 0..GpuHeap::MAX_BLOCKS) {
+            self.blocks[i as i64] = new HeapBlock();
+        }
+    }
+
+    /** Whether `b` is the index of a block that holds memory. */
+    pub(file) fn isLive(self, b : i32) : bool {
+        return b >= 0 && b < self.high && self.blocks[b as i64].live;
+    }
+
+    /** The `VkDeviceMemory` of block `b`, for a bind; 0 for a block that is not live. */
+    pub(crate) fn memoryHandle(self, b : i32) : i64 {
+        if (!self.isLive(b)) {
+            return 0;
+        }
+        return self.blocks[b as i64].mem;
+    }
+
+    /**
+     * The first memory type `typeBits` accepts that has every flag of `want` and none of
+     * `avoid`; -1 if none.
+     */
+    pub(crate) fn pick(self, typeBits : i32, want : i32, avoid : i32) : i32 {
+        for (i of 0..self.typeCount) {
+            let flags : i32 = self.typeFlags[i as i64];
+            if (((typeBits >>> i) & 1) != 0 && (flags & want) == want && (flags & avoid) == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Whether memory type `memType` has `flag`. */
+    pub(file) fn typeHas(self, memType : i32, flag : i32) : bool {
+        return (self.typeFlags[memType as i64] & flag) != 0;
+    }
+
+    /**
+     * `size` bytes aligned to `align` from memory type `memType`; `HeapAlloc::none()`
+     * when the driver has no more or a table is full.
+     *
+     * `linear` is 1 for a buffer, 0 for an optimal-tiling image.
+     */
+    pub(crate) fn alloc(
+        mut self,
+        ctx : VkContext,
+        memType : i32,
+        linear : i32,
+        size : i64,
+        align : i64
+    ) : HeapAlloc {
+        if (size <= 0 || memType < 0 || memType >= self.typeCount) {
+            return HeapAlloc::none();
+        }
+        let kind : BlockKind = BlockKind { memType: memType, linear: linear };
+        if (size <= GpuHeap::BLOCK_BYTES / 2) {
+            let shared : HeapAlloc = self.fromBlocks(kind, size, align);
+            if (!shared.isNone()) {
+                return shared;
+            }
+            if (self.full[memType as i64]) {
+                return HeapAlloc::none();
+            }
+            let b : i32 = self.newBlock(ctx, kind, self.nextBlockBytes(kind, size), false);
+            if (b >= 0) {
+                return self.fromBlock(b, size, align);
+            }
+            // No room for a new block: fall through to one of just this size.
+        }
+        let single : i32 = self.newBlock(ctx, kind, size, true);
+        if (single < 0) {
+            return HeapAlloc::none();
+        }
+        return self.fromBlock(single, size, align);
+    }
+
+    /** A piece from a block that is already there; none when none has room. */
+    pub(file) fn fromBlocks(mut self, kind : BlockKind, size : i64, align : i64) : HeapAlloc {
+        for (b of 0..self.high) {
+            if (self.blocks[b as i64].shares(kind)) {
+                let piece : HeapAlloc = self.fromBlock(b, size, align);
+                if (!piece.isNone()) {
+                    return piece;
+                }
+            }
+        }
+        return HeapAlloc::none();
+    }
+
+    /** A piece of block `b`; none when it has no room. */
+    pub(file) fn fromBlock(mut self, b : i32, size : i64, align : i64) : HeapAlloc {
+        let block : HeapBlock = self.blocks[b as i64];
+        let at : i64 = block.ranges.take(size, align);
+        if (at < 0) {
+            return HeapAlloc::none();
+        }
+        var address : i64 = block.mapped;
+        if (address != 0) {
+            address += at;
+        }
+        return HeapAlloc { block: b, offset: at, size: size, mapped: address };
+    }
+
+    /**
+     * Ask the driver for a block of `size` bytes; its index, or -1.
+     *
+     * A host-visible block is mapped whole before it is returned, so a block that
+     * exists is one an allocation can be written through.
+     */
+    pub(file) fn newBlock(
+        mut self,
+        ctx : VkContext,
+        kind : BlockKind,
+        size : i64,
+        dedicated : bool
+    ) : i32 {
+        let slot : i32 = self.freeSlot();
+        if (slot < 0 || !self.blocks[slot as i64].ranges.open(size)) {
+            return -1;
+        }
+        let block : HeapBlock = self.blocks[slot as i64];
+        var info = VkInit::memoryAllocateInfo();
+        info.allocationSize = size;
+        info.memoryTypeIndex = kind.memType;
+        var r : i32 = ctx.table.allocateMemory(ctx.device, info, Raw::at(ctx.scratch));
+        if (r < 0) {
+            block.ranges.close();
+            self.full[kind.memType as i64] = true;
+            return -1;
+        }
+        block.mem = Mem::qwordAt(ctx.scratch, 0);
+        block.mapped = 0;
+        if (self.typeHas(kind.memType, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+            r = ctx.table.mapMemory(ctx.device, block.mem, 0, size, 0, Raw::at(ctx.scratch));
+            if (r < 0) {
+                ctx.table.freeMemory(ctx.device, block.mem);
+                block.ranges.close();
+                return -1;
+            }
+            block.mapped = Mem::qwordAt(ctx.scratch, 0);
+        }
+        block.live = true;
+        block.kind = kind;
+        block.dedicated = dedicated;
+        self.high = self.high.max(slot + 1);
+        return slot;
+    }
+
+    /** A slot with no block in it, or -1. */
+    pub(file) fn freeSlot(self) : i32 {
+        for (i of 0..GpuHeap::MAX_BLOCKS) {
+            if (!self.blocks[i as i64].live) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The size of the next shared block of `kind`: as much as its shared blocks already
+     * hold — doubling it — from `FIRST_BLOCK_BYTES` up to `BLOCK_BYTES`, and never less
+     * than twice the request that asks for it.
+     */
+    pub(file) fn nextBlockBytes(self, kind : BlockKind, size : i64) : i64 {
+        var held : i64 = 0;
+        for (b of 0..self.high) {
+            if (self.blocks[b as i64].shares(kind)) {
+                held += self.blocks[b as i64].ranges.size;
+            }
+        }
+        return held.max(size * 2).max(GpuHeap::FIRST_BLOCK_BYTES).min(GpuHeap::BLOCK_BYTES);
+    }
+
+    /**
+     * Return a piece. Its range is merged with the free ranges either side, and a
+     * block that is then entirely free goes back to the driver unless `keeps` says it
+     * would only be asked for again.
+     *
+     * Only call this once nothing that was reading or writing the piece can still
+     * be running — `VkGraveyard` is how that is known.
+     */
+    pub(crate) fn release(mut self, ctx : VkContext, a : HeapAlloc) : void {
+        if (!self.isLive(a.block)) {
+            return;
+        }
+        let block : HeapBlock = self.blocks[a.block as i64];
+        if (!block.ranges.give(a.offset, a.size)) {
+            self.leakedBytes += a.size;
+            return;
+        }
+        if (block.ranges.isEmpty() && !self.keeps(a.block)) {
+            self.dropBlock(ctx, a.block);
+        }
+    }
+
+    /** Whether the emptied block `b` stays: the last shared one of its kind, on the device. */
+    pub(file) fn keeps(self, b : i32) : bool {
+        let block : HeapBlock = self.blocks[b as i64];
+        let memType : i32 = block.kind.memType;
+        let systemRam : bool = self.typeHas(memType, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+            && !self.typeHas(memType, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (block.dedicated || systemRam) {
+            return false;
+        }
+        for (k of 0..self.high) {
+            if (k != b && self.blocks[k as i64].shares(block.kind)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Give the driver block `b` back; its memory type may then have room again. */
+    pub(file) fn dropBlock(mut self, ctx : VkContext, b : i32) : void {
+        let block : HeapBlock = self.blocks[b as i64];
+        ctx.table.freeMemory(ctx.device, block.mem);
+        self.full[block.kind.memType as i64] = false;
+        block.ranges.close();
+        block.live = false;
+        block.mem = 0;
+        block.mapped = 0;
+    }
+
+    /** Return every block to the driver. */
+    pub(crate) fn destroy(mut self, ctx : VkContext) : void {
+        for (b of 0..self.high) {
+            if (self.isLive(b)) {
+                self.dropBlock(ctx, b);
+            }
+        }
+        self.high = 0;
+    }
+}

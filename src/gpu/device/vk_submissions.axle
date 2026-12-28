@@ -1,0 +1,166 @@
+// vk_submissions — the work sent to the queue, numbered, and which of it has finished.
+//
+// Every submission gets a **serial**: 1, 2, 3, in the order they are sent. There is one
+// queue and it signals fences in submission order, so "serial N has finished" means
+// everything up to N has, and one number — `completed` — says what is safe to reuse or
+// destroy. That is what the rest of the GPU layer waits on and dates its garbage with.
+//
+// # Fences
+//
+// Vulkan 1.0's way to know is a fence per submission. They live in a ring: serial N uses
+// slot `N % RING`, so finding a serial's fence is arithmetic, and sending a submission
+// whose slot is still taken first waits for the one that took it, `RING` submissions ago.
+// A fence is reset immediately before the submission that signals it, never earlier: work
+// given up on before it was sent leaves no fence that nothing will ever signal.
+//
+// `next()` is the serial the next submission will get. A resource let go of now can be
+// named only by submissions before it (`vk_graveyard`).
+
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS};
+use crate::sys::vk::vk_types::{VkInit, VkSubmitInfo};
+
+/** Submissions that can be unfinished at once. */
+const SUBMIT_RING : i32 = 64;
+
+/** The submissions of one queue. */
+pub(crate) class VkSubmissions {
+    /** The wait-forever timeout: `UINT64_MAX`, which is -1 as a signed 64-bit value. */
+    pub static FOREVER : i64 = -1;
+
+    /** Every submission up to this serial has finished. */
+    pub(crate) completed : i64 = 0;
+
+    /** The serial of the last submission sent. */
+    last : i64 = 0;
+
+    /** The ring's fences; 0 until a slot is first used. */
+    fences : i64[];
+
+    /** Whether slot `i`'s fence was handed to a submission since it was last reset. */
+    spent : bool[];
+
+    /** The one-element array a submit reads. */
+    infos : VkSubmitInfo[];
+
+    /** The block a fence handle is passed through. */
+    block : i64 = 0;
+
+    /** Nothing sent yet. */
+    constructor() {
+        self.fences = new i64[SUBMIT_RING as i64];
+        self.spent = new bool[SUBMIT_RING as i64];
+        for (i of 0..(SUBMIT_RING as i64)) {
+            self.fences[i] = 0;
+            self.spent[i] = false;
+        }
+        self.infos = new VkSubmitInfo[1];
+        self.block = Mem::takeZeroed(8);
+    }
+
+    /** Whether it can be used: false when its block could not be had. */
+    pub(crate) fn isReady(self) : bool {
+        return self.block != 0;
+    }
+
+    /** The serial the next submission will get. */
+    pub(crate) fn next(self) : i64 {
+        return self.last + 1;
+    }
+
+    /** The serial of the last submission sent; 0 when there was none. */
+    pub(crate) fn sent(self) : i64 {
+        return self.last;
+    }
+
+    /**
+     * Send `info`; `VK_SUCCESS`, and `sent()` is then its serial, or the error that
+     * stopped it, with nothing sent.
+     */
+    pub(crate) fn submit(mut self, ctx : VkContext, info : VkSubmitInfo) : i32 {
+        let serial : i64 = self.next();
+        let slot : i64 = serial % (SUBMIT_RING as i64);
+        var r : i32 = self.wait(ctx, serial - (SUBMIT_RING as i64), VkSubmissions::FOREVER);
+        if (!VkErr::ok(r)) {
+            return r;
+        }
+        r = self.readyFence(ctx, slot);
+        if (!VkErr::ok(r)) {
+            return r;
+        }
+        self.infos[0] = info;
+        r = ctx.table.queueSubmit(
+            ctx.queue,
+            1,
+            VkAddr::submitInfo(self.infos),
+            self.fences[slot]
+        );
+        if (!VkErr::ok(r)) {
+            return r;
+        }
+        self.spent[slot] = true;
+        self.last = serial;
+        return VK_SUCCESS;
+    }
+
+    /** Make slot `slot`'s fence unsignalled: create it, or reset it if it was used. */
+    pub(file) fn readyFence(mut self, ctx : VkContext, slot : i64) : i32 {
+        if (self.fences[slot] == 0) {
+            let r : i32 = ctx.table.createFence(
+                ctx.device,
+                VkInit::fenceCreateInfo(),
+                Raw::at(ctx.scratch)
+            );
+            if (VkErr::ok(r)) {
+                self.fences[slot] = Mem::qwordAt(ctx.scratch, 0);
+            }
+            return r;
+        }
+        if (!self.spent[slot]) {
+            return VK_SUCCESS;
+        }
+        Mem::putQword(self.block, 0, self.fences[slot]);
+        let r : i32 = ctx.table.resetFences(ctx.device, 1, Raw::at(self.block));
+        if (VkErr::ok(r)) {
+            self.spent[slot] = false;
+        }
+        return r;
+    }
+
+    /**
+     * Wait until serial `serial` has finished, at most `ns` nanoseconds: `VK_SUCCESS`,
+     * `VK_TIMEOUT`, or the error — a lost device. 0 nanoseconds only asks. A serial of 0
+     * or less is one that finished before anything was sent.
+     */
+    pub(crate) fn wait(mut self, ctx : VkContext, serial : i64, ns : i64) : i32 {
+        if (serial <= self.completed) {
+            return VK_SUCCESS;
+        }
+        if (serial > self.last) {
+            // Nothing will ever signal it: an answer, not a hang.
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        Mem::putQword(self.block, 0, self.fences[serial % (SUBMIT_RING as i64)]);
+        let r : i32 = ctx.table.waitForFences(ctx.device, 1, Raw::at(self.block), 1, ns);
+        if (r == VK_SUCCESS) {
+            self.completed = serial;
+        }
+        return r;
+    }
+
+    /** Destroy the fences: teardown, on an idle device. */
+    pub(crate) fn destroy(mut self, ctx : VkContext) : void {
+        for (i of 0..(SUBMIT_RING as i64)) {
+            if (self.fences[i] != 0) {
+                ctx.table.destroyFence(ctx.device, self.fences[i]);
+                self.fences[i] = 0;
+            }
+        }
+        Mem::release(self.block);
+        self.block = 0;
+    }
+}

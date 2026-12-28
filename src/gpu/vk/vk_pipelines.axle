@@ -58,8 +58,8 @@
 
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::vk::spirv::Spirv;
-use crate::gpu::vk::vk_context::{CTX_SCRATCH_ENTRY, CTX_SCRATCH_FORMAT, VkContext};
-use crate::gpu::vk::vk_error::VkErr;
+use crate::gpu::device::vk_context::{CTX_SCRATCH_ENTRY, CTX_SCRATCH_FORMAT, VkContext};
+use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::vk::vk_frame::DRAW_BYTES;
 use crate::gpu::vk::vk_msaa::VkMsaa;
 use crate::kernel::mem::Mem;
@@ -91,7 +91,7 @@ use crate::sys::vk::vk_const::{
     VK_SHADER_STAGE_VERTEX_BIT, VK_SUBPASS_EXTERNAL, VK_VERTEX_INPUT_RATE_VERTEX
 };
 use crate::sys::vk::vk_out::VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES;
-use crate::sys::vk::vk_table::VkAddr;
+use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
     VkAttachmentDescription, VkAttachmentReference, VkDescriptorPoolCreateInfo,
     VkDescriptorPoolSize, VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo,
@@ -274,7 +274,7 @@ pub(crate) class VkPipelines {
         }
         self.depthFormat = self.pickDepthFormat(ctx);
         self.reverseZ = reverseZ;
-        self.samples = VkMsaa::chooseSamples(wantSamples, ctx.colorSamples, ctx.depthSamples);
+        self.samples = VkMsaa::chooseSamples(wantSamples, ctx.limits.colorSamples, ctx.limits.depthSamples);
         self.targetFormat = self.pickTargetFormat(ctx, colorFormat);
         // Each step runs only if the one before it worked.
         if (self.depthFormat != 0 && colorFormat != 0

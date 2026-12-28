@@ -8,7 +8,7 @@
 //
 // The texels are copied twice: into a block of the CPU's when the update is asked for —
 // the frame slot whose staging buffer will carry them may still be on the GPU then —
-// and into that slot's staging buffer once its fence has been waited on. Copied in
+// and into that slot's staging buffer once its last frame has finished. Copied in
 // place, the texture keeps its handle, its descriptor set and its sampler.
 //
 // Only a texture made with no mip chain is updated this way (`VkTextures::takesUpdate`):
@@ -16,11 +16,11 @@
 // An update to a texture that is updated again before the next frame replaces it.
 
 use crate::gpu::image::Image;
-use crate::gpu::vk::vk_cmd::VkCmd;
-use crate::gpu::vk::vk_context::VkContext;
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::vk::vk_frame::FRAMES_IN_FLIGHT;
-use crate::gpu::vk::vk_heap::GpuHeap;
-use crate::gpu::vk::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::gpu::vk::vk_textures::VkTextures;
 use crate::kernel::mem::Mem;
 use crate::sys::vk::vk_const::{
@@ -29,7 +29,7 @@ use crate::sys::vk::vk_const::{
     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
     VK_PIPELINE_STAGE_TRANSFER_BIT
 };
-use crate::sys::vk::vk_table::VkAddr;
+use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{VkBufferImageCopy, VkExtent3D, VkImageSubresourceLayers, VkOffset3D};
 
 /** Textures that may wait for the next frame at once. */
@@ -128,7 +128,7 @@ pub(crate) class VkUploads {
 
     /**
      * Copy every waiting update into frame slot `f`'s staging buffer, growing it if it
-     * is too small; whether they are all there. Slot `f`'s fence has been waited on.
+     * is too small; whether they are all there. Slot `f`'s last frame has finished.
      */
     pub(crate) fn stage(mut self, ctx : VkContext, mut heap : GpuHeap, f : i32) : bool {
         self.staged = false;

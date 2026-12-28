@@ -1,0 +1,55 @@
+// vk_features — the optional features asked of a device, each only when it has it.
+//
+// Vulkan enables nothing by itself: a feature is asked for when the device is made, and
+// asking for one it lacks is an error. So what the physical device reports is read first,
+// and the record the device is made with holds exactly what was both wanted and found.
+
+use crate::core::error::PlatformError;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_out::{
+    VKO_PHYSICAL_DEVICE_FEATURES_BYTES, VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY,
+    VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC
+};
+use crate::sys::vk::vk_table::VkTable;
+use crate::sys::vk::vk_types::{VkInit, VkPhysicalDeviceFeatures};
+
+/** The features a device was made with. */
+pub(crate) struct VkFeatures {
+    /** Whether sampler anisotropy is on. */
+    pub anisotropy : bool = false;
+
+    /** Whether `textureCompressionBC` is on (BC1, BC2 and BC3 may be sampled). */
+    pub bcTextures : bool = false;
+
+    /** What `physical` has; `bc` false leaves block compression out. */
+    pub(crate) static fn read(
+        table : VkTable,
+        physical : i64,
+        bc : bool
+    ) : VkFeatures ! PlatformError {
+        let block : i64 = Mem::takeZeroed(VKO_PHYSICAL_DEVICE_FEATURES_BYTES);
+        if (block == 0) {
+            throw PlatformError("vulkan: out of memory reading the device features");
+        }
+        defer Mem::release(block);
+        table.getPhysicalDeviceFeatures(physical, Raw::at(block));
+        return VkFeatures {
+            anisotropy: Mem::dwordAt(block, VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY) != 0,
+            bcTextures: bc
+                && Mem::dwordAt(block, VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC) != 0,
+        };
+    }
+
+    /** The record that asks for them. */
+    pub(crate) fn record(self) : VkPhysicalDeviceFeatures {
+        var want : VkPhysicalDeviceFeatures = VkInit::physicalDeviceFeatures();
+        if (self.anisotropy) {
+            want.samplerAnisotropy = 1;
+        }
+        if (self.bcTextures) {
+            want.textureCompressionBC = 1;
+        }
+        return want;
+    }
+}

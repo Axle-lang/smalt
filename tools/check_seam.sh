@@ -8,7 +8,7 @@
 # the Linux build fail at the linker, a hundred files away from the
 # cause, and nothing before this script would have said so.
 #
-# Two rules, each of which has a way of being violated by accident:
+# Three rules, each of which has a way of being violated by accident:
 #
 #   1. No OS import outside a port directory. A `native fn` /
 #      `@link(symbol = …)` / `extern "C" from` is a symbol some libc, DLL or
@@ -20,8 +20,11 @@
 #      backend that names another backend's module is the same mistake
 #      pointing the other way. A port naming its own module is how a
 #      port is written.
+#   3. `src/gpu/device/` is the GPU without a window. It may `use` only
+#      itself, the handle table, and the layers below `core`: a program
+#      that computes must not pull in — or wait for — a window system.
 #
-# The third rule this script used to carry — every seam implemented for
+# A rule this script used to carry — every seam implemented for
 # every platform — is the compiler's now, and better held there: a port
 # is *several* directories, so "every directory has every seam" was never
 # the right shape (`posix/` holds the clock both Linux ports share and no
@@ -104,10 +107,26 @@ check_no_platform_in_use() {
     return 0
 }
 
+# Rule 3 — the window-free half of the GPU layer stays window-free. A list of what is
+# allowed, not of what is not: a new module above it is refused without being named here.
+check_device_is_windowless() {
+    local root=$1 hits
+    [ -d "$root/src/gpu/device" ] || return 0
+    hits=$(grep -rnE --include='*.axle' '^use (crate|smalt)::' "$root/src/gpu/device" \
+        | grep -vE ':use crate::(kernel|sys|platform|core::error|gpu::handle|gpu::device)(::|;)')
+    if [ -n "$hits" ]; then
+        note "FAIL: gpu/device reaches above itself:"
+        note "$hits"
+        return 1
+    fi
+    return 0
+}
+
 run_checks() {
     local root=$1 rc=0
     check_no_os_import "$root"       || rc=1
     check_no_platform_in_use "$root" || rc=1
+    check_device_is_windowless "$root" || rc=1
     return $rc
 }
 
@@ -174,6 +193,14 @@ selftest() {
     fi
     rm -rf "$tmp/src"; cp -r "$root/src" "$tmp/src"
 
+    # Rule 3: the device layer asking for the window.
+    printf '\nuse crate::video::window::Window;\n' >> "$tmp/src/gpu/device/vk_context.axle"
+    if run_checks "$tmp" >/dev/null 2>&1; then
+        note "SELFTEST FAIL: rule 3 accepted a window in gpu/device"
+        rc=1
+    fi
+    rm -rf "$tmp/src"; cp -r "$root/src" "$tmp/src"
+
     if [ $rc -eq 0 ]; then
         echo "check_seam selftest OK — every rule rejects what it is for"
     fi
@@ -187,7 +214,7 @@ main() {
     fi
     local root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
     if run_checks "$root"; then
-        echo "check_seam OK — the OS is confined to the port directories"
+        echo "check_seam OK — the OS is confined to the port directories, gpu/device has no window"
         exit 0
     fi
     exit 1

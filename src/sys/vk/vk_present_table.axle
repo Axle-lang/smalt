@@ -1,0 +1,195 @@
+// vk_present_table — the surface and swapchain commands, apart from the core ones.
+//
+// They exist only on an instance made with the surface extensions and a device made with
+// `VK_KHR_swapchain`: a program that computes, or draws into its own images, has neither.
+// Kept out of `VkTable` so that such a program is not refused for a command it never
+// calls. Same conventions as `vk_table`, which also resolves the addresses.
+
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_table::VkTable;
+use crate::sys::vk::vk_types::{VkPresentInfoKHR, VkSwapchainCreateInfoKHR};
+
+/** The loaded presentation entry points. */
+pub class VkPresentTable {
+    pDestroySurfaceKHR                       : ptr = Raw::nil();
+    pGetPhysicalDeviceSurfaceSupportKHR      : ptr = Raw::nil();
+    pGetPhysicalDeviceSurfaceCapabilitiesKHR : ptr = Raw::nil();
+    pGetPhysicalDeviceSurfaceFormatsKHR      : ptr = Raw::nil();
+    pGetPhysicalDeviceSurfacePresentModesKHR : ptr = Raw::nil();
+    pCreateSwapchainKHR                      : ptr = Raw::nil();
+    pDestroySwapchainKHR                     : ptr = Raw::nil();
+    pGetSwapchainImagesKHR                   : ptr = Raw::nil();
+    pAcquireNextImageKHR                     : ptr = Raw::nil();
+    pQueuePresentKHR                         : ptr = Raw::nil();
+
+    /** The first command `load` could not resolve. */
+    missing : string = "";
+
+    /** An empty table; `load` fills it. */
+    constructor() {}
+
+    /** Resolve every command through `table` against `instance`; the first missing name, or "". */
+    pub fn load(mut self, table : VkTable, instance : i64) : string {
+        self.missing = "";
+        self.pDestroySurfaceKHR = self.need(table, instance, "vkDestroySurfaceKHR");
+        self.pGetPhysicalDeviceSurfaceSupportKHR = self.need(
+            table,
+            instance,
+            "vkGetPhysicalDeviceSurfaceSupportKHR"
+        );
+        self.pGetPhysicalDeviceSurfaceCapabilitiesKHR = self.need(
+            table,
+            instance,
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"
+        );
+        self.pGetPhysicalDeviceSurfaceFormatsKHR = self.need(
+            table,
+            instance,
+            "vkGetPhysicalDeviceSurfaceFormatsKHR"
+        );
+        self.pGetPhysicalDeviceSurfacePresentModesKHR = self.need(
+            table,
+            instance,
+            "vkGetPhysicalDeviceSurfacePresentModesKHR"
+        );
+        self.pCreateSwapchainKHR = self.need(table, instance, "vkCreateSwapchainKHR");
+        self.pDestroySwapchainKHR = self.need(table, instance, "vkDestroySwapchainKHR");
+        self.pGetSwapchainImagesKHR = self.need(table, instance, "vkGetSwapchainImagesKHR");
+        self.pAcquireNextImageKHR = self.need(table, instance, "vkAcquireNextImageKHR");
+        self.pQueuePresentKHR = self.need(table, instance, "vkQueuePresentKHR");
+        return self.missing;
+    }
+
+    /** The command `name`, noted in `missing` when it is the first the loader does not give. */
+    pub(file) fn need(mut self, table : VkTable, instance : i64, name : string) : ptr {
+        let p : ptr = table.proc(instance, name);
+        if (Raw::isNil(p) && self.missing.byteLength == 0) {
+            self.missing = name;
+        }
+        return p;
+    }
+
+    /** `void vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks* pAllocator)`. */
+    pub fn destroySurfaceKHR(self, instance : i64, surface : i64) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr) => void = self.pDestroySurfaceKHR as extern "C" (i64, i64, ptr) => void;
+            f(instance, surface, Raw::nil());
+        }
+    }
+
+    /** `VkResult vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice physicalDevice, uint32_t queueFamilyIndex, VkSurfaceKHR surface, VkBool32* pSupported)`. */
+    pub fn getPhysicalDeviceSurfaceSupportKHR(
+        self,
+        physicalDevice : i64,
+        queueFamilyIndex : i32,
+        surface : i64,
+        pSupported : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i32, i64, ptr) => i32 = self.pGetPhysicalDeviceSurfaceSupportKHR as extern "C" (i64, i32, i64, ptr) => i32;
+            return f(physicalDevice, queueFamilyIndex, surface, pSupported);
+        }
+    }
+
+    /** `VkResult vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* pSurfaceCapabilities)`. */
+    pub fn getPhysicalDeviceSurfaceCapabilitiesKHR(
+        self,
+        physicalDevice : i64,
+        surface : i64,
+        pSurfaceCapabilities : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr) => i32 = self.pGetPhysicalDeviceSurfaceCapabilitiesKHR as extern "C" (i64, i64, ptr) => i32;
+            return f(physicalDevice, surface, pSurfaceCapabilities);
+        }
+    }
+
+    /** `VkResult vkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t* pSurfaceFormatCount, VkSurfaceFormatKHR* pSurfaceFormats)`. */
+    pub fn getPhysicalDeviceSurfaceFormatsKHR(
+        self,
+        physicalDevice : i64,
+        surface : i64,
+        pSurfaceFormatCount : ptr,
+        pSurfaceFormats : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr, ptr) => i32 = self.pGetPhysicalDeviceSurfaceFormatsKHR as extern "C" (i64, i64, ptr, ptr) => i32;
+            return f(physicalDevice, surface, pSurfaceFormatCount, pSurfaceFormats);
+        }
+    }
+
+    /** `VkResult vkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, uint32_t* pPresentModeCount, VkPresentModeKHR* pPresentModes)`. */
+    pub fn getPhysicalDeviceSurfacePresentModesKHR(
+        self,
+        physicalDevice : i64,
+        surface : i64,
+        pPresentModeCount : ptr,
+        pPresentModes : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr, ptr) => i32 = self.pGetPhysicalDeviceSurfacePresentModesKHR as extern "C" (i64, i64, ptr, ptr) => i32;
+            return f(physicalDevice, surface, pPresentModeCount, pPresentModes);
+        }
+    }
+
+    /** `VkResult vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain)`. */
+    pub fn createSwapchainKHR(
+        self,
+        device : i64,
+        pCreateInfo : VkSwapchainCreateInfoKHR,
+        pSwapchain : ptr
+    ) : i32 {
+        unsafe {
+            let pCreateInfo_ : VkSwapchainCreateInfoKHR = pCreateInfo;
+            let f : extern "C" (i64, ptr, ptr, ptr) => i32 = self.pCreateSwapchainKHR as extern "C" (i64, ptr, ptr, ptr) => i32;
+            return f(device, (&pCreateInfo_) as ptr, Raw::nil(), pSwapchain);
+        }
+    }
+
+    /** `void vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* pAllocator)`. */
+    pub fn destroySwapchainKHR(self, device : i64, swapchain : i64) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr) => void = self.pDestroySwapchainKHR as extern "C" (i64, i64, ptr) => void;
+            f(device, swapchain, Raw::nil());
+        }
+    }
+
+    /** `VkResult vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain, uint32_t* pSwapchainImageCount, VkImage* pSwapchainImages)`. */
+    pub fn getSwapchainImagesKHR(
+        self,
+        device : i64,
+        swapchain : i64,
+        pSwapchainImageCount : ptr,
+        pSwapchainImages : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr, ptr) => i32 = self.pGetSwapchainImagesKHR as extern "C" (i64, i64, ptr, ptr) => i32;
+            return f(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+        }
+    }
+
+    /** `VkResult vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t* pImageIndex)`. */
+    pub fn acquireNextImageKHR(
+        self,
+        device : i64,
+        swapchain : i64,
+        timeout : i64,
+        semaphore : i64,
+        fence : i64,
+        pImageIndex : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i64, i64, i64, i64, ptr) => i32 = self.pAcquireNextImageKHR as extern "C" (i64, i64, i64, i64, i64, ptr) => i32;
+            return f(device, swapchain, timeout, semaphore, fence, pImageIndex);
+        }
+    }
+
+    /** `VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)`. */
+    pub fn queuePresentKHR(self, queue : i64, pPresentInfo : VkPresentInfoKHR) : i32 {
+        unsafe {
+            let pPresentInfo_ : VkPresentInfoKHR = pPresentInfo;
+            let f : extern "C" (i64, ptr) => i32 = self.pQueuePresentKHR as extern "C" (i64, ptr) => i32;
+            return f(queue, (&pPresentInfo_) as ptr);
+        }
+    }
+}

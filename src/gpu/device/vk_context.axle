@@ -1,0 +1,339 @@
+// vk_context — an instance, a device and a queue: what every other Vulkan object is
+// made from.
+//
+// A context knows nothing of windows. It is opened in two steps, because what goes
+// between them is the caller's: the constructor loads Vulkan and makes the instance;
+// `openDevice` picks a GPU and makes the device. A renderer makes its window's surface in
+// between, and hands `openDevice` the filter that asks which GPU can show it
+// (`gpu::present`); a program that only computes calls one after the other.
+//
+// A failure of either raises `PlatformError` with the call that failed and what the driver
+// said, and leaves nothing behind. Everything the rest of the GPU layer needs from the
+// machine — the loaded entry points, the handles, the memory types, the limits — is a
+// field or a getter here, so no other file asks the driver a question twice.
+//
+// One **queue** serves for everything. Separate queues are an optimisation; a single one
+// is the shape with no cross-queue ownership to get wrong.
+//
+// # Output blocks
+//
+// The driver fills its answers into records Axle does not declare (`sys/vk/vk_out`): they
+// are `Mem` blocks read at the measured offsets. `scratch` is a small block for the
+// single-value out parameters (`VkInstance *`, `VkBuffer *`, `uint32_t *`): read the
+// answer immediately after the call, because the next call reuses it.
+//
+// # Teardown
+//
+// Nothing here is reclaimed by a destructor — handles are integers. `closeDevice` destroys
+// the device, after everything made from it; `close` destroys the instance, after
+// everything made from *that* — a surface goes between the two.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::vk_adapter::{QueueFilter, VkAdapter};
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_features::VkFeatures;
+use crate::gpu::device::vk_instance::VkInstanceMaker;
+use crate::gpu::device::vk_limits::VkLimits;
+use crate::gpu::device::vk_names::VkNames;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::platform::sys_gpu_loader::SysGpuLoader;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+    VK_SUCCESS
+};
+use crate::sys::vk::vk_layout_check::VkLayout;
+use crate::sys::vk::vk_out::{
+    VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES, VKO_MEMORY_TYPE_BYTES,
+    VKO_MEMORY_TYPE_PROPERTY_FLAGS, VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_BYTES,
+    VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPES,
+    VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPE_COUNT
+};
+use crate::sys::vk::vk_table::VkTable;
+use crate::sys::vk::vk_types::{
+    VkDeviceCreateInfo, VkDeviceQueueCreateInfo, VkInit, VkPhysicalDeviceFeatures
+};
+
+/** Bytes in the scratch block. */
+const CTX_SCRATCH_BYTES : i64 = 4096;
+
+// The scratch block, laid out once so no two users share a byte. Offset 0 is the
+// single-value out parameter every create call writes and its caller reads at once.
+//
+//     0  ..   7   the out handle of a create call
+//    64  ..  67   the queue's priority, one float
+//   128  .. 151   `VkMemoryRequirements` (`vk_mem`)
+//   256  .. 263   one descriptor set being freed (`vk_graveyard`, `vk_textures`)
+//   320  .. 343   three command-buffer slots (`vk_cmd`)
+//   384  .. 395   `VkFormatProperties`
+//   448  .. 463   a shader entry point's name (`vk_pipelines`)
+//   600  .. 603   the count of a surface / swapchain query (`gpu::present`)
+
+/** The queue's priority, which the driver reads by pointer. */
+const CTX_SCRATCH_PRIORITY : i64 = 64;
+
+/** Where `vkGet*MemoryRequirements` writes. */
+pub(crate) const CTX_SCRATCH_REQUIREMENTS : i64 = 128;
+
+/** One descriptor-set handle on its way to `vkFreeDescriptorSets`. */
+pub(crate) const CTX_SCRATCH_GRAVE : i64 = 256;
+
+/** Three consecutive command-buffer handle slots. */
+pub(crate) const CTX_SCRATCH_CMD : i64 = 320;
+
+/** Where `vkGetPhysicalDeviceFormatProperties` writes. */
+pub(crate) const CTX_SCRATCH_FORMAT : i64 = 384;
+
+/** A shader entry point's NUL-terminated name. */
+pub(crate) const CTX_SCRATCH_ENTRY : i64 = 448;
+
+/** The count in / count out of a two-call surface or swapchain query. */
+pub(crate) const CTX_SCRATCH_QUERY_COUNT : i64 = 600;
+
+/** What a context is opened with. */
+pub(crate) struct ContextDesc {
+    /** The application's name, as the driver is told it. */
+    pub appName : string = "smalt";
+
+    /** Ask for the validation layer; ignored where it is not installed. */
+    pub validation : bool = false;
+
+    /** Accept a Vulkan that runs on the CPU. */
+    pub software : bool = false;
+
+    /** Turn block-compressed textures on where the device has them. */
+    pub bcTextures : bool = true;
+}
+
+/** A loaded Vulkan, an instance, and — once opened — a device and its queue. */
+pub(crate) class VkContext {
+    /** The loaded entry points. */
+    pub(crate) table : VkTable;
+
+    /** `VkInstance`. */
+    pub(crate) instance : i64 = 0;
+
+    /** `VkPhysicalDevice`. */
+    pub(crate) physical : i64 = 0;
+
+    /** `VkDevice`; 0 until `openDevice`. */
+    pub(crate) device : i64 = 0;
+
+    /** `VkQueue` — the one queue. */
+    pub(crate) queue : i64 = 0;
+
+    /** The queue family the queue came from. */
+    pub(crate) family : i32 = 0;
+
+    /** What the device is and how much it takes. */
+    pub(crate) limits : VkLimits;
+
+    /** The optional features the device was made with. */
+    pub(crate) features : VkFeatures;
+
+    /** Whether the validation layer was asked for and found. */
+    pub(crate) validating : bool = false;
+
+    /** The single-value out-parameter block. */
+    pub(crate) scratch : i64 = 0;
+
+    /** The block holding `VkPhysicalDeviceMemoryProperties`. */
+    memProps : i64 = 0;
+
+    /** What it was opened with. */
+    desc : ContextDesc;
+
+    /** Load Vulkan and make an instance with `extensions`. */
+    constructor(own desc : ContextDesc, extensions : VkNames) ! PlatformError {
+        self.table = new VkTable(SysGpuLoader::entry());
+        self.limits = VkLimits { kind: 0 };
+        self.features = VkFeatures { anisotropy: false };
+        self.desc = own desc;
+        try {
+            self.checkRecords();
+            self.takeBlocks();
+            self.loadCommands();
+            self.createInstance(extensions);
+        } catch e : PlatformError {
+            // Whichever step failed, `close` gives back exactly what the ones before it took.
+            self.close();
+            throw PlatformError(e.message);
+        }
+    }
+
+    /**
+     * Refuse a compiler that lays a Vulkan record out differently from C: the records go
+     * to a driver by address, and it would read garbage without a word.
+     */
+    pub(file) fn checkRecords(self) : void ! PlatformError {
+        let layout : i32 = VkLayout::verify();
+        if (layout != 0) {
+            throw PlatformError("vulkan: a Vulkan record is laid out differently from C (check ${layout}); not using the GPU");
+        }
+    }
+
+    /** Take the two output blocks. */
+    pub(file) fn takeBlocks(mut self) : void ! PlatformError {
+        self.scratch = Mem::takeZeroed(CTX_SCRATCH_BYTES);
+        self.memProps = Mem::takeZeroed(VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_BYTES);
+        if (self.scratch == 0 || self.memProps == 0) {
+            throw PlatformError("vulkan: out of memory taking the context's scratch blocks");
+        }
+    }
+
+    /** Resolve the commands that exist before an instance does. */
+    pub(file) fn loadCommands(mut self) : void ! PlatformError {
+        if (!self.table.isLoaded()) {
+            throw PlatformError("vulkan: no Vulkan loader was found (libvulkan.so.1 / vulkan-1.dll)");
+        }
+        let missing : string = self.table.loadGlobal();
+        if (missing.byteLength != 0) {
+            throw PlatformError("vulkan: the loader does not export ${missing}");
+        }
+    }
+
+    /** Make the instance, and resolve every command it gives. */
+    pub(file) fn createInstance(mut self, extensions : VkNames) : void ! PlatformError {
+        let maker = new VkInstanceMaker();
+        defer maker.close();
+        self.instance = maker.make(
+            self.table,
+            self.desc.appName,
+            extensions,
+            self.desc.validation,
+            self.scratch
+        );
+        self.validating = maker.validating;
+        let missing : string = self.table.loadInstance(self.instance);
+        if (missing.byteLength != 0) {
+            throw PlatformError("vulkan: the instance does not provide ${missing}");
+        }
+    }
+
+    /**
+     * Pick the best GPU with a queue `filter` takes, and make the device with
+     * `extensions`. On failure the context holds no device and is still to be closed.
+     */
+    pub(crate) fn openDevice(
+        mut self,
+        mut filter : QueueFilter,
+        extensions : VkNames
+    ) : void ! PlatformError {
+        if (extensions.incomplete) {
+            throw PlatformError("vulkan: out of memory naming the device's extensions");
+        }
+        let found : VkAdapter = VkAdapter::pick(
+            self.table,
+            self.instance,
+            mut filter,
+            self.desc.software
+        );
+        self.physical = found.physical;
+        self.family = found.family;
+        self.limits = found.limits;
+        self.table.getPhysicalDeviceMemoryProperties(self.physical, Raw::at(self.memProps));
+        self.features = VkFeatures::read(self.table, self.physical, self.desc.bcTextures);
+        self.createDevice(extensions);
+        self.table.getDeviceQueue(self.device, self.family, 0, Raw::at(self.scratch));
+        self.queue = Mem::qwordAt(self.scratch, 0);
+    }
+
+    /** Make the logical device: one queue, `features` and `extensions`. */
+    pub(file) fn createDevice(mut self, extensions : VkNames) : void ! PlatformError {
+        var features : VkPhysicalDeviceFeatures[] = new VkPhysicalDeviceFeatures[1];
+        features[0] = self.features.record();
+
+        Mem::putFloatOf(self.scratch, CTX_SCRATCH_PRIORITY / 4, 1.0);
+        var queue : VkDeviceQueueCreateInfo = VkInit::deviceQueueCreateInfo();
+        queue.queueFamilyIndex = self.family;
+        queue.queueCount = 1;
+        queue.pQueuePriorities = Raw::at(self.scratch + CTX_SCRATCH_PRIORITY);
+        var queues : VkDeviceQueueCreateInfo[] = new VkDeviceQueueCreateInfo[1];
+        queues[0] = queue;
+
+        var info : VkDeviceCreateInfo = VkInit::deviceCreateInfo();
+        info.queueCreateInfoCount = 1;
+        info.pQueueCreateInfos = VkAddr::deviceQueueCreateInfo(queues);
+        info.enabledExtensionCount = extensions.count;
+        info.ppEnabledExtensionNames = extensions.table();
+        info.pEnabledFeatures = VkAddr::physicalDeviceFeatures(features);
+
+        let r : i32 = self.table.createDevice(self.physical, info, Raw::at(self.scratch));
+        if (!VkErr::ok(r)) {
+            throw PlatformError(VkErr::message("vkCreateDevice", r));
+        }
+        self.device = Mem::qwordAt(self.scratch, 0);
+    }
+
+    /** The optimal-tiling features the device gives `format` (`VkFormatProperties`). */
+    pub(crate) fn formatFeatures(self, format : i32) : i32 {
+        let out : i64 = self.scratch + CTX_SCRATCH_FORMAT;
+        self.table.getPhysicalDeviceFormatProperties(self.physical, format, Raw::at(out));
+        return Mem::dwordAt(out, VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES);
+    }
+
+    /**
+     * Whether a texture of block-compressed `format` can be sampled with linear filtering:
+     * the device enabled `textureCompressionBC` and says the format has the sampled-image
+     * and linear-filter features. False when `ContextDesc.bcTextures` was off.
+     */
+    pub(crate) fn takesBc(self, format : i32) : bool {
+        if (!self.features.bcTextures) {
+            return false;
+        }
+        let need : i32 = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+            | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        return (self.formatFeatures(format) & need) == need;
+    }
+
+    /** The `propertyFlags` of memory type `i`. */
+    pub(crate) fn typeFlags(self, i : i32) : i32 {
+        return Mem::dwordAt(
+            self.memProps,
+            VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPES + (i as i64) * VKO_MEMORY_TYPE_BYTES
+                + VKO_MEMORY_TYPE_PROPERTY_FLAGS
+        );
+    }
+
+    /** How many memory types the device has. */
+    pub(crate) fn memoryTypeCount(self) : i32 {
+        return Mem::dwordAt(self.memProps, VKO_PHYSICAL_DEVICE_MEMORY_PROPERTIES_MEMORY_TYPE_COUNT);
+    }
+
+    /**
+     * Wait for the device to go idle; every object made from it may then be destroyed.
+     * The driver's answer: `VK_ERROR_DEVICE_LOST` is the caller's to act on.
+     */
+    pub(crate) fn waitIdle(self) : i32 {
+        if (self.device == 0) {
+            return VK_SUCCESS;
+        }
+        return self.table.deviceWaitIdle(self.device);
+    }
+
+    /** Destroy the device; a second call does nothing. */
+    pub(crate) fn closeDevice(mut self) : void {
+        if (self.device == 0) {
+            return;
+        }
+        self.table.deviceWaitIdle(self.device);
+        self.table.destroyDevice(self.device);
+        self.device = 0;
+        self.queue = 0;
+    }
+
+    /** Destroy the device if there is one, then the instance, and free the blocks. */
+    pub(crate) fn close(mut self) : void {
+        self.closeDevice();
+        if (self.instance != 0 && self.table.canDestroyInstance()) {
+            self.table.destroyInstance(self.instance);
+        }
+        // An instance without its destroy command is the loader's to reclaim at exit.
+        self.instance = 0;
+        Mem::release(self.scratch);
+        Mem::release(self.memProps);
+        self.scratch = 0;
+        self.memProps = 0;
+    }
+}

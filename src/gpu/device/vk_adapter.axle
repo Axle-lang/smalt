@@ -1,0 +1,190 @@
+// vk_adapter — which GPU, and which of its queues.
+//
+// The physical device chosen is the highest-ranked one with a queue family that will do:
+// discrete GPU, then integrated, then anything else. A Vulkan that runs on the CPU is a
+// way to run this code path, not a GPU: it is skipped unless the program asked for it.
+//
+// What a queue family must be able to do is a `QueueFilter`'s to say. This file asks
+// only that; it does not know what a window is. `gpu::present` answers "can draw, and can
+// present to this surface" — asked of the surface, not assumed, because a laptop's second
+// GPU often cannot show a window. A device with no window takes `WorkQueue`.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_limits::VkLimits;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT};
+use crate::sys::vk::vk_out::{
+    VKO_QUEUE_FAMILY_PROPERTIES_BYTES, VKO_QUEUE_FAMILY_PROPERTIES_QUEUE_FLAGS
+};
+use crate::sys::vk::vk_table::VkTable;
+
+/** Physical devices considered, at most. */
+const ADAPTER_MAX_DEVICES : i32 = 32;
+
+/** Queue families read from a device, at most. */
+const ADAPTER_MAX_FAMILIES : i32 = 32;
+
+/** Decides which queue families will do. */
+pub(crate) trait QueueFilter {
+    /**
+     * How well family `family` of `physical`, whose `VkQueueFlags` are `flags`, will do:
+     * 0 not at all, and the highest number is taken.
+     */
+    fn score(mut self, physical : i64, family : i32, flags : i32) : i32;
+
+    /** Why no device was good enough, for the error that says so. */
+    fn refusal(self) : string;
+}
+
+/** The filter of a device with no window: a queue that computes, and draws if it can. */
+pub(crate) class WorkQueue : QueueFilter {
+    /** The one there is. */
+    constructor() {}
+
+    /** 2 for a queue that draws and computes, 1 for one that only computes. */
+    pub(crate) fn score(mut self, physical : i64, family : i32, flags : i32) : i32 {
+        if ((flags & VK_QUEUE_COMPUTE_BIT) == 0) {
+            return 0;
+        }
+        if ((flags & VK_QUEUE_GRAPHICS_BIT) != 0) {
+            return 2;
+        }
+        return 1;
+    }
+
+    /** No GPU at all, in practice: every one has a queue that computes. */
+    pub(crate) fn refusal(self) : string {
+        return "vulkan: no GPU was found (a software Vulkan is ignored unless it is asked for)";
+    }
+}
+
+/** A physical device and the queue family to take from it. */
+pub(crate) struct VkAdapter {
+    /** `VkPhysicalDevice`; 0 when none would do. */
+    pub physical : i64 = 0;
+
+    /** The queue family; -1 when none would do. */
+    pub family : i32 = -1;
+
+    /** What the device is. */
+    pub limits : VkLimits;
+
+    /** The adapter that names nothing. */
+    pub(crate) static fn none() : VkAdapter {
+        return VkAdapter { physical: 0, family: -1, limits: VkLimits { kind: 0 } };
+    }
+
+    /** The best device of `instance` that `filter` takes; `software` admits a CPU one. */
+    pub(crate) static fn pick(
+        table : VkTable,
+        instance : i64,
+        mut filter : QueueFilter,
+        software : bool
+    ) : VkAdapter ! PlatformError {
+        let devices : i64[] = VkAdapter::devicesOf(table, instance);
+        var best : VkAdapter = VkAdapter::none();
+        for (i of 0..devices.length) {
+            let one : VkAdapter = VkAdapter::consider(table, devices[i], mut filter, software);
+            if (one.beats(best)) {
+                best = one;
+            }
+        }
+        if (best.isNone()) {
+            throw PlatformError(filter.refusal());
+        }
+        return best;
+    }
+
+    /** Every `VkPhysicalDevice` of `instance`; at least one. */
+    pub(file) static fn devicesOf(table : VkTable, instance : i64) : i64[] ! PlatformError {
+        let block : i64 = Mem::takeZeroed((ADAPTER_MAX_DEVICES as i64) * 8 + 8);
+        if (block == 0) {
+            throw PlatformError("vulkan: out of memory listing the physical devices");
+        }
+        defer Mem::release(block);
+        // The count, in and out, sits after the handles; VK_INCOMPLETE still lists good ones.
+        let countAt : i64 = block + (ADAPTER_MAX_DEVICES as i64) * 8;
+        Mem::putDword(countAt, 0, ADAPTER_MAX_DEVICES);
+        let r : i32 = table.enumeratePhysicalDevices(instance, Raw::at(countAt), Raw::at(block));
+        if (!VkErr::ok(r)) {
+            throw PlatformError(VkErr::message("vkEnumeratePhysicalDevices", r));
+        }
+        let n : i64 = Mem::dwordAt(countAt, 0).min(ADAPTER_MAX_DEVICES) as i64;
+        if (n <= 0) {
+            throw PlatformError("vulkan: the loader reports no physical device");
+        }
+        let devices : i64[] = new i64[n];
+        for (i of 0..n) {
+            devices[i] = Mem::qwordOf(block, i);
+        }
+        return devices;
+    }
+
+    /** Whether this names nothing. */
+    pub(file) fn isNone(self) : bool {
+        return self.family < 0;
+    }
+
+    /** Whether this is a better choice than `other`; between equals, the first found stays. */
+    pub(file) fn beats(self, other : VkAdapter) : bool {
+        if (self.isNone()) {
+            return false;
+        }
+        return other.isNone() || self.limits.rank() > other.limits.rank();
+    }
+
+    /** `physical` with its best queue family, or `none()` when it will not do. */
+    pub(file) static fn consider(
+        table : VkTable,
+        physical : i64,
+        mut filter : QueueFilter,
+        software : bool
+    ) : VkAdapter ! PlatformError {
+        if (physical == 0) {
+            return VkAdapter::none();
+        }
+        let family : i32 = VkAdapter::familyOf(table, physical, mut filter);
+        if (family < 0) {
+            return VkAdapter::none();
+        }
+        let limits : VkLimits = VkLimits::read(table, physical);
+        if (limits.isSoftware() && !software) {
+            return VkAdapter::none();
+        }
+        return VkAdapter { physical: physical, family: family, limits: limits };
+    }
+
+    /** The queue family of `physical` that `filter` scores highest, or -1. */
+    pub(file) static fn familyOf(
+        table : VkTable,
+        physical : i64,
+        mut filter : QueueFilter
+    ) : i32 ! PlatformError {
+        let bytes : i64 = (ADAPTER_MAX_FAMILIES as i64) * VKO_QUEUE_FAMILY_PROPERTIES_BYTES;
+        let props : i64 = Mem::takeZeroed(bytes + 8);
+        if (props == 0) {
+            throw PlatformError("vulkan: out of memory listing the queue families");
+        }
+        defer Mem::release(props);
+        let countAt : i64 = props + bytes;
+        Mem::putDword(countAt, 0, ADAPTER_MAX_FAMILIES);
+        table.getPhysicalDeviceQueueFamilyProperties(physical, Raw::at(countAt), Raw::at(props));
+        var found : i32 = -1;
+        var best : i32 = 0;
+        for (i of 0..Mem::dwordAt(countAt, 0).min(ADAPTER_MAX_FAMILIES)) {
+            let flags : i32 = Mem::dwordAt(
+                props,
+                (i as i64) * VKO_QUEUE_FAMILY_PROPERTIES_BYTES
+                    + VKO_QUEUE_FAMILY_PROPERTIES_QUEUE_FLAGS
+            );
+            let score : i32 = filter.score(physical, i, flags);
+            if (score > best) {
+                best = score;
+                found = i;
+            }
+        }
+        return found;
+    }
+}

@@ -1,0 +1,94 @@
+// vk_names — a list of C strings, in the shape Vulkan takes one.
+//
+// Extensions and layers are named by a `const char* const*` and a count. An Axle `string`
+// is not a `const char *`, so each name is copied, NUL-terminated, into one block, whose
+// first part is the table of pointers to them:
+//
+//     0            the pointer table, `VkNames::MAX` slots of 8 bytes
+//     TABLE_BYTES  the names, one every `VkNames::NAME_BYTES`
+//
+// The list must outlive the call its address is handed to.
+
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+
+/** Names a list holds. */
+const NAMES_MAX : i32 = 16;
+
+/** Bytes each name has, its NUL included. Vulkan's own limit on a name is 256. */
+const NAMES_STRIDE : i64 = 256;
+
+/** Bytes in the pointer table. */
+const NAMES_TABLE_BYTES : i64 = 128;
+
+/** A list of extension or layer names. */
+pub(crate) class VkNames {
+    /** How many names were added. */
+    pub(crate) count : i32 = 0;
+
+    /**
+     * Whether a name could not be added. Looked at once by whoever hands the list to the
+     * driver, so that a list short of a name is refused rather than used.
+     */
+    pub(crate) incomplete : bool = false;
+
+    /** The block; 0 when it could not be had, and then nothing is ever added. */
+    base : i64 = 0;
+
+    /** An empty list. */
+    constructor() {
+        self.base = Mem::takeZeroed(NAMES_TABLE_BYTES + (NAMES_MAX as i64) * NAMES_STRIDE);
+    }
+
+    /** Add `name`; false, and `incomplete`, when the list is full or has no memory. */
+    pub(crate) fn add(mut self, name : string) : bool {
+        if (self.base == 0 || self.count >= NAMES_MAX) {
+            self.incomplete = true;
+            return false;
+        }
+        let at : i64 = NAMES_TABLE_BYTES + (self.count as i64) * NAMES_STRIDE;
+        let n : i32 = Mem::internString(self.base, at, name, (NAMES_STRIDE as i32) - 1);
+        Mem::putByte(self.base, at + (n as i64), 0);
+        Mem::putQwordOf(self.base, self.count as i64, self.base + at);
+        self.count += 1;
+        return true;
+    }
+
+    /** Take the last name added back out. */
+    pub(crate) fn dropLast(mut self) : void {
+        if (self.count > 0) {
+            self.count -= 1;
+        }
+    }
+
+    /** The address of name `i`, NUL-terminated. */
+    pub(crate) fn nameAt(self, i : i32) : i64 {
+        return self.base + NAMES_TABLE_BYTES + (i as i64) * NAMES_STRIDE;
+    }
+
+    /** The pointer table: `ppEnabledExtensionNames`, `ppEnabledLayerNames`. */
+    pub(crate) fn table(self) : ptr {
+        return Raw::at(self.base);
+    }
+
+    /** Whether the NUL-terminated strings at `a` and `b` are equal, over at most a name's bytes. */
+    pub(crate) static fn same(a : i64, b : i64) : bool {
+        for (i of 0..NAMES_STRIDE) {
+            let x : i32 = Mem::byteAt(a, i);
+            if (x != Mem::byteAt(b, i)) {
+                return false;
+            }
+            if (x == 0) {
+                return true;
+            }
+        }
+        return true;
+    }
+
+    /** Free the block. */
+    pub(crate) fn close(mut self) : void {
+        Mem::release(self.base);
+        self.base = 0;
+        self.count = 0;
+    }
+}

@@ -19,7 +19,10 @@
 //   gpu      the renderer a program draws 3-D through: scenes, handles, meshes
 //            built for a GPU, and two backends behind one contract — Vulkan, and
 //            the software rasteriser as the fallback. Above render/ and video/,
-//            below nothing; the Vulkan ABI it speaks is `sys/vk`
+//            below nothing; the Vulkan ABI it speaks is `sys/vk`. Inside it,
+//            `gpu/device` is the GPU with no window (it imports neither video/ nor
+//            render/), `gpu/present` puts what it draws on one, and `gpu/vk` is the
+//            renderer's backend, built on both
 //
 // NOT ONE `use` BELOW NAMES AN OPERATING SYSTEM, and that is the point.
 // A module path resolves to `<path>.axle` when there is one
@@ -42,9 +45,12 @@ use crate::core::{error, init, timer, pool, event, keyboard, mouse, pump};
 use crate::gpu::{backend, renderer};
 use crate::gpu::{handle, light, image, bc_image, bc_decode, mesh_builder, scene, shader};
 use crate::gpu::soft::backend_soft;
-use crate::gpu::vk::{spirv, vk_error, vk_frame, vk_context, vk_heap, vk_mem, vk_graveyard};
-use crate::gpu::vk::{vk_backend, vk_check};
-use crate::gpu::vk::{vk_cmd, vk_pipelines, vk_textures, vk_meshes, vk_swapchain, vk_overlay};
+use crate::gpu::device::{vk_error, vk_names, vk_limits, vk_features, vk_instance, vk_adapter};
+use crate::gpu::device::{vk_context, vk_heap, vk_mem, vk_cmd, vk_submissions, vk_graveyard};
+use crate::gpu::device::{heap_ranges, heap_check};
+use crate::gpu::present::{vk_surface, vk_surface_query, vk_semaphore_rest, vk_swapchain};
+use crate::gpu::vk::{spirv, vk_frame, vk_frame_slots, vk_backend, vk_check};
+use crate::gpu::vk::{vk_pipelines, vk_textures, vk_meshes, vk_overlay};
 use crate::gpu::vk::{vk_targets, vk_shaders, vk_uploads, vk_readback, vk_msaa};
 use crate::io::{file, fmt, bmp, folder, sys_dir};
 use crate::kernel::{raw, blob, mem, store, codec};
@@ -56,7 +62,8 @@ use crate::render::{device, vertex, texture, mesh, camera, frame, glyphs, text, 
 use crate::render::soft::{shade, raster};
 use crate::render::soft::{target, present, device_soft};
 use crate::sys::dib;
-use crate::sys::vk::{vk_const, vk_types, vk_out, vk_table, vk_layout_check};
+use crate::sys::vk::{vk_const, vk_types, vk_out, vk_addr, vk_table, vk_present_table};
+use crate::sys::vk::vk_layout_check;
 use crate::video::{
     window, display, cursor, cursor_art, scancode_set1, sys_window, sys_drain, sys_cursor,
     sys_clipboard, sys_vk_surface

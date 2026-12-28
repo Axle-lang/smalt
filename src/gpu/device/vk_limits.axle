@@ -1,0 +1,106 @@
+// vk_limits — the numbers of a physical device the rest of the GPU layer asks for.
+//
+// `VkPhysicalDeviceProperties` is an 824-byte record Axle does not declare: it is read
+// once, at the offsets `sys/vk/vk_out` measured, into this struct.
+
+use crate::core::error::PlatformError;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_PHYSICAL_DEVICE_TYPE_CPU, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+};
+use crate::sys::vk::vk_out::{
+    VKO_PHYSICAL_DEVICE_PROPERTIES_BYTES, VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_TYPE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_COLOR_SAMPLE_COUNTS,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION2D,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PUSH_CONSTANTS_SIZE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_SAMPLER_ANISOTROPY
+};
+use crate::sys::vk::vk_table::VkTable;
+
+/** What a physical device is and how much of each thing it takes. */
+pub(crate) struct VkLimits {
+    /** The `VkPhysicalDeviceType`. */
+    pub kind : i32 = 0;
+
+    /** `maxSamplerAnisotropy`. */
+    pub maxAniso : f64 = 1.0;
+
+    /** `framebufferColorSampleCounts`: a bit per sample count (1, 2, 4, 8 ...) it can draw into. */
+    pub colorSamples : i32 = 1;
+
+    /** `framebufferDepthSampleCounts`, the same for a depth attachment. */
+    pub depthSamples : i32 = 1;
+
+    /** `maxImageDimension2D`: the widest or tallest texture it takes. */
+    pub maxImage2D : i32 = 4096;
+
+    /** `maxPushConstantsSize`, in bytes. */
+    pub maxPushBytes : i32 = 128;
+
+    /** The limits of `physical`. */
+    pub(crate) static fn read(table : VkTable, physical : i64) : VkLimits ! PlatformError {
+        let props : i64 = Mem::takeZeroed(VKO_PHYSICAL_DEVICE_PROPERTIES_BYTES);
+        if (props == 0) {
+            throw PlatformError("vulkan: out of memory reading the device limits");
+        }
+        defer Mem::release(props);
+        table.getPhysicalDeviceProperties(physical, Raw::at(props));
+        return VkLimits {
+            kind: Mem::dwordAt(props, VKO_PHYSICAL_DEVICE_PROPERTIES_DEVICE_TYPE),
+            maxAniso: Mem::floatOf(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_SAMPLER_ANISOTROPY / 4
+            ),
+            colorSamples: Mem::dwordAt(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_COLOR_SAMPLE_COUNTS
+            ),
+            depthSamples: Mem::dwordAt(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_FRAMEBUFFER_DEPTH_SAMPLE_COUNTS
+            ),
+            // 4096 is the least every Vulkan device guarantees; a lower answer is a broken one.
+            maxImage2D: Mem::dwordAt(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION2D
+            ).max(4096),
+            maxPushBytes: Mem::dwordAt(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PUSH_CONSTANTS_SIZE
+            ),
+        };
+    }
+
+    /** How the kind ranks when a device is chosen: discrete, integrated, everything else. */
+    pub(crate) fn rank(self) : i32 {
+        if (self.kind == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+            return 3;
+        }
+        if (self.kind == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+            return 2;
+        }
+        return 1;
+    }
+
+    /** Whether the device is a Vulkan that runs on the CPU. */
+    pub(crate) fn isSoftware(self) : bool {
+        return self.kind == VK_PHYSICAL_DEVICE_TYPE_CPU;
+    }
+
+    /** The kind, in words. */
+    pub(crate) fn describe(self) : string {
+        if (self.kind == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+            return "vulkan: discrete GPU";
+        }
+        if (self.kind == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+            return "vulkan: integrated GPU";
+        }
+        if (self.kind == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+            return "vulkan: software device";
+        }
+        return "vulkan: GPU";
+    }
+}

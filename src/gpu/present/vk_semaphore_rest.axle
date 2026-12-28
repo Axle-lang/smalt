@@ -1,0 +1,60 @@
+// vk_semaphore_rest — semaphores a present may still be waiting on.
+//
+// A present waits on a semaphore, and no fence covers a present in Vulkan 1.0: neither a
+// finished submission nor an idle device proves the presentation engine is done with it.
+// What every implementation leaves in practice is time, so a semaphore whose swapchain is
+// replaced rests here until enough *frames* have gone by. Frames, not submissions: a
+// program that computes on the same device can submit a hundred times between two presents.
+
+use crate::gpu::device::vk_context::VkContext;
+
+/** Semaphores that can rest at once: several swapchains' worth. */
+const REST_MAX : i32 = 128;
+
+/** Semaphores waiting for frames to go by. */
+pub(crate) class VkSemaphoreRest {
+    handles : i64[];
+    until   : i64[];
+    count   : i32 = 0;
+
+    /** None resting. */
+    constructor() {
+        self.handles = new i64[REST_MAX as i64];
+        self.until = new i64[REST_MAX as i64];
+    }
+
+    /** Keep `semaphore` until frame `frame`; false when full, and the caller keeps it. */
+    pub(crate) fn add(mut self, semaphore : i64, frame : i64) : bool {
+        if (self.count >= REST_MAX) {
+            return false;
+        }
+        self.handles[self.count as i64] = semaphore;
+        self.until[self.count as i64] = frame;
+        self.count += 1;
+        return true;
+    }
+
+    /** Destroy those whose frame has come. */
+    pub(crate) fn sweep(mut self, ctx : VkContext, frame : i64) : void {
+        var kept : i32 = 0;
+        for (i of 0..self.count) {
+            let k : i64 = i as i64;
+            if (self.until[k] <= frame) {
+                ctx.table.destroySemaphore(ctx.device, self.handles[k]);
+            } else {
+                self.handles[kept as i64] = self.handles[k];
+                self.until[kept as i64] = self.until[k];
+                kept += 1;
+            }
+        }
+        self.count = kept;
+    }
+
+    /** Destroy them all: teardown, on an idle device. */
+    pub(crate) fn flush(mut self, ctx : VkContext) : void {
+        for (i of 0..self.count) {
+            ctx.table.destroySemaphore(ctx.device, self.handles[i as i64]);
+        }
+        self.count = 0;
+    }
+}

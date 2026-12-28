@@ -28,10 +28,10 @@
 // Slot numbers are the backend's; `Renderer` hides them behind generation-checked handles.
 
 use crate::gpu::mesh_builder::MeshBuilder;
-use crate::gpu::vk::vk_context::VkContext;
-use crate::gpu::vk::vk_graveyard::VkGraveyard;
-use crate::gpu::vk::vk_heap::GpuHeap;
-use crate::gpu::vk::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::kernel::mem::Mem;
 use crate::sys::vk::vk_const::{
     VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_INDEX_TYPE_UINT16,
@@ -199,15 +199,15 @@ pub(crate) class VkMeshes {
     }
 
     /** Bury the buffer pair of `slot`. The caller has checked the graveyard has room for two. */
-    pub(file) fn buryPair(self, mut grave : VkGraveyard, slot : i32, frame : i64) : void {
-        grave.buryBuffer(self.vbufs[slot as i64], frame);
-        grave.buryBuffer(self.ibufs[slot as i64], frame);
+    pub(file) fn buryPair(self, mut grave : VkGraveyard, slot : i32, serial : i64) : void {
+        grave.buryBuffer(self.vbufs[slot as i64], serial);
+        grave.buryBuffer(self.ibufs[slot as i64], serial);
     }
 
     /**
      * Replace the geometry in `slot`; whether it was.
      *
-     * The old buffers are buried at `frame` (see the module header). False when the
+     * The old buffers are buried at `serial` (see the module header). False when the
      * slot is not live, the mesh is empty, memory is out, or the graveyard is full —
      * in every case the old geometry is untouched.
      */
@@ -218,7 +218,7 @@ pub(crate) class VkMeshes {
         mut grave : VkGraveyard,
         slot : i32,
         mesh : MeshBuilder,
-        frame : i64
+        serial : i64
     ) : bool {
         if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0 || mesh.isEmpty()) {
             return false;
@@ -230,20 +230,20 @@ pub(crate) class VkMeshes {
         if (vb.isNone()) {
             return false;
         }
-        self.buryPair(mut grave, slot, frame);
+        self.buryPair(mut grave, slot, serial);
         self.adopt(slot, vb, ib, mesh);
         return true;
     }
 
     /** Release mesh `slot` once no frame in flight can be drawing it; false when the graveyard is full. */
-    pub(crate) fn destroy(mut self, mut grave : VkGraveyard, slot : i32, frame : i64) : bool {
+    pub(crate) fn destroy(mut self, mut grave : VkGraveyard, slot : i32, serial : i64) : bool {
         if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
             return true;
         }
         if (!grave.hasRoom(2)) {
             return false;
         }
-        self.buryPair(mut grave, slot, frame);
+        self.buryPair(mut grave, slot, serial);
         self.live[slot as i64] = 0;
         return true;
     }

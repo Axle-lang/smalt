@@ -20,6 +20,7 @@
 // (`doc/GPU.md` says how) — Axle has no SPIR-V compiler to ask.
 use calx::Mat4d;
 
+use crate::gpu::device::heap_check::HeapCheck;
 use crate::gpu::image::Image;
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
@@ -162,6 +163,15 @@ pub class GpuCheck {
             return 5;
         }
         return 0;
+    }
+
+    /**
+     * 0 when `steps` random allocations and releases, from `seed`, keep every invariant
+     * of the memory sub-allocator's free list; else which one broke (`heap_check`).
+     */
+    pub static fn heapRanges(seed : i32, steps : i32) : i32 {
+        let check = new HeapCheck(seed);
+        return check.run(steps);
     }
 
     /** The matrix that turns OpenGL clip space into Vulkan's: Y flipped, depth [-1, 1] to [0, 1]. */

@@ -20,21 +20,25 @@
 //     coherent, and preferably *not* device-local, so a texture upload or the overlay's
 //     per-frame staging does not eat the small BAR heap the meshes rely on. Any
 //     host-visible coherent type when that is all there is (an integrated GPU).
+//   * **Readback** — written by the GPU, read by the CPU: host-visible, coherent and
+//     *cached*. Uncached memory is written fast and read one slow word at a time, so the
+//     type every other mapped buffer takes is the wrong one here. Plain coherent memory
+//     when no cached type is coherent.
 //   * **Device** — written only by the GPU: `DEVICE_LOCAL`, or whatever the driver
 //     allows if it has no such type. Images are always this.
 //
 // Everything here is destroyed *immediately*. A resource a frame in flight may still
 // be reading goes through `VkGraveyard` instead, which calls these once it is safe.
 
-use crate::gpu::vk::vk_context::{CTX_SCRATCH_REQUIREMENTS, VkContext};
-use crate::gpu::vk::vk_error::VkErr;
-use crate::gpu::vk::vk_heap::{GpuHeap, HeapAlloc};
+use crate::gpu::device::vk_context::{CTX_SCRATCH_REQUIREMENTS, VkContext};
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_heap::{GpuHeap, HeapAlloc};
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
     VK_COMPONENT_SWIZZLE_IDENTITY, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
-    VK_IMAGE_TYPE_2D, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE
+    VK_IMAGE_TYPE_2D, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE
 };
 use crate::sys::vk::vk_out::{
     VKO_MEMORY_REQUIREMENTS_ALIGNMENT, VKO_MEMORY_REQUIREMENTS_MEMORY_TYPE_BITS,
@@ -44,6 +48,9 @@ use crate::sys::vk::vk_types::{
     VkBufferCreateInfo, VkComponentMapping, VkExtent3D, VkImageCreateInfo, VkImageSubresourceRange,
     VkImageViewCreateInfo, VkInit
 };
+
+/** Memory the CPU can write or read through, with no flush ever owed. */
+const VKM_MAPPED : i32 = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
 /** What a buffer is for, which decides the memory behind it (see the module header). */
 pub(crate) enum MemUse as i8 {
@@ -55,6 +62,9 @@ pub(crate) enum MemUse as i8 {
 
     /** Written by the CPU, read once by a copy: mapped, kept out of device-local memory if it can be. */
     Staging = 2,
+
+    /** Written by the GPU, read by the CPU: mapped, cached if it can be. */
+    Readback = 3,
 }
 
 /** A buffer and the piece of memory behind it. */
@@ -108,8 +118,7 @@ pub(crate) class VkMem {
     /**
      * A buffer of `size` bytes for `usage`, in the memory `kind` calls for.
      *
-     * `Stream` and `Staging` buffers are mapped and coherent (see the module header);
-     * `Device` ones are not mapped. `GpuBuffer::none()` when the driver, the heap or
+     * Every kind but `Device` is mapped and coherent (see the module header). `GpuBuffer::none()` when the driver, the heap or
      * the address space is out.
      */
     pub(crate) static fn makeBuffer(
@@ -137,34 +146,7 @@ pub(crate) class VkMem {
         let align : i64 = Mem::qwordAt(req, VKO_MEMORY_REQUIREMENTS_ALIGNMENT);
         let bits : i32 = Mem::dwordAt(req, VKO_MEMORY_REQUIREMENTS_MEMORY_TYPE_BITS);
 
-        var alloc : HeapAlloc = HeapAlloc::none();
-        if (kind == MemUse::Device) {
-            var local : i32 = heap.pick(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-            if (local < 0) {
-                local = heap.pick(bits, 0, 0);
-            }
-            if (local >= 0) {
-                alloc = heap.alloc(ctx, local, 1, need, align);
-            }
-        } else {
-            let both : i32 = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-                | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            var first : i32 = -1;
-            if (kind == MemUse::Stream) {
-                first = heap.pick(bits, both | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-            } else {
-                first = heap.pick(bits, both, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            }
-            if (first >= 0) {
-                alloc = heap.alloc(ctx, first, 1, need, align);
-            }
-            if (alloc.isNone()) {
-                let plain : i32 = heap.pick(bits, both, 0);
-                if (plain >= 0 && plain != first) {
-                    alloc = heap.alloc(ctx, plain, 1, need, align);
-                }
-            }
-        }
+        let alloc : HeapAlloc = VkMem::bufferMemory(ctx, mut heap, kind, bits, need, align);
         if (alloc.isNone()) {
             ctx.table.destroyBuffer(ctx.device, buffer);
             return GpuBuffer::none();
@@ -181,6 +163,54 @@ pub(crate) class VkMem {
             return GpuBuffer::none();
         }
         return GpuBuffer { buffer: buffer, alloc: alloc, size: size };
+    }
+
+    /** Memory of a type in `bits` for a buffer of `kind`; none when there is none left. */
+    pub(file) static fn bufferMemory(
+        ctx : VkContext,
+        mut heap : GpuHeap,
+        kind : MemUse,
+        bits : i32,
+        need : i64,
+        align : i64
+    ) : HeapAlloc {
+        let first : i32 = VkMem::firstType(heap, kind, bits);
+        var alloc : HeapAlloc = HeapAlloc::none();
+        if (first >= 0) {
+            alloc = heap.alloc(ctx, first, 1, need, align);
+        }
+        if (!alloc.isNone() || kind == MemUse::Device) {
+            return alloc;
+        }
+        // The kind it prefers is missing or exhausted: any mapped coherent memory will do.
+        let plain : i32 = heap.pick(bits, VKM_MAPPED, 0);
+        if (plain >= 0 && plain != first) {
+            alloc = heap.alloc(ctx, plain, 1, need, align);
+        }
+        return alloc;
+    }
+
+    /** The memory type in `bits` a buffer of `kind` prefers, or -1. */
+    pub(file) static fn firstType(heap : GpuHeap, kind : MemUse, bits : i32) : i32 {
+        if (kind == MemUse::Stream) {
+            return heap.pick(bits, VKM_MAPPED | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        }
+        if (kind == MemUse::Staging) {
+            return heap.pick(bits, VKM_MAPPED, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        }
+        if (kind == MemUse::Readback) {
+            return heap.pick(bits, VKM_MAPPED | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
+        }
+        return VkMem::localType(heap, bits);
+    }
+
+    /** The device-local memory type in `bits`, or any the driver allows if it has none. */
+    pub(file) static fn localType(heap : GpuHeap, bits : i32) : i32 {
+        let local : i32 = heap.pick(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        if (local >= 0) {
+            return local;
+        }
+        return heap.pick(bits, 0, 0);
     }
 
     /** The `VkDeviceMemory` an allocation lives in. */
@@ -246,41 +276,41 @@ pub(crate) class VkMem {
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        var r : i32 = ctx.table.createImage(ctx.device, info, Raw::at(ctx.scratch));
+        let r : i32 = ctx.table.createImage(ctx.device, info, Raw::at(ctx.scratch));
         if (!VkErr::ok(r)) {
             return GpuImage::none();
         }
         let image : i64 = Mem::qwordAt(ctx.scratch, 0);
+        let alloc : HeapAlloc = VkMem::bindImage(ctx, mut heap, image);
+        if (alloc.isNone()) {
+            ctx.table.destroyImage(ctx.device, image);
+            return GpuImage::none();
+        }
+        return GpuImage { image: image, alloc: alloc };
+    }
+
+    /** Device-local memory for `image`, bound to it; none, and nothing kept, on failure. */
+    pub(file) static fn bindImage(ctx : VkContext, mut heap : GpuHeap, image : i64) : HeapAlloc {
         let req : i64 = ctx.scratch + CTX_SCRATCH_REQUIREMENTS;
         ctx.table.getImageMemoryRequirements(ctx.device, image, Raw::at(req));
         let need : i64 = Mem::qwordAt(req, VKO_MEMORY_REQUIREMENTS_SIZE);
         let align : i64 = Mem::qwordAt(req, VKO_MEMORY_REQUIREMENTS_ALIGNMENT);
         let bits : i32 = Mem::dwordAt(req, VKO_MEMORY_REQUIREMENTS_MEMORY_TYPE_BITS);
-
-        var local : i32 = heap.pick(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
-        if (local < 0) {
-            local = heap.pick(bits, 0, 0);
-        }
-        var alloc : HeapAlloc = HeapAlloc::none();
-        if (local >= 0) {
-            alloc = heap.alloc(ctx, local, 0, need, align);
-        }
+        let alloc : HeapAlloc = heap.alloc(ctx, VkMem::localType(heap, bits), 0, need, align);
         if (alloc.isNone()) {
-            ctx.table.destroyImage(ctx.device, image);
-            return GpuImage::none();
+            return alloc;
         }
-        r = ctx.table.bindImageMemory(
+        let r : i32 = ctx.table.bindImageMemory(
             ctx.device,
             image,
             VkMem::memoryOf(heap, alloc),
             alloc.offset
         );
         if (!VkErr::ok(r)) {
-            ctx.table.destroyImage(ctx.device, image);
             heap.release(ctx, alloc);
-            return GpuImage::none();
+            return HeapAlloc::none();
         }
-        return GpuImage { image: image, alloc: alloc };
+        return alloc;
     }
 
     /** Destroy an image and give its memory back. Only when no submitted work can still read it. */

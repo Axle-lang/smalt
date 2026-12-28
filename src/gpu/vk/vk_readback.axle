@@ -19,10 +19,10 @@
 //                                              the host by itself)
 
 use crate::gpu::backend::FramePixels;
-use crate::gpu::vk::vk_cmd::VkCmd;
-use crate::gpu::vk::vk_context::VkContext;
-use crate::gpu::vk::vk_heap::GpuHeap;
-use crate::gpu::vk::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::kernel::mem::Mem;
 use crate::sys::vk::vk_const::{
     VK_ACCESS_HOST_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -31,7 +31,7 @@ use crate::sys::vk::vk_const::{
     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
     VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
 };
-use crate::sys::vk::vk_table::VkAddr;
+use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{VkBufferImageCopy, VkExtent3D, VkImageSubresourceLayers, VkOffset3D};
 
 /** The image a frame was drawn into, its size and its format. */
@@ -105,7 +105,7 @@ pub(crate) class VkReadback {
                 mut heap,
                 bytes,
                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                MemUse::Staging
+                MemUse::Readback
             );
             self.bufferBytes = 0;
             if (self.buffer.isNone() || self.buffer.mapped() == 0) {
