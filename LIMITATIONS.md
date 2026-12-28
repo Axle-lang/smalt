@@ -28,19 +28,15 @@ already in the source; follow the reference and you will find it.
 There is one, and it is Vulkan 1.0. [`doc/GPU.md`](doc/GPU.md) is the design; this is the
 account of what it does not do.
 
-**It builds and runs on Windows.** With axle 0.24.0 every example builds there. The runs that
-follow were made with an earlier compiler (0.22) and have not been repeated since the move to
-0.24: `examples/gpu_check` passed, and `gpu_cube --gpu --smoke` (and `--software --smoke`) drew,
-released and re-uploaded while frames were in flight, read a frame back, and tore down — on a
-discrete GPU. The built-in
-path ran once under the Khronos validation layer with synchronization checks without one
-message; the program shaders, passes, texture updates and read-back (`examples/gpu_shaders`,
-which checks the pixels it reads back) have not been run under it. Not established: that the
-built-in shading's picture is right (its pixels are read back, not asserted), that the committed
-SPIR-V is what the GLSL compiles to (`tools/build_shaders.sh` regenerates it), the sub-allocator
-under random traffic, a Vulkan run on Linux, and X11 / Wayland surface creation, which has never
-executed (the records' layouts are checked). The X11 port type-checks with 0.24.0
-(`axle check --deep --target x86_64-unknown-linux-gnu`, §1.4b); the statement that its headless checks pass on Linux dates from 0.22 and has not been repeated.
+**It runs on Windows on a GPU, and on Linux on a software one.** With axle 0.25.0, on Windows,
+`gpu_cube --smoke`, `gpu_shaders` and `bc_check` run on one AMD discrete GPU under the Khronos
+validation layer, synchronization checks included, without one message. The first two do the same
+on Linux through X11, on lavapipe, a Vulkan that runs on the CPU; CI repeats that on every push
+(`tools/vulkan_check.sh`). Not established: any NVIDIA or Intel driver, or a real GPU on Linux;
+that the built-in shading's picture is right (its pixels are compared between versions, not
+against a reference); that the committed SPIR-V is what the GLSL compiles to
+(`tools/build_shaders.sh` regenerates it); and surface creation on Wayland, which has never
+executed (its record's layout is checked).
 
 What the GPU path does *not* have:
 
@@ -52,7 +48,7 @@ What the GPU path does *not* have:
 | **HDR** | The passes' targets are 16-bit float where the device has them; the window is 8-bit, and the last pass's output is clamped to it. |
 | **Mesh memory** | Host-visible and coherent, written by `memcpy`. A discrete GPU reads it across the bus unless the heap finds device-local host-visible memory (an integrated GPU, or resizable BAR). A staged upload to device-only memory is the next step for large static scenes. |
 | **Texture upload** | The first upload of a texture is synchronous — a one-shot submit and a wait — and so is any mip chain. A texture made without one can be rewritten every frame with `Renderer::updateTexture`, recorded into the next frame without waiting. |
-| **Compressed textures** | BC1, BC2 and BC3 (`Renderer::uploadCompressedTexture`, `BcImage`; see [`doc/GPU.md`](doc/GPU.md#compressed-textures)) are uploaded as they are when the device has `textureCompressionBC`, which is requested at device creation, and each format passes a sampled-image and linear-filter check. Otherwise — and on the CPU rasteriser, which keeps layer 0, level 0 only — they are decoded to RGBA8 on the CPU and the data's own mip levels are dropped (a chain is built from level 0 on a GPU). **Not supported:** BC4, BC5, BC6H and BC7; mip generation for compressed data; `updateTexture` on a native compressed texture; `SamplerDesc.cutout` (the levels are the data, and their alpha is not recomputed). Checked on one discrete GPU on Windows only, and not under the validation layer. |
+| **Compressed textures** | BC1, BC2 and BC3 (`Renderer::uploadCompressedTexture`, `BcImage`; see [`doc/GPU.md`](doc/GPU.md#compressed-textures)) are uploaded as they are when the device has `textureCompressionBC`, which is requested at device creation, and each format passes a sampled-image and linear-filter check. Otherwise — and on the CPU rasteriser, which keeps layer 0, level 0 only — they are decoded to RGBA8 on the CPU and the data's own mip levels are dropped (a chain is built from level 0 on a GPU). **Not supported:** BC4, BC5, BC6H and BC7; mip generation for compressed data; `updateTexture` on a native compressed texture; `SamplerDesc.cutout` (the levels are the data, and their alpha is not recomputed). Checked on one discrete GPU on Windows only. |
 | **Point lights** | Eight per frame, per-pixel, no shadows. |
 | **Device name** | Only the *kind* of device (discrete, integrated, software) is reported: turning the driver's C string into an Axle `string` has no precedent in this library yet. |
 | **Lost devices** | Permanent: `render` answers false from then on and `Renderer::isLost()` turns true (device lost, surface lost, or out of memory); the program drops the renderer and makes a `Backend::Software` one. No attempt to rebuild a device that was reset or removed. |
@@ -466,7 +462,7 @@ the window procedure.
 `axle check --target …` and `axle ports` verify all three ports from any
 machine. On 0.24.0 all three ports are clean (§1.4b). **The graphical paths
 were run on Windows, and on Linux only through X11 under Xvfb; the headless checks (`self_check`, `gpu_check`)
-passed on both. Those runs predate 0.24 and have not been repeated.**
+pass on both. The GPU's runs are §1.1's; the others predate 0.24 and have not been repeated.**
 
 The one addition where that gap matters is `Events::wait`:
 
@@ -484,7 +480,7 @@ Neither has been observed waking on a real event.
 ### 3.3 Held by a tool rather than by a test
 
 - `tools/check_seam.sh` — no `use` in the portable half names a port
-  directory.
+  directory, and none in `gpu/device/` reaches a window.
 - `axle ports` — every seam is implemented for every promised target,
   with the same surface. It is what caught `waitReady` existing on Win32
   and nowhere else, at the moment it was added.
@@ -493,12 +489,13 @@ Neither has been observed waking on a real event.
 
 ### 3.3b The GPU layer
 
-Held by three Axle programs and the seam script. `examples/gpu_check` is the headless self-test —
+Held by three Axle programs, the seam script and `tools/vulkan_check.sh` (§1.1). `examples/gpu_check` is the headless self-test —
 the mesh builder's vertex layout and what a vertex refuses, handles (and two tables seeded
 apart), images and their mip chains (an sRGB one averaged in linear light), scene ordering (3 000
 blended draws) and culling, the shader and draw vector a draw takes, every member of both shader
 blocks, the facts written in two places agreeing, `Mat4d::inverseChecked`, the Vulkan and surface record
-layouts, the SPIR-V modules' headers and sizes — and passes. `examples/gpu_cube --smoke` is the run
+layouts, the SPIR-V modules' headers and sizes, the memory sub-allocator's free list under random traffic —
+and passes. `examples/gpu_cube --smoke` is the run
 on a device: frames, a release and re-upload in flight, a frame read back, a double close, a
 closed renderer refusing to draw. `examples/gpu_shaders` runs a program's background, mesh
 shader, passes and texture updates, and checks the frame it reads back pixel by pixel.
