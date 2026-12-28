@@ -1,0 +1,205 @@
+// batch_uses — what each command of a batch touches, as `barrier_plan` is told it.
+//
+// The planner knows numbers and lanes; a batch names buffers, images and kernels. This is the
+// translation, and nothing is recorded here.
+
+use crate::gpu::device::barrier_plan::{Barrier, BarrierPlan, ResourceUse};
+use crate::gpu::device::bound::{ALL_MIPS, Bound, BoundKind};
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
+use crate::gpu::device::gpu_desc::BufferMemory;
+use crate::gpu::device::gpu_handles::{BufferHandle, ImageHandle};
+use crate::gpu::device::gpu_lanes::Lane;
+use crate::gpu::device::image_desc::ImageDesc;
+use crate::gpu::device::image_part::ImagePart;
+use crate::gpu::device::pipeline_table::PipelineEntry;
+use crate::gpu::device::set_writer::SetWriter;
+use crate::sys::vk::vk_const::{
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+};
+
+/** Tells the planner what commands do. */
+pub(crate) class BatchUses {
+    pub(crate) plan : BarrierPlan;
+
+    /** With a planner that has seen nothing. */
+    constructor() {
+        self.plan = new BarrierPlan();
+    }
+
+    /** Every level and layer of `image` is new, and in no layout. */
+    pub(crate) fn forget(mut self, objects : DeviceObjects, image : ImageHandle) : void {
+        let desc : ImageDesc = objects.images.descOf(image);
+        let first : i32 = objects.images.partOf(image, 0, 0);
+        for (part of first..(first + desc.mips * desc.layers)) {
+            self.plan.forget(DeviceObjects::numberOfPart(part));
+        }
+    }
+
+    /** The barrier `op` needs before it. */
+    pub(crate) fn before(
+        mut self,
+        op : BatchOp,
+        objects : DeviceObjects,
+        batch : GpuBatch
+    ) : Barrier {
+        if (op.kind == OpKind::Mark) {
+            return Barrier::none();
+        }
+        if (op.kind == OpKind::Barrier) {
+            return self.plan.explicit();
+        }
+        if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
+            self.dispatch(op, objects);
+        } else {
+            self.transfer(op, objects);
+        }
+        return self.plan.step(batch.barriers());
+    }
+
+    /** The barrier before level `mip` of `image` is made from the one before it. */
+    pub(crate) fn beforeShrink(
+        mut self,
+        objects : DeviceObjects,
+        batch : GpuBatch,
+        image : ImageHandle,
+        mip : i32
+    ) : Barrier {
+        self.level(objects, image, mip - 1, false);
+        self.level(objects, image, mip, true);
+        return self.plan.step(batch.barriers());
+    }
+
+    /** A dispatch: its counts, and what its kernel is given. */
+    pub(file) fn dispatch(mut self, op : BatchOp, objects : DeviceObjects) : void {
+        if (op.kind == OpKind::Indirect) {
+            self.buffer(objects, op.target, Lane::Indirect, false);
+        }
+        let kernel : PipelineEntry = objects.kernels.at(op.kernel);
+        for (i of 0..kernel.shape.count()) {
+            let bound : Bound = objects.bindings.at(op.bindings, i);
+            self.binding(objects, bound, Lane::Compute, kernel.writesAt(i));
+        }
+    }
+
+    /** One thing a shader in `lane` is given. */
+    pub(file) fn binding(
+        mut self,
+        objects : DeviceObjects,
+        bound : Bound,
+        lane : Lane,
+        writes : bool
+    ) : void {
+        if (bound.kind == BoundKind::Buffer) {
+            self.buffer(objects, bound.buffer, lane, writes);
+        } else {
+            self.boundImage(objects, bound, lane, writes);
+        }
+    }
+
+    /** Each level and layer of the image in `bound`. */
+    pub(file) fn boundImage(
+        mut self,
+        objects : DeviceObjects,
+        bound : Bound,
+        lane : Lane,
+        writes : bool
+    ) : void {
+        let desc : ImageDesc = objects.images.descOf(bound.image);
+        var first : i32 = bound.mip;
+        var past : i32 = bound.mip + 1;
+        if (bound.mip == ALL_MIPS) {
+            first = 0;
+            past = desc.mips;
+        }
+        for (layer of 0..desc.layers) {
+            for (mip of first..past) {
+                self.plan.add(ResourceUse {
+                    resource: BatchUses::numberOf(objects, bound.image, mip, layer),
+                    lane: lane,
+                    writes: writes,
+                    layout: SetWriter::layoutOf(bound.kind),
+                });
+            }
+        }
+    }
+
+    /** A copy, a fill or a clear: the buffers and images it reads and writes. */
+    pub(file) fn transfer(mut self, op : BatchOp, objects : DeviceObjects) : void {
+        if (!op.target.isNone()) {
+            self.buffer(objects, op.target, Lane::Transfer, true);
+        }
+        if (!op.source.isNone()) {
+            self.buffer(objects, op.source, Lane::Transfer, false);
+        }
+        if (op.kind == OpKind::ImageClear) {
+            self.everyLevel(objects, op.part.image);
+        } else if (!op.part.image.isNone()) {
+            self.copied(objects, op.part, op.kind != OpKind::ImageRead);
+        }
+        if (!op.sourcePart.image.isNone()) {
+            self.copied(objects, op.sourcePart, false);
+        }
+    }
+
+    /** All of `image` is written. */
+    pub(file) fn everyLevel(mut self, objects : DeviceObjects, image : ImageHandle) : void {
+        for (mip of 0..objects.images.descOf(image).mips) {
+            self.level(objects, image, mip, true);
+        }
+    }
+
+    /** `copied`, for level `mip` of every layer. */
+    pub(file) fn level(
+        mut self,
+        objects : DeviceObjects,
+        image : ImageHandle,
+        mip : i32,
+        writes : bool
+    ) : void {
+        for (layer of 0..objects.images.descOf(image).layers) {
+            self.copied(objects, ImagePart { image: image, mip: mip, layer: layer }, writes);
+        }
+    }
+
+    /** `part` is copied from, or written over whole. */
+    pub(file) fn copied(mut self, objects : DeviceObjects, part : ImagePart, writes : bool) : void {
+        var layout : i32 = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        if (writes) {
+            layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        }
+        self.plan.add(ResourceUse {
+            resource: BatchUses::numberOf(objects, part.image, part.mip, part.layer),
+            lane: Lane::Transfer,
+            writes: writes,
+            layout: layout,
+            discards: writes,
+        });
+    }
+
+    /** Buffer `h` is used in `lane`. */
+    pub(file) fn buffer(
+        mut self,
+        objects : DeviceObjects,
+        h : BufferHandle,
+        lane : Lane,
+        writes : bool
+    ) : void {
+        self.plan.add(ResourceUse {
+            resource: DeviceObjects::numberOfBuffer(h),
+            lane: lane,
+            writes: writes,
+            host: objects.buffers.memoryOf(h) == BufferMemory::Readback,
+        });
+    }
+
+    /** What the planner calls level `mip` of layer `layer` of `image`. */
+    pub(file) static fn numberOf(
+        objects : DeviceObjects,
+        image : ImageHandle,
+        mip : i32,
+        layer : i32
+    ) : i32 {
+        return DeviceObjects::numberOfPart(objects.images.partOf(image, mip, layer));
+    }
+}

@@ -152,7 +152,8 @@ gpu_device          the public face: the lock, the checks, the order of things
   gpu_opening         instance -> gpu_survey (every GPU, what each can do) -> device
   device_objects      device_buffers, device_kernels, device_bindings, binding_layouts
   batch_review        is this batch one that can run?
-  batch_encoder       a batch as Vulkan commands, with the barriers of barrier_plan
+  batch_uses          what each command touches, as barrier_plan is told it
+  batch_encoder       a batch as Vulkan commands, each after its barrier
   batch_slots         what each batch in flight has of its own; gpu_clock reads its times
   staging_shelf       the memory uploads go through
   vk_submissions, vk_graveyard, vk_heap      shared with the renderer (doc/GPU.md)

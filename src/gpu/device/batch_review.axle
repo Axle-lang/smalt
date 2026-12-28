@@ -99,7 +99,7 @@ pub(crate) class BatchReview {
         if (given.byteLength != 0) {
             return given;
         }
-        let push : i32 = objects.kernels.pushBytesOf(op.kernel);
+        let push : i32 = objects.kernels.at(op.kernel).pushBytes;
         if (op.pushBytes < push) {
             let set : i32 = op.pushBytes;
             return "the kernel reads ${push} bytes of push constants and ${set} were set";
@@ -109,7 +109,7 @@ pub(crate) class BatchReview {
 
     /** Whether the bindings are what the kernel wants, and all still there. */
     pub(file) static fn given(op : BatchOp, objects : DeviceObjects) : string {
-        let wanted : BoundShape = objects.kernels.shapeOf(op.kernel);
+        let wanted : BoundShape = objects.kernels.at(op.kernel).shape;
         let shape : BoundShape = objects.bindings.shapeOf(op.bindings);
         let count : i32 = wanted.count();
         if (count != shape.count()) {

@@ -59,6 +59,7 @@ use crate::gpu::device::{image_desc, image_views, number_runs, device_images};
 use crate::gpu::device::{bound, device_samplers, set_writer, binding_review, image_review, layout_moves};
 use crate::gpu::device::{image_part, image_work_review, image_encoder};
 use crate::gpu::device::{pass_builder, pipeline_builder};
+use crate::gpu::device::{shader_stage, pipeline_table, pipeline_binder, batch_uses};
 use crate::gpu::present::{vk_surface, vk_surface_query, vk_semaphore_rest, vk_swapchain};
 use crate::gpu::vk::{spirv, vk_frame, vk_frame_slots, vk_backend, vk_check};
 use crate::gpu::vk::{vk_pipelines, vk_textures, vk_meshes, vk_overlay};

@@ -1,62 +1,49 @@
 // batch_encoder — a checked batch, turned into a Vulkan command buffer.
 //
-// For each command: tell the planner what it reads and writes, record the barrier it
-// answers, record the command. Pipelines, descriptor sets and push constants are recorded
-// only when they change.
+// For each command: ask `batch_uses` which barrier it needs, record that, record the command.
 
-use crate::gpu::device::barrier_plan::{Barrier, BarrierPlan, ResourceUse};
+use crate::gpu::device::barrier_plan::Barrier;
 use crate::gpu::device::batch_slots::BatchSlot;
-use crate::gpu::device::bound::{ALL_MIPS, Bound, BoundKind};
+use crate::gpu::device::batch_uses::BatchUses;
 use crate::gpu::device::device_objects::DeviceObjects;
 use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
-use crate::gpu::device::gpu_desc::BufferMemory;
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
 use crate::gpu::device::gpu_handles::{BufferHandle, ImageHandle};
-use crate::gpu::device::gpu_lanes::{GpuLanes, Lane};
+use crate::gpu::device::gpu_lanes::GpuLanes;
 use crate::gpu::device::gpu_opening::GpuOpening;
-use crate::gpu::device::image_desc::ImageDesc;
 use crate::gpu::device::image_encoder::ImageEncoder;
-use crate::gpu::device::image_part::ImagePart;
 use crate::gpu::device::layout_moves::LayoutMoves;
-use crate::gpu::device::set_writer::SetWriter;
+use crate::gpu::device::pipeline_binder::{PipelineBinder, PipelineInput};
 use crate::gpu::device::vk_cmd::VkCmd;
-use crate::gpu::device::vk_context::VkContext;
-use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_compute_table::VkComputeTable;
 use crate::sys::vk::vk_const::{
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
     VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_SHADER_STAGE_COMPUTE_BIT
 };
 use crate::sys::vk::vk_types::{VkBufferCopy, VkInit, VkMemoryBarrier};
 
 /** Records batches. */
 pub(crate) class BatchEncoder {
-    plan  : BarrierPlan;
-    moves : LayoutMoves;
+    uses    : BatchUses;
+    moves   : LayoutMoves;
+    images  : ImageEncoder;
+    kernels : PipelineBinder;
 
-    images : ImageEncoder;
-
-    /** The one region of a copy, and the one set of a bind: the driver reads them by address. */
+    /** The one region of a copy: the driver reads it by address. */
     region : VkBufferCopy[];
-    set    : i64[];
 
     /** The `VkBuffer` uploads are copied from. */
     staging : i64 = 0;
 
-    /** What the command buffer has bound so far. */
-    boundPipeline : i64 = 0;
-    boundSet      : i64 = 0;
-    boundLayout   : i64 = 0;
-    pushed        : i64 = -1;
-
     /** Ready to record. */
     constructor() {
-        self.plan = new BarrierPlan();
+        self.uses = new BatchUses();
         self.moves = new LayoutMoves();
         self.images = new ImageEncoder();
+        self.kernels = new PipelineBinder(
+            VK_PIPELINE_BIND_POINT_COMPUTE,
+            VK_SHADER_STAGE_COMPUTE_BIT
+        );
         self.region = new VkBufferCopy[1];
-        self.set = new i64[1];
     }
 
     /** Record `batch` into `slot`'s command buffer; its uploads are in `VkBuffer` `staging`. */
@@ -69,51 +56,37 @@ pub(crate) class BatchEncoder {
         staging : i64,
         batch : GpuBatch
     ) : void ! GpuError {
-        let ctx = vulkan.ctx;
         let cb : i64 = slot.commands;
-        if (!cmd.begin(ctx, cb)) {
+        if (!cmd.begin(vulkan.ctx, cb)) {
             throw GpuError(GpuFault::OutOfMemory, "submit: the commands could not be begun");
         }
         self.staging = staging;
-        self.boundPipeline = 0;
-        self.boundSet = 0;
-        self.boundLayout = 0;
-        self.pushed = -1;
+        self.kernels.clear();
         if (batch.markCount() > 0) {
             vulkan.compute.cmdResetQueryPool(cb, slot.queries, 0, batch.markCount());
         }
-        self.wait(ctx, mut cmd, cb, objects, self.plan.start());
+        self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.start());
         for (i of 0..batch.length()) {
-            let op : BatchOp = batch.op(i);
-            if (op.kind == OpKind::ImageShrink) {
-                self.shrink(vulkan, mut cmd, objects, slot, batch, op.part.image);
-            } else {
-                self.wait(ctx, mut cmd, cb, objects, self.before(op, objects, batch));
-                self.command(vulkan, objects, slot, batch, op);
-            }
+            self.command(vulkan, mut cmd, objects, slot, batch, batch.op(i));
         }
-        self.wait(ctx, mut cmd, cb, objects, self.plan.finish());
-        GpuFaults::check(ctx.table.endCommandBuffer(cb), "recording a batch");
+        self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.finish());
+        GpuFaults::check(vulkan.ctx.table.endCommandBuffer(cb), "recording a batch");
     }
 
     /** The batch just recorded will not be sent. */
     pub(crate) fn cancel(mut self) : void {
-        self.plan.cancel();
+        self.uses.plan.cancel();
     }
 
-    /** `part` of `image` is new, and in no layout. */
+    /** `image` is new, and in no layout. */
     pub(crate) fn forget(mut self, objects : DeviceObjects, image : ImageHandle) : void {
-        let desc : ImageDesc = objects.images.descOf(image);
-        let first : i32 = objects.images.partOf(image, 0, 0);
-        for (part of first..(first + desc.mips * desc.layers)) {
-            self.plan.forget(DeviceObjects::numberOfPart(part));
-        }
+        self.uses.forget(objects, image);
     }
 
     /** Record barrier `b`, if there is one, and the layout changes that go with it. */
     pub(file) fn wait(
         mut self,
-        ctx : VkContext,
+        vulkan : GpuOpening,
         mut cmd : VkCmd,
         cb : i64,
         objects : DeviceObjects,
@@ -122,9 +95,9 @@ pub(crate) class BatchEncoder {
         if (b.isNone()) {
             return;
         }
-        let changes : i32 = self.moves.gather(self.plan, objects.images, b);
+        let changes : i32 = self.moves.gather(self.uses.plan, objects.images, b);
         cmd.barrier(
-            ctx,
+            vulkan.ctx,
             cb,
             VkMemoryBarrier {
                 srcAccessMask: GpuLanes::writes(b.from),
@@ -138,214 +111,99 @@ pub(crate) class BatchEncoder {
         );
     }
 
-    /** The barrier `op` needs before it. */
-    pub(file) fn before(
-        mut self,
-        op : BatchOp,
-        objects : DeviceObjects,
-        batch : GpuBatch
-    ) : Barrier {
-        if (op.kind == OpKind::Mark) {
-            return Barrier::none();
-        }
-        if (op.kind == OpKind::Barrier) {
-            return self.plan.explicit();
-        }
-        if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
-            self.describeKernel(op, objects);
-        } else {
-            self.describeTransfer(op, objects);
-        }
-        return self.plan.step(batch.barriers());
-    }
-
-    /** Tell the planner what a copy, a fill or a clear reads and writes. */
-    pub(file) fn describeTransfer(mut self, op : BatchOp, objects : DeviceObjects) : void {
-        if (!op.target.isNone()) {
-            self.describe(objects, op.target, Lane::Transfer, true);
-        }
-        if (!op.source.isNone()) {
-            self.describe(objects, op.source, Lane::Transfer, false);
-        }
-        if (op.kind == OpKind::ImageClear) {
-            let desc : ImageDesc = objects.images.descOf(op.part.image);
-            for (mip of 0..desc.mips) {
-                self.describeLevel(objects, op.part.image, mip, true);
-            }
-        } else if (!op.part.image.isNone()) {
-            self.describePart(objects, op.part, op.kind != OpKind::ImageRead);
-        }
-        if (!op.sourcePart.image.isNone()) {
-            self.describePart(objects, op.sourcePart, false);
-        }
-    }
-
-    /** Tell the planner that a transfer reads `part`, or writes all of it. */
-    pub(file) fn describePart(
-        mut self,
-        objects : DeviceObjects,
-        part : ImagePart,
-        writes : bool
-    ) : void {
-        var layout : i32 = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        if (writes) {
-            layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        }
-        self.plan.add(ResourceUse {
-            resource: DeviceObjects::numberOfPart(
-                objects.images.partOf(part.image, part.mip, part.layer)
-            ),
-            lane: Lane::Transfer,
-            writes: writes,
-            layout: layout,
-            discards: writes,
-        });
-    }
-
-    /** `describePart`, for level `mip` of every layer. */
-    pub(file) fn describeLevel(
-        mut self,
-        objects : DeviceObjects,
-        image : ImageHandle,
-        mip : i32,
-        writes : bool
-    ) : void {
-        for (layer of 0..objects.images.descOf(image).layers) {
-            self.describePart(objects, ImagePart { image: image, mip: mip, layer: layer }, writes);
-        }
-    }
-
-    /** Make the levels of `image` one after the other, each once the one before it is there. */
-    pub(file) fn shrink(
+    /** Record `op`, and before it the barrier it needs. */
+    pub(file) fn command(
         mut self,
         vulkan : GpuOpening,
         mut cmd : VkCmd,
         objects : DeviceObjects,
         slot : BatchSlot,
         batch : GpuBatch,
-        image : ImageHandle
+        op : BatchOp
     ) : void {
-        for (mip of 1..objects.images.descOf(image).mips) {
-            self.describeLevel(objects, image, mip - 1, false);
-            self.describeLevel(objects, image, mip, true);
-            let b : Barrier = self.plan.step(batch.barriers());
-            self.wait(vulkan.ctx, mut cmd, slot.commands, objects, b);
-            self.images.shrink(vulkan, slot.commands, objects.images, image, mip);
+        let cb : i64 = slot.commands;
+        if (op.kind == OpKind::ImageShrink) {
+            self.shrink(vulkan, mut cmd, cb, objects, batch, op.part.image);
+            return;
+        }
+        self.wait(vulkan, mut cmd, cb, objects, self.uses.before(op, objects, batch));
+        if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
+            self.dispatch(vulkan, cb, objects, batch, op);
+        } else if (op.kind == OpKind::Mark) {
+            BatchEncoder::mark(vulkan, slot, op.word);
+        } else {
+            self.bufferCommand(vulkan, cb, objects, op);
+            self.imageCommand(vulkan, cb, objects, op);
         }
     }
 
-    /** Tell the planner what a dispatch does with what it is given. */
-    pub(file) fn describeKernel(mut self, op : BatchOp, objects : DeviceObjects) : void {
-        if (op.kind == OpKind::Indirect) {
-            self.describe(objects, op.target, Lane::Indirect, false);
-        }
-        for (i of 0..objects.bindings.shapeOf(op.bindings).count()) {
-            let one : Bound = objects.bindings.at(op.bindings, i);
-            let writes : bool = objects.kernels.writes(op.kernel, i);
-            if (one.kind == BoundKind::Buffer) {
-                self.describe(objects, one.buffer, Lane::Compute, writes);
-            } else {
-                self.describeImage(objects, one, writes);
-            }
-        }
-    }
-
-    /** Tell the planner of one use of an image: each level and layer of it that is bound. */
-    pub(file) fn describeImage(
-        mut self,
-        objects : DeviceObjects,
-        one : Bound,
-        writes : bool
-    ) : void {
-        let desc : ImageDesc = objects.images.descOf(one.image);
-        var first : i32 = one.mip;
-        var last : i32 = one.mip;
-        if (one.mip == ALL_MIPS) {
-            first = 0;
-            last = desc.mips - 1;
-        }
-        for (layer of 0..desc.layers) {
-            for (mip of first..(last + 1)) {
-                self.plan.add(ResourceUse {
-                    resource: DeviceObjects::numberOfPart(objects.images.partOf(one.image, mip, layer)),
-                    lane: Lane::Compute,
-                    writes: writes,
-                    layout: SetWriter::layoutOf(one.kind),
-                });
-            }
-        }
-    }
-
-    /** Tell the planner of one use of one buffer. */
-    pub(file) fn describe(
-        mut self,
-        objects : DeviceObjects,
-        h : BufferHandle,
-        lane : Lane,
-        writes : bool
-    ) : void {
-        self.plan.add(ResourceUse {
-            resource: DeviceObjects::numberOfBuffer(h),
-            lane: lane,
-            writes: writes,
-            host: objects.buffers.memoryOf(h) == BufferMemory::Readback,
-        });
-    }
-
-    /** Record `op` itself. */
-    pub(file) fn command(
+    /** Run a kernel. */
+    pub(file) fn dispatch(
         mut self,
         vulkan : GpuOpening,
+        cb : i64,
         objects : DeviceObjects,
-        slot : BatchSlot,
         batch : GpuBatch,
         op : BatchOp
     ) : void {
-        let ctx = vulkan.ctx;
-        let compute = vulkan.compute;
-        let cb : i64 = slot.commands;
-        if (op.kind == OpKind::Upload) {
-            self.copy(compute, cb, self.staging, objects.buffers.at(op.target).buffer, op);
-        } else if (op.kind == OpKind::Copy) {
-            let source : i64 = objects.buffers.at(op.source).buffer;
-            self.copy(compute, cb, source, objects.buffers.at(op.target).buffer, op);
-        } else if (op.kind == OpKind::Fill) {
-            let target : i64 = objects.buffers.at(op.target).buffer;
-            compute.cmdFillBuffer(cb, target, op.at, op.bytes, op.word);
-        } else if (op.kind == OpKind::Dispatch) {
-            self.bind(ctx, cb, objects, batch, op);
-            compute.cmdDispatch(cb, op.x, op.y, op.z);
-        } else if (op.kind == OpKind::Indirect) {
-            self.bind(ctx, cb, objects, batch, op);
-            compute.cmdDispatchIndirect(cb, objects.buffers.at(op.target).buffer, op.at);
-        } else if (op.kind == OpKind::Mark) {
-            compute.cmdWriteTimestamp(
-                cb,
-                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                slot.queries,
-                op.word
-            );
+        self.kernels.bind(vulkan.ctx, cb, objects.kernels.at(op.kernel), PipelineInput {
+            set: objects.bindings.setOf(op.bindings),
+            push: op.push,
+            pushAddress: batch.pushAddress(op.push),
+        });
+        if (op.kind == OpKind::Dispatch) {
+            vulkan.compute.cmdDispatch(cb, op.x, op.y, op.z);
         } else {
-            self.imageCommand(vulkan, objects, cb, op);
+            let counts : i64 = objects.buffers.at(op.target).buffer;
+            vulkan.compute.cmdDispatchIndirect(cb, counts, op.at);
         }
     }
 
-    /** `command`, for those on images; nothing for a barrier, which is recorded already. */
+    /** Write the time into place `number`, once everything before is over. */
+    pub(file) static fn mark(vulkan : GpuOpening, slot : BatchSlot, number : i32) : void {
+        vulkan.compute.cmdWriteTimestamp(
+            slot.commands,
+            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+            slot.queries,
+            number
+        );
+    }
+
+    /** `op`, if it only touches buffers. */
+    pub(file) fn bufferCommand(
+        mut self,
+        vulkan : GpuOpening,
+        cb : i64,
+        objects : DeviceObjects,
+        op : BatchOp
+    ) : void {
+        if (op.kind == OpKind::Upload) {
+            self.copy(vulkan, cb, self.staging, BatchEncoder::raw(objects, op.target), op);
+        } else if (op.kind == OpKind::Copy) {
+            let source : i64 = BatchEncoder::raw(objects, op.source);
+            self.copy(vulkan, cb, source, BatchEncoder::raw(objects, op.target), op);
+        } else if (op.kind == OpKind::Fill) {
+            let target : i64 = BatchEncoder::raw(objects, op.target);
+            vulkan.compute.cmdFillBuffer(cb, target, op.at, op.bytes, op.word);
+        }
+    }
+
+    /** `op`, if it is a copy or a clear of an image. */
     pub(file) fn imageCommand(
         mut self,
         vulkan : GpuOpening,
-        objects : DeviceObjects,
         cb : i64,
+        objects : DeviceObjects,
         op : BatchOp
     ) : void {
         let images = objects.images;
         if (op.kind == OpKind::ImageUpload) {
             self.images.fromBuffer(vulkan, cb, images, self.staging, op.from, op.part);
         } else if (op.kind == OpKind::ImageFill) {
-            let source : i64 = objects.buffers.at(op.source).buffer;
+            let source : i64 = BatchEncoder::raw(objects, op.source);
             self.images.fromBuffer(vulkan, cb, images, source, op.from, op.part);
         } else if (op.kind == OpKind::ImageRead) {
-            let target : i64 = objects.buffers.at(op.target).buffer;
+            let target : i64 = BatchEncoder::raw(objects, op.target);
             self.images.toBuffer(vulkan, cb, images, op.part, target, op.at);
         } else if (op.kind == OpKind::ImageCopy) {
             self.images.copy(vulkan, cb, images, op.sourcePart, op.part);
@@ -354,65 +212,38 @@ pub(crate) class BatchEncoder {
         }
     }
 
+    /** Make the levels of `image` one after the other, each once the one before it is there. */
+    pub(file) fn shrink(
+        mut self,
+        vulkan : GpuOpening,
+        mut cmd : VkCmd,
+        cb : i64,
+        objects : DeviceObjects,
+        batch : GpuBatch,
+        image : ImageHandle
+    ) : void {
+        for (mip of 1..objects.images.descOf(image).mips) {
+            let b : Barrier = self.uses.beforeShrink(objects, batch, image, mip);
+            self.wait(vulkan, mut cmd, cb, objects, b);
+            self.images.shrink(vulkan, cb, objects.images, image, mip);
+        }
+    }
+
     /** Copy `op`'s range from one `VkBuffer` to another. */
     pub(file) fn copy(
         mut self,
-        compute : VkComputeTable,
+        vulkan : GpuOpening,
         cb : i64,
         source : i64,
         target : i64,
         op : BatchOp
     ) : void {
         self.region[0] = VkBufferCopy { srcOffset: op.from, dstOffset: op.at, size: op.bytes };
-        compute.cmdCopyBuffer(cb, source, target, 1, VkAddr::bufferCopy(self.region));
+        vulkan.compute.cmdCopyBuffer(cb, source, target, 1, VkAddr::bufferCopy(self.region));
     }
 
-    /** Bind what `op`'s kernel needs and is not bound already. */
-    pub(file) fn bind(
-        mut self,
-        ctx : VkContext,
-        cb : i64,
-        objects : DeviceObjects,
-        batch : GpuBatch,
-        op : BatchOp
-    ) : void {
-        let layout : i64 = objects.kernels.layoutOf(op.kernel);
-        if (layout != self.boundLayout) {
-            // Another layout may disturb the set and the constants: both are given again.
-            self.boundLayout = layout;
-            self.boundSet = 0;
-            self.pushed = -1;
-        }
-        let pipeline : i64 = objects.kernels.pipelineOf(op.kernel);
-        if (pipeline != self.boundPipeline) {
-            ctx.table.cmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-            self.boundPipeline = pipeline;
-        }
-        self.bindSet(ctx, cb, objects.bindings.setOf(op.bindings));
-        let bytes : i32 = objects.kernels.pushBytesOf(op.kernel);
-        if (bytes > 0 && op.push != self.pushed) {
-            let from : ptr = Raw::at(batch.pushAddress(op.push));
-            ctx.table.cmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, from);
-            self.pushed = op.push;
-        }
-    }
-
-    /** Bind descriptor set `set` for the bound layout, unless it is already. */
-    pub(file) fn bindSet(mut self, ctx : VkContext, cb : i64, set : i64) : void {
-        if (set == self.boundSet) {
-            return;
-        }
-        self.set[0] = set;
-        ctx.table.cmdBindDescriptorSets(
-            cb,
-            VK_PIPELINE_BIND_POINT_COMPUTE,
-            self.boundLayout,
-            0,
-            1,
-            VkAddr::handles(self.set),
-            0,
-            Raw::nil()
-        );
-        self.boundSet = set;
+    /** The `VkBuffer` of `h`. */
+    pub(file) static fn raw(objects : DeviceObjects, h : BufferHandle) : i64 {
+        return objects.buffers.at(h).buffer;
     }
 }
