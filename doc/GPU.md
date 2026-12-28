@@ -223,11 +223,12 @@ a frame read back and checked.
  │   soft/     backend_soft          (the CPU rasteriser, behind the same trait)        │
  │   vk/       vk_backend · vk_frame_slots · vk_overlay · vk_pipelines · vk_textures    │
  │             vk_targets · vk_shaders · vk_uploads · vk_readback · vk_meshes · vk_msaa │
- │             vk_frame · spirv · vk_check (the headless test door)                     │
+ │             vk_passes · vk_frame · spirv · vk_check (the headless test door)         │
  │   present/  vk_surface · vk_surface_query · vk_swapchain · vk_semaphore_rest         │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
  │             vk_mem · vk_heap · heap_ranges · heap_check                              │
+ │             pass_builder · pipeline_builder                                          │
  │             and what `GpuDevice` adds, in COMPUTE.md                                 │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
  │ render/  video/  calx                                                                │

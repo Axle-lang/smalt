@@ -1,0 +1,169 @@
+// vk_passes — the renderer's render passes. What each is for is in `vk_pipelines`.
+
+use crate::gpu::device::pass_builder::{Attachment, PassBuilder};
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::kernel::mem::Mem;
+use crate::sys::vk::vk_const::{
+    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR,
+    VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_SUBPASS_EXTERNAL
+};
+use crate::sys::vk::vk_types::VkSubpassDependency;
+
+/** Everything a pass writes: its colours and its depth. */
+const PASS_WRITES : i32 = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+    | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+/** The stages it writes them in. */
+const PASS_STAGES : i32 = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+    | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+    | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+
+/** Makes the renderer's passes; each function answers 0 on failure. */
+pub(crate) class VkPasses {
+    /** The scene, one sample a pixel: colour and depth, cleared, kept, and sampled afterwards. */
+    pub(crate) static fn scene(ctx : VkContext, colorFormat : i32, depthFormat : i32) : i64 {
+        let pass = new PassBuilder();
+        pass.color(Attachment {
+            format: colorFormat,
+            load: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            store: VK_ATTACHMENT_STORE_OP_STORE,
+            after: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        });
+        pass.depth(VkPasses::keptDepth(depthFormat));
+        return VkPasses::made(ctx, pass, VkPasses::sampledAfter());
+    }
+
+    /**
+     * The scene, `samples` samples a pixel: colour and depth cleared and neither kept, the
+     * colour resolved into a one-sample image that is sampled afterwards.
+     */
+    pub(crate) static fn resolvedScene(
+        ctx : VkContext,
+        colorFormat : i32,
+        depthFormat : i32,
+        samples : i32
+    ) : i64 {
+        let pass = new PassBuilder();
+        pass.color(Attachment {
+            format: colorFormat,
+            samples: samples,
+            load: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            store: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            after: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        });
+        pass.depth(Attachment {
+            format: depthFormat,
+            samples: samples,
+            load: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            store: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            after: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        });
+        pass.resolve(0, VkPasses::covered(colorFormat));
+        return VkPasses::made(ctx, pass, VkPasses::sampledAfter());
+    }
+
+    /** The empty pass that clears the one-sample depth and leaves it readable by a shader. */
+    pub(crate) static fn depthClear(ctx : VkContext, depthFormat : i32) : i64 {
+        let pass = new PassBuilder();
+        pass.depth(VkPasses::keptDepth(depthFormat));
+        return VkPasses::made(ctx, pass, VkPasses::sampledAfter());
+    }
+
+    /** A full-screen pass into a target that is sampled afterwards. */
+    pub(crate) static fn post(ctx : VkContext, colorFormat : i32) : i64 {
+        let pass = new PassBuilder();
+        pass.color(VkPasses::covered(colorFormat));
+        return VkPasses::made(ctx, pass, VkPasses::sampledAfter());
+    }
+
+    /**
+     * The window's image, cleared. What follows is the presentation — or, on a frame read
+     * back, a copy first: the transfer stage is what that copy's barrier chains to.
+     */
+    pub(crate) static fn present(ctx : VkContext, colorFormat : i32) : i64 {
+        let pass = new PassBuilder();
+        pass.color(Attachment {
+            format: colorFormat,
+            load: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            store: VK_ATTACHMENT_STORE_OP_STORE,
+            after: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        });
+        let waits : VkSubpassDependency[] = VkPasses::waits(
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT
+        );
+        return VkPasses::made(ctx, pass, waits);
+    }
+
+    /** A colour written all over, so not cleared, and sampled afterwards. */
+    pub(file) static fn covered(format : i32) : Attachment {
+        return Attachment {
+            format: format,
+            load: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            store: VK_ATTACHMENT_STORE_OP_STORE,
+            after: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+    }
+
+    /** A depth cleared, kept, and sampled afterwards. */
+    pub(file) static fn keptDepth(format : i32) : Attachment {
+        return Attachment {
+            format: format,
+            load: VK_ATTACHMENT_LOAD_OP_CLEAR,
+            store: VK_ATTACHMENT_STORE_OP_STORE,
+            after: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        };
+    }
+
+    /** `waits`, for a pass whose attachments the fragment shaders of what follows read. */
+    pub(file) static fn sampledAfter() : VkSubpassDependency[] {
+        return VkPasses::waits(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }
+
+    /** What a pass waits for, and what `stage` waits for after it, to read by `access`. */
+    pub(file) static fn waits(stage : i32, access : i32) : VkSubpassDependency[] {
+        var both : VkSubpassDependency[] = new VkSubpassDependency[2];
+        // In: every earlier write of these attachments and every earlier read of them as
+        // textures (the frame before this one, still on the queue).
+        both[0] = VkSubpassDependency {
+            srcSubpass: VK_SUBPASS_EXTERNAL,
+            dstSubpass: 0,
+            srcStageMask: PASS_STAGES | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            dstStageMask: PASS_STAGES,
+            srcAccessMask: PASS_WRITES,
+            dstAccessMask: PASS_WRITES | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+            dependencyFlags: 0,
+        };
+        both[1] = VkSubpassDependency {
+            srcSubpass: 0,
+            dstSubpass: VK_SUBPASS_EXTERNAL,
+            srcStageMask: PASS_STAGES,
+            dstStageMask: stage,
+            srcAccessMask: PASS_WRITES,
+            dstAccessMask: access,
+            dependencyFlags: 0,
+        };
+        return both;
+    }
+
+    /** The `VkRenderPass` of `pass`. */
+    pub(file) static fn made(
+        ctx : VkContext,
+        pass : PassBuilder,
+        waits : VkSubpassDependency[]
+    ) : i64 {
+        if (!VkErr::ok(pass.make(ctx, waits))) {
+            return 0;
+        }
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+}

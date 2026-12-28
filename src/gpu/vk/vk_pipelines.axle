@@ -58,50 +58,34 @@
 
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::vk::spirv::Spirv;
+use crate::gpu::device::pipeline_builder::PipelineBuilder;
 use crate::gpu::device::vk_context::{CTX_SCRATCH_ENTRY, VkContext};
 use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::vk::vk_frame::DRAW_BYTES;
 use crate::gpu::vk::vk_msaa::VkMsaa;
+use crate::gpu::vk::vk_passes::VkPasses;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
-    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_SHADER_READ_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_BLEND_FACTOR_ONE,
-    VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ZERO,
-    VK_ACCESS_TRANSFER_READ_BIT, VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_A_BIT,
-    VK_COLOR_COMPONENT_B_BIT, VK_COLOR_COMPONENT_G_BIT, VK_COLOR_COMPONENT_R_BIT,
-    VK_COMPARE_OP_ALWAYS, VK_COMPARE_OP_GREATER, VK_COMPARE_OP_LESS, VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_NONE,
-    VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_VIEWPORT,
+    VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA,
+    VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_A_BIT, VK_COLOR_COMPONENT_B_BIT,
+    VK_COLOR_COMPONENT_G_BIT, VK_COLOR_COMPONENT_R_BIT, VK_COMPARE_OP_GREATER, VK_COMPARE_OP_LESS,
+    VK_CULL_MODE_BACK_BIT, VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
     VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT,
     VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT,
     VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT,
     VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT, VK_FORMAT_R16G16B16A16_SFLOAT,
     VK_FORMAT_R32_UINT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT,
-    VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_LOGIC_OP_COPY,
-    VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_POLYGON_MODE_FILL,
-    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_SAMPLE_COUNT_1_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_SUBPASS_EXTERNAL, VK_VERTEX_INPUT_RATE_VERTEX
+    VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT, VK_VERTEX_INPUT_RATE_VERTEX
 };
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
-    VkAttachmentDescription, VkAttachmentReference, VkDescriptorPoolCreateInfo,
-    VkDescriptorPoolSize, VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo,
-    VkGraphicsPipelineCreateInfo, VkInit, VkPipelineColorBlendAttachmentState,
-    VkPipelineColorBlendStateCreateInfo, VkPipelineDepthStencilStateCreateInfo,
-    VkPipelineDynamicStateCreateInfo, VkPipelineInputAssemblyStateCreateInfo,
-    VkPipelineLayoutCreateInfo, VkPipelineMultisampleStateCreateInfo,
-    VkPipelineRasterizationStateCreateInfo, VkPipelineShaderStageCreateInfo,
-    VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo, VkPushConstantRange,
-    VkRenderPassCreateInfo, VkShaderModuleCreateInfo, VkSubpassDependency, VkSubpassDescription,
-    VkVertexInputAttributeDescription, VkVertexInputBindingDescription
+    VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSetLayoutBinding,
+    VkDescriptorSetLayoutCreateInfo, VkInit, VkPipelineColorBlendAttachmentState,
+    VkPipelineLayoutCreateInfo, VkPipelineShaderStageCreateInfo, VkPushConstantRange,
+    VkShaderModuleCreateInfo, VkVertexInputAttributeDescription, VkVertexInputBindingDescription
 };
 
 /** Descriptor sets beyond one per texture slot: buried textures wait for the graveyard, so
@@ -171,24 +155,6 @@ pub(crate) struct MeshStages {
     pub(crate) fs : i64;
 }
 
-/** One render pass, asked for. */
-struct PassSpec {
-    /** The colour attachment's format. */
-    colorFormat : i32 = 0;
-
-    /** Whether the colour attachment is cleared on load (else its contents are not kept). */
-    clearColor : bool = true;
-
-    /** The colour attachment's layout once the pass is over. */
-    colorFinal : i32 = 0;
-
-    /** Whether the pass has the depth attachment, cleared and kept for sampling. */
-    withDepth : bool = false;
-
-    /** Whether what follows the pass samples its attachments (else it is presented). */
-    sampledOut : bool = true;
-}
-
 /** The objects that describe how a frame is drawn. */
 pub(crate) class VkPipelines {
     /** The scene pass: colour target and depth. */
@@ -209,7 +175,7 @@ pub(crate) class VkPipelines {
     /** Samples per pixel of the scene pass: 1, 2, 4 or 8 (`VkMsaa::chooseSamples`). */
     pub(crate) samples : i32 = 1;
 
-    /** Whether depth is reversed: 1 at the near plane, 0 at the far one, compared with "greater". */
+    /** Whether depth is reversed: 1 near, 0 far, compared with "greater". */
     pub(crate) reverseZ : bool = false;
 
     /** The depth attachment's format. */
@@ -273,7 +239,11 @@ pub(crate) class VkPipelines {
         }
         self.depthFormat = self.pickDepthFormat(ctx);
         self.reverseZ = reverseZ;
-        self.samples = VkMsaa::chooseSamples(wantSamples, ctx.limits.colorSamples, ctx.limits.depthSamples);
+        self.samples = VkMsaa::chooseSamples(
+            wantSamples,
+            ctx.limits.colorSamples,
+            ctx.limits.depthSamples
+        );
         self.targetFormat = self.pickTargetFormat(ctx, colorFormat);
         // Each step runs only if the one before it worked.
         if (self.depthFormat != 0 && colorFormat != 0
@@ -335,7 +305,7 @@ pub(crate) class VkPipelines {
         return colorFormat;
     }
 
-    /** One descriptor set layout of `n` bindings of `type_` (from binding 0), seen by `stages`; 0 on failure. */
+    /** A set layout of `n` bindings of `type_`, from 0, seen by `stages`; 0 on failure. */
     pub(file) fn makeSetLayout(self, ctx : VkContext, n : i32, type_ : i32, stages : i32) : i64 {
         var b : VkDescriptorSetLayoutBinding[] = new VkDescriptorSetLayoutBinding[n as i64];
         for (i of 0..n) {
@@ -357,7 +327,10 @@ pub(crate) class VkPipelines {
         return Mem::qwordAt(ctx.scratch, 0);
     }
 
-    /** A pipeline layout over the first `sets` of (frame, texture, pass targets) and the push block; 0 on failure. */
+    /**
+     * A pipeline layout over the push block and the first `sets` of: frame, texture, pass
+     * targets. 0 on failure.
+     */
     pub(file) fn makePipelineLayout(self, ctx : VkContext, sets : i32) : i64 {
         var layouts : i64[] = new i64[3];
         layouts[0] = self.frameLayout;
@@ -409,23 +382,28 @@ pub(crate) class VkPipelines {
         if (self.layout == 0 || self.passLayout == 0) {
             return false;
         }
+        return self.makePool(ctx, textureSlots);
+    }
 
-        var sizes : VkDescriptorPoolSize[] = new VkDescriptorPoolSize[2];
-        sizes[0] = VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            descriptorCount: PIPE_POOL_UNIFORMS,
-        };
-        sizes[1] = VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            descriptorCount: textureSlots + PIPE_POOL_SLACK + PIPE_PASS_SETS * PIPE_PASS_BINDINGS,
-        };
+    /** The descriptor pool, with room for `textureSlots` textures. */
+    pub(file) fn makePool(mut self, ctx : VkContext, textureSlots : i32) : bool {
         self.textureSets = textureSlots + PIPE_POOL_SLACK;
-        var pi : VkDescriptorPoolCreateInfo = VkInit::descriptorPoolCreateInfo();
-        pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-        pi.maxSets = self.textureSets + PIPE_POOL_UNIFORMS + PIPE_PASS_SETS;
-        pi.poolSizeCount = 2;
-        pi.pPoolSizes = VkAddr::descriptorPoolSize(sizes);
-        let r : i32 = ctx.table.createDescriptorPool(ctx.device, pi, Raw::at(ctx.scratch));
+        let sizes : VkDescriptorPoolSize[] = [
+            VkDescriptorPoolSize {
+                type_: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                descriptorCount: PIPE_POOL_UNIFORMS,
+            },
+            VkDescriptorPoolSize {
+                type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                descriptorCount: self.textureSets + PIPE_PASS_SETS * PIPE_PASS_BINDINGS,
+            },
+        ];
+        var info : VkDescriptorPoolCreateInfo = VkInit::descriptorPoolCreateInfo();
+        info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+        info.maxSets = self.textureSets + PIPE_POOL_UNIFORMS + PIPE_PASS_SETS;
+        info.poolSizeCount = 2;
+        info.pPoolSizes = VkAddr::descriptorPoolSize(sizes);
+        let r : i32 = ctx.table.createDescriptorPool(ctx.device, info, Raw::at(ctx.scratch));
         if (!VkErr::ok(r)) {
             return false;
         }
@@ -468,143 +446,21 @@ pub(crate) class VkPipelines {
         return self.modules[2];
     }
 
-    /** One render pass; 0 on failure. See the module header for its dependencies. */
-    pub(file) fn makePass(self, ctx : VkContext, spec : PassSpec) : i64 {
-        var at : VkAttachmentDescription[] = new VkAttachmentDescription[2];
-        var load : i32 = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        if (spec.clearColor) {
-            load = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        }
-        at[0] = VkAttachmentDescription {
-            flags: 0,
-            format: spec.colorFormat,
-            samples: VK_SAMPLE_COUNT_1_BIT,
-            loadOp: load,
-            storeOp: VK_ATTACHMENT_STORE_OP_STORE,
-            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
-            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
-            finalLayout: spec.colorFinal,
-        };
-        at[1] = VkAttachmentDescription {
-            flags: 0,
-            format: self.depthFormat,
-            samples: VK_SAMPLE_COUNT_1_BIT,
-            loadOp: VK_ATTACHMENT_LOAD_OP_CLEAR,
-            storeOp: VK_ATTACHMENT_STORE_OP_STORE,
-            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
-            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
-            finalLayout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-        };
-        var colorRef : VkAttachmentReference[] = new VkAttachmentReference[1];
-        colorRef[0] = VkAttachmentReference {
-            attachment: 0,
-            layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        };
-        var depthRef : VkAttachmentReference[] = new VkAttachmentReference[1];
-        depthRef[0] = VkAttachmentReference {
-            attachment: 1,
-            layout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        };
-        var sub : VkSubpassDescription[] = new VkSubpassDescription[1];
-        var sd : VkSubpassDescription = VkInit::subpassDescription();
-        sd.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        sd.colorAttachmentCount = 1;
-        sd.pColorAttachments = VkAddr::attachmentReference(colorRef);
-        if (spec.withDepth) {
-            sd.pDepthStencilAttachment = VkAddr::attachmentReference(depthRef);
-        }
-        sub[0] = sd;
-
-        let depthStages : i32 = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-            | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        let writes : i32 = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | depthStages;
-        var dep : VkSubpassDependency[] = new VkSubpassDependency[2];
-        // In: wait for every earlier write of these attachments and every earlier read of
-        // them as textures (the frame before this one, still on the queue).
-        dep[0] = VkSubpassDependency {
-            srcSubpass: VK_SUBPASS_EXTERNAL,
-            dstSubpass: 0,
-            srcStageMask: writes | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            dstStageMask: writes,
-            srcAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
-                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            dstAccessMask: VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
-                | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
-                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            dependencyFlags: 0,
-        };
-        var outStage : i32 = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        var outAccess : i32 = VK_ACCESS_SHADER_READ_BIT;
-        if (!spec.sampledOut) {
-            // Out of the present pass the image goes to the window — or, on a frame read
-            // back, to a copy first: the transfer stage is what that copy's barrier chains to.
-            outStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            outAccess = VK_ACCESS_TRANSFER_READ_BIT;
-        }
-        dep[1] = VkSubpassDependency {
-            srcSubpass: 0,
-            dstSubpass: VK_SUBPASS_EXTERNAL,
-            srcStageMask: writes,
-            dstStageMask: outStage,
-            srcAccessMask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
-                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            dstAccessMask: outAccess,
-            dependencyFlags: 0,
-        };
-
-        var ri : VkRenderPassCreateInfo = VkInit::renderPassCreateInfo();
-        ri.attachmentCount = 1;
-        if (spec.withDepth) {
-            ri.attachmentCount = 2;
-        }
-        ri.pAttachments = VkAddr::attachmentDescription(at);
-        ri.subpassCount = 1;
-        ri.pSubpasses = VkAddr::subpassDescription(sub);
-        ri.dependencyCount = 2;
-        ri.pDependencies = VkAddr::subpassDependency(dep);
-        let r : i32 = ctx.table.createRenderPass(ctx.device, ri, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return 0;
-        }
-        return Mem::qwordAt(ctx.scratch, 0);
-    }
-
     /** The scene, pass and present render passes. */
     pub(file) fn makeRenderPasses(mut self, ctx : VkContext, colorFormat : i32) : bool {
         if (self.samples > 1) {
-            self.scenePass = VkMsaa::scenePass(
+            self.scenePass = VkPasses::resolvedScene(
                 ctx,
                 self.targetFormat,
                 self.depthFormat,
                 self.samples
             );
-            self.depthClearPass = VkMsaa::depthClearPass(ctx, self.depthFormat);
+            self.depthClearPass = VkPasses::depthClear(ctx, self.depthFormat);
         } else {
-            self.scenePass = self.makePass(ctx, PassSpec {
-                colorFormat: self.targetFormat,
-                clearColor: true,
-                colorFinal: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                withDepth: true,
-                sampledOut: true,
-            });
+            self.scenePass = VkPasses::scene(ctx, self.targetFormat, self.depthFormat);
         }
-        self.postPass = self.makePass(ctx, PassSpec {
-            colorFormat: self.targetFormat,
-            clearColor: false,
-            colorFinal: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            withDepth: false,
-            sampledOut: true,
-        });
-        self.presentPass = self.makePass(ctx, PassSpec {
-            colorFormat: colorFormat,
-            clearColor: true,
-            colorFinal: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            withDepth: false,
-            sampledOut: false,
-        });
+        self.postPass = VkPasses::post(ctx, self.targetFormat);
+        self.presentPass = VkPasses::present(ctx, colorFormat);
         return self.scenePass != 0 && self.postPass != 0 && self.presentPass != 0
             && (self.samples == 1 || self.depthClearPass != 0);
     }
@@ -614,186 +470,120 @@ pub(crate) class VkPipelines {
         if (spec.vs == 0 || spec.fs == 0 || spec.renderPass == 0 || spec.layout == 0) {
             return 0;
         }
+        let pipeline = new PipelineBuilder();
+        pipeline.stage(VkPipelines::stageOf(ctx, VK_SHADER_STAGE_VERTEX_BIT, spec.vs));
+        pipeline.stage(VkPipelines::stageOf(ctx, VK_SHADER_STAGE_FRAGMENT_BIT, spec.fs));
+        if (spec.meshInput) {
+            pipeline.vertices(VkPipelines::meshStreams(), VkPipelines::meshAttributes());
+        }
+        if (!spec.cullNone) {
+            pipeline.cull(VK_CULL_MODE_BACK_BIT);
+        }
+        if (spec.renderPass == self.scenePass) {
+            // Whatever draws in the scene pass — meshes, backgrounds, a program's shaders —
+            // has to match the samples of its attachments.
+            pipeline.samples(self.samples);
+        }
+        if (spec.depthTest) {
+            pipeline.depth(self.nearer(), spec.depthWrite);
+        }
+        pipeline.color(self.blendOf(spec));
+        if (!VkErr::ok(pipeline.make(ctx, spec.layout, spec.renderPass))) {
+            return 0;
+        }
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** `VkShaderModule` `module`, as stage `stage`. */
+    pub(file) static fn stageOf(
+        ctx : VkContext,
+        stage : i32,
+        module : i64
+    ) : VkPipelineShaderStageCreateInfo {
         // `pName` is a C string the driver reads during the call: the entry point's
         // name, NUL-terminated, in the context's scratch block.
         let nameAt : i64 = ctx.scratch + CTX_SCRATCH_ENTRY;
         let n : i32 = Mem::internString(nameAt, 0, PIPE_ENTRY, 16);
         Mem::putByte(nameAt, n as i64, 0);
+        var described : VkPipelineShaderStageCreateInfo = VkInit::pipelineShaderStageCreateInfo();
+        described.stage = stage;
+        described.module_ = module;
+        described.pName = Raw::at(nameAt);
+        return described;
+    }
 
-        var stages : VkPipelineShaderStageCreateInfo[] = new VkPipelineShaderStageCreateInfo[2];
-        var s0 : VkPipelineShaderStageCreateInfo = VkInit::pipelineShaderStageCreateInfo();
-        s0.stage = VK_SHADER_STAGE_VERTEX_BIT;
-        s0.module_ = spec.vs;
-        s0.pName = Raw::at(nameAt);
-        stages[0] = s0;
-        var s1 : VkPipelineShaderStageCreateInfo = VkInit::pipelineShaderStageCreateInfo();
-        s1.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        s1.module_ = spec.fs;
-        s1.pName = Raw::at(nameAt);
-        stages[1] = s1;
-
-        var bind : VkVertexInputBindingDescription[] = new VkVertexInputBindingDescription[1];
-        bind[0] = VkVertexInputBindingDescription {
+    /** The one buffer a mesh's vertices are in. */
+    pub(file) static fn meshStreams() : VkVertexInputBindingDescription[] {
+        var streams : VkVertexInputBindingDescription[] = new VkVertexInputBindingDescription[1];
+        streams[0] = VkVertexInputBindingDescription {
             binding: 0,
             stride: MeshBuilder::VERTEX_BYTES,
             inputRate: VK_VERTEX_INPUT_RATE_VERTEX,
         };
-        var attr : VkVertexInputAttributeDescription[] = new VkVertexInputAttributeDescription[5];
-        attr[0] = VkVertexInputAttributeDescription {
-            location: 0,
-            binding: 0,
-            format: VK_FORMAT_R32G32B32_SFLOAT,
-            offset: MeshBuilder::POSITION_AT,
-        };
-        attr[1] = VkVertexInputAttributeDescription {
-            location: 1,
-            binding: 0,
-            format: VK_FORMAT_R32G32_SFLOAT,
-            offset: MeshBuilder::UV_AT,
-        };
-        attr[2] = VkVertexInputAttributeDescription {
-            location: 2,
-            binding: 0,
-            format: VK_FORMAT_R8G8B8A8_SNORM,
-            offset: MeshBuilder::NORMAL_AT,
-        };
-        attr[3] = VkVertexInputAttributeDescription {
-            location: 3,
-            binding: 0,
-            format: VK_FORMAT_R8G8B8A8_UNORM,
-            offset: MeshBuilder::COLOR_AT,
-        };
-        attr[4] = VkVertexInputAttributeDescription {
-            location: 4,
-            binding: 0,
-            format: VK_FORMAT_R32_UINT,
-            offset: MeshBuilder::LAYER_AT,
-        };
-        var vi : VkPipelineVertexInputStateCreateInfo = VkInit::pipelineVertexInputStateCreateInfo();
-        if (spec.meshInput) {
-            vi.vertexBindingDescriptionCount = 1;
-            vi.pVertexBindingDescriptions = VkAddr::vertexInputBindingDescription(bind);
-            vi.vertexAttributeDescriptionCount = 5;
-            vi.pVertexAttributeDescriptions = VkAddr::vertexInputAttributeDescription(attr);
-        }
-        var vis : VkPipelineVertexInputStateCreateInfo[] = new VkPipelineVertexInputStateCreateInfo[1];
-        vis[0] = vi;
+        return streams;
+    }
 
-        var ia : VkPipelineInputAssemblyStateCreateInfo = VkInit::pipelineInputAssemblyStateCreateInfo();
-        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        var ias : VkPipelineInputAssemblyStateCreateInfo[] = new VkPipelineInputAssemblyStateCreateInfo[1];
-        ias[0] = ia;
-
-        var vp : VkPipelineViewportStateCreateInfo = VkInit::pipelineViewportStateCreateInfo();
-        vp.viewportCount = 1;
-        vp.scissorCount = 1;
-        var vps : VkPipelineViewportStateCreateInfo[] = new VkPipelineViewportStateCreateInfo[1];
-        vps[0] = vp;
-
-        var rs : VkPipelineRasterizationStateCreateInfo = VkInit::pipelineRasterizationStateCreateInfo();
-        rs.polygonMode = VK_POLYGON_MODE_FILL;
-        rs.cullMode = VK_CULL_MODE_BACK_BIT;
-        if (spec.cullNone) {
-            rs.cullMode = VK_CULL_MODE_NONE;
+    /** What is in a vertex: position, texture coordinates, normal, colour and layer. */
+    pub(file) static fn meshAttributes() : VkVertexInputAttributeDescription[] {
+        let formats : i32[] = [
+            VK_FORMAT_R32G32B32_SFLOAT,
+            VK_FORMAT_R32G32_SFLOAT,
+            VK_FORMAT_R8G8B8A8_SNORM,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_FORMAT_R32_UINT,
+        ];
+        let offsets : i32[] = [
+            MeshBuilder::POSITION_AT,
+            MeshBuilder::UV_AT,
+            MeshBuilder::NORMAL_AT,
+            MeshBuilder::COLOR_AT,
+            MeshBuilder::LAYER_AT,
+        ];
+        var all : VkVertexInputAttributeDescription[] = new VkVertexInputAttributeDescription[
+            formats.length
+        ];
+        for (i of 0..formats.length) {
+            all[i] = VkVertexInputAttributeDescription {
+                location: i as i32,
+                binding: 0,
+                format: formats[i],
+                offset: offsets[i],
+            };
         }
-        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        rs.lineWidth = (1.0 as f32);
-        var rss : VkPipelineRasterizationStateCreateInfo[] = new VkPipelineRasterizationStateCreateInfo[1];
-        rss[0] = rs;
+        return all;
+    }
 
-        var ms : VkPipelineMultisampleStateCreateInfo = VkInit::pipelineMultisampleStateCreateInfo();
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        if (spec.renderPass == self.scenePass) {
-            // Whatever draws in the scene pass — meshes, backgrounds, a program's shaders —
-            // has to match the samples of its attachments.
-            ms.rasterizationSamples = self.samples;
-        }
-        var mss : VkPipelineMultisampleStateCreateInfo[] = new VkPipelineMultisampleStateCreateInfo[1];
-        mss[0] = ms;
-
-        var ds : VkPipelineDepthStencilStateCreateInfo = VkInit::pipelineDepthStencilStateCreateInfo();
-        if (spec.depthTest) {
-            ds.depthTestEnable = 1;
-        }
-        if (spec.depthWrite) {
-            ds.depthWriteEnable = 1;
-        }
-        ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    /** The `VkCompareOp` of a depth in front of another. */
+    pub(file) fn nearer(self) : i32 {
         if (self.reverseZ) {
-            ds.depthCompareOp = VK_COMPARE_OP_GREATER;
+            return VK_COMPARE_OP_GREATER;
         }
-        if (!spec.depthTest) {
-            ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
-        }
-        ds.maxDepthBounds = (1.0 as f32);
-        var dss : VkPipelineDepthStencilStateCreateInfo[] = new VkPipelineDepthStencilStateCreateInfo[1];
-        dss[0] = ds;
+        return VK_COMPARE_OP_LESS;
+    }
 
-        var cba : VkPipelineColorBlendAttachmentState[] = new VkPipelineColorBlendAttachmentState[1];
-        var a : VkPipelineColorBlendAttachmentState = VkInit::pipelineColorBlendAttachmentState();
+    /** How what `spec` draws goes over what is there. */
+    pub(file) fn blendOf(self, spec : PipeSpec) : VkPipelineColorBlendAttachmentState {
+        var mix : VkPipelineColorBlendAttachmentState = VkInit::pipelineColorBlendAttachmentState();
         if (spec.blend) {
-            a.blendEnable = 1;
+            mix.blendEnable = 1;
         }
-        a.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        a.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        a.colorBlendOp = VK_BLEND_OP_ADD;
-        a.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        a.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        a.alphaBlendOp = VK_BLEND_OP_ADD;
+        mix.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        mix.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        mix.colorBlendOp = VK_BLEND_OP_ADD;
+        mix.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        mix.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        mix.alphaBlendOp = VK_BLEND_OP_ADD;
         // Into the scene target and the window nothing writes alpha, so both keep the
         // clear's 1.0: the overlay leaves 0 where nothing was drawn, and under
         // `COMPOSITE_ALPHA_INHERIT` a written 0 would let the desktop show through the
         // window. A pass between targets writes all four, so what the next pass reads of
         // a target it did not clear is what the one before it drew.
-        a.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
+        mix.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
             | VK_COLOR_COMPONENT_B_BIT;
         if (spec.renderPass == self.postPass) {
-            a.colorWriteMask = a.colorWriteMask | VK_COLOR_COMPONENT_A_BIT;
+            mix.colorWriteMask = mix.colorWriteMask | VK_COLOR_COMPONENT_A_BIT;
         }
-        cba[0] = a;
-        var cb : VkPipelineColorBlendStateCreateInfo = VkInit::pipelineColorBlendStateCreateInfo();
-        cb.logicOp = VK_LOGIC_OP_COPY;
-        cb.attachmentCount = 1;
-        cb.pAttachments = VkAddr::pipelineColorBlendAttachmentState(cba);
-        var cbs : VkPipelineColorBlendStateCreateInfo[] = new VkPipelineColorBlendStateCreateInfo[1];
-        cbs[0] = cb;
-
-        let dynStates : i32[] = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
-        var dy : VkPipelineDynamicStateCreateInfo = VkInit::pipelineDynamicStateCreateInfo();
-        dy.dynamicStateCount = 2;
-        dy.pDynamicStates = VkAddr::ints(dynStates);
-        var dys : VkPipelineDynamicStateCreateInfo[] = new VkPipelineDynamicStateCreateInfo[1];
-        dys[0] = dy;
-
-        var gi : VkGraphicsPipelineCreateInfo = VkInit::graphicsPipelineCreateInfo();
-        gi.stageCount = 2;
-        gi.pStages = VkAddr::pipelineShaderStageCreateInfo(stages);
-        gi.pVertexInputState = VkAddr::pipelineVertexInputStateCreateInfo(vis);
-        gi.pInputAssemblyState = VkAddr::pipelineInputAssemblyStateCreateInfo(ias);
-        gi.pViewportState = VkAddr::pipelineViewportStateCreateInfo(vps);
-        gi.pRasterizationState = VkAddr::pipelineRasterizationStateCreateInfo(rss);
-        gi.pMultisampleState = VkAddr::pipelineMultisampleStateCreateInfo(mss);
-        gi.pDepthStencilState = VkAddr::pipelineDepthStencilStateCreateInfo(dss);
-        gi.pColorBlendState = VkAddr::pipelineColorBlendStateCreateInfo(cbs);
-        gi.pDynamicState = VkAddr::pipelineDynamicStateCreateInfo(dys);
-        gi.layout = spec.layout;
-        gi.renderPass = spec.renderPass;
-        gi.subpass = 0;
-        gi.basePipelineIndex = -1;
-        var gis : VkGraphicsPipelineCreateInfo[] = new VkGraphicsPipelineCreateInfo[1];
-        gis[0] = gi;
-
-        let r : i32 = ctx.table.createGraphicsPipelines(
-            ctx.device,
-            0,
-            1,
-            VkAddr::graphicsPipelineCreateInfo(gis),
-            Raw::at(ctx.scratch)
-        );
-        if (!VkErr::ok(r)) {
-            return 0;
-        }
-        return Mem::qwordAt(ctx.scratch, 0);
+        return mix;
     }
 
     /** A mesh draw's pipeline in the scene pass: blended or not, one face or both. */
@@ -864,20 +654,31 @@ pub(crate) class VkPipelines {
 
     /** Destroy everything made, in reverse order of creation. */
     pub(crate) fn destroy(mut self, ctx : VkContext) : void {
-        for (i of 0..PIPE_BUILTIN) {
-            let k : i64 = i as i64;
-            if (self.pipelines[k] != 0) {
-                ctx.table.destroyPipeline(ctx.device, self.pipelines[k]);
-                self.pipelines[k] = 0;
+        self.destroyPipelines(ctx);
+        self.destroyPasses(ctx);
+        self.destroyModules(ctx);
+        self.destroyLayouts(ctx);
+    }
+
+    /** `destroy`, for the built-in pipelines. */
+    pub(file) fn destroyPipelines(mut self, ctx : VkContext) : void {
+        for (i of 0..self.pipelines.length) {
+            if (self.pipelines[i] != 0) {
+                ctx.table.destroyPipeline(ctx.device, self.pipelines[i]);
+                self.pipelines[i] = 0;
             }
         }
+    }
+
+    /** `destroy`, for the render passes. */
+    pub(file) fn destroyPasses(mut self, ctx : VkContext) : void {
         let passes : i64[] = [
             self.scenePass,
             self.postPass,
             self.presentPass,
             self.depthClearPass,
         ];
-        for (i of 0..4) {
+        for (i of 0..passes.length) {
             if (passes[i] != 0) {
                 ctx.table.destroyRenderPass(ctx.device, passes[i]);
             }
@@ -886,31 +687,38 @@ pub(crate) class VkPipelines {
         self.postPass = 0;
         self.presentPass = 0;
         self.depthClearPass = 0;
-        for (i of 0..PIPE_MODULES) {
-            let k : i64 = i as i64;
-            if (self.modules[k] != 0) {
-                ctx.table.destroyShaderModule(ctx.device, self.modules[k]);
-                self.modules[k] = 0;
+    }
+
+    /** `destroy`, for the shader modules. */
+    pub(file) fn destroyModules(mut self, ctx : VkContext) : void {
+        for (i of 0..self.modules.length) {
+            if (self.modules[i] != 0) {
+                ctx.table.destroyShaderModule(ctx.device, self.modules[i]);
+                self.modules[i] = 0;
             }
         }
+    }
+
+    /** `destroy`, for the descriptor pool and the layouts. */
+    pub(file) fn destroyLayouts(mut self, ctx : VkContext) : void {
         if (self.pool != 0) {
             ctx.table.destroyDescriptorPool(ctx.device, self.pool);
-            self.pool = 0;
         }
-        if (self.passLayout != 0) {
-            ctx.table.destroyPipelineLayout(ctx.device, self.passLayout);
-            self.passLayout = 0;
-        }
-        if (self.layout != 0) {
-            ctx.table.destroyPipelineLayout(ctx.device, self.layout);
-            self.layout = 0;
+        let layouts : i64[] = [self.passLayout, self.layout];
+        for (i of 0..layouts.length) {
+            if (layouts[i] != 0) {
+                ctx.table.destroyPipelineLayout(ctx.device, layouts[i]);
+            }
         }
         let sets : i64[] = [self.passSetLayout, self.textureLayout, self.frameLayout];
-        for (i of 0..3) {
+        for (i of 0..sets.length) {
             if (sets[i] != 0) {
                 ctx.table.destroyDescriptorSetLayout(ctx.device, sets[i]);
             }
         }
+        self.pool = 0;
+        self.passLayout = 0;
+        self.layout = 0;
         self.passSetLayout = 0;
         self.textureLayout = 0;
         self.frameLayout = 0;
