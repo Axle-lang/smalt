@@ -71,6 +71,7 @@ use crate::render::soft::{target, present, device_soft};
 use crate::sys::dib;
 use crate::sys::vk::{vk_const, vk_types, vk_out, vk_addr, vk_table, vk_present_table};
 use crate::sys::vk::{vk_compute_types, vk_compute_layout, vk_compute_table, vk_probe_table};
+use crate::sys::vk::{vk_raster_types, vk_raster_layout, vk_raster_table};
 use crate::sys::vk::vk_resolver;
 use crate::sys::vk::vk_layout_check;
 use crate::video::{

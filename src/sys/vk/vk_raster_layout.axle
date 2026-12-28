@@ -1,0 +1,29 @@
+// vk_raster_layout — the sizes and offsets of `vk_raster_types`, asserted.
+//
+// The numbers a C compiler measured from `<vulkan/vulkan.h>`; `VkLayout::verify` asks this
+// after its own checks.
+
+use crate::sys::vk::vk_raster_types::VkImageCopy;
+
+/** The raster records' layout check. */
+pub class VkRasterLayout {
+    /** 0 when every record is laid out as in C, else the number of the first check that failed. */
+    pub static fn verify() : i32 {
+        if (sizeof<VkImageCopy>() != 68) {
+            return 701;
+        }
+        if (offsetof(VkImageCopy, srcOffset) != 16) {
+            return 702;
+        }
+        if (offsetof(VkImageCopy, dstSubresource) != 28) {
+            return 703;
+        }
+        if (offsetof(VkImageCopy, dstOffset) != 44) {
+            return 704;
+        }
+        if (offsetof(VkImageCopy, extent) != 56) {
+            return 705;
+        }
+        return 0;
+    }
+}

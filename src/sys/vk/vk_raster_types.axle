@@ -1,0 +1,23 @@
+// vk_raster_types — the Vulkan records only `vk_raster_table` hands over.
+//
+// Same conventions as `vk_types`; held by `vk_raster_layout`.
+
+use crate::sys::vk::vk_types::{VkExtent3D, VkImageSubresourceLayers, VkOffset3D};
+
+/** `VkImageCopy` — 68 bytes. */
+pub extern "C" struct VkImageCopy {
+    /** `srcSubresource`, at byte 0. */
+    pub srcSubresource : VkImageSubresourceLayers;
+
+    /** `srcOffset`, at byte 16. */
+    pub srcOffset : VkOffset3D;
+
+    /** `dstSubresource`, at byte 28. */
+    pub dstSubresource : VkImageSubresourceLayers;
+
+    /** `dstOffset`, at byte 44. */
+    pub dstOffset : VkOffset3D;
+
+    /** `extent`, at byte 56. */
+    pub extent : VkExtent3D;
+}

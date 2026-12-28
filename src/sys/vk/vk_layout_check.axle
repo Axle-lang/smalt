@@ -15,6 +15,7 @@
 // and every offset here, in the same shape, numbered on from the last check.
 
 use crate::sys::vk::vk_compute_layout::VkComputeLayout;
+use crate::sys::vk::vk_raster_layout::VkRasterLayout;
 use crate::sys::vk::vk_types::{
     VkApplicationInfo, VkAttachmentDescription, VkAttachmentReference, VkBufferCopy,
     VkBufferCreateInfo, VkBufferImageCopy, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
@@ -1636,6 +1637,10 @@ pub(crate) class VkLayout {
         if (offsetof(VkMemoryBarrier, dstAccessMask) != 20) {
             return 541;
         }
-        return VkComputeLayout::verify();
+        let compute : i32 = VkComputeLayout::verify();
+        if (compute != 0) {
+            return compute;
+        }
+        return VkRasterLayout::verify();
     }
 }
