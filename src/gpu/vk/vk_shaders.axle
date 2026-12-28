@@ -15,7 +15,7 @@
 // the graveyard two more kinds of object.
 
 use crate::gpu::shader::{ShaderDesc, ShaderKind};
-use crate::gpu::vk::vk_context::VkContext;
+use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::vk::vk_pipelines::{MeshStages, PipeSpec, VkPipelines};
 
 /** Pipelines a shader holds at most: a mesh shader's four. */

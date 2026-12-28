@@ -5,12 +5,12 @@ the design: what a game writes, what is behind it, who owns what, how it is chec
 because it is the reason the work was done — how a CPU-rasterised game such as
 [voxel-axle](https://github.com/Axle-lang/voxel-axle) moves onto it.
 
-> **Status.** It builds with `axle` 0.20.0 on Windows, `examples/gpu_check` passes,
+> **Status.** It builds with `axle` 0.25.0 on Windows, `examples/gpu_check` passes,
 > `examples/gpu_cube --gpu --smoke` draws, re-uploads, reads a frame back and tears down on a
 > discrete GPU through Vulkan (and `--software` on the CPU), and `examples/gpu_shaders` runs a
 > program's own mesh, background and pass shaders and checks the frame it reads back.
-> voxel-axle draws through it. On Linux the X11 port builds and its headless checks pass (Axle 0.20); the Vulkan path has not been run
-> there, and the Wayland port does not compile with the current compiler — see
+> voxel-axle draws through it. On Linux the X11 port draws the same two examples on a software Vulkan, under the
+> validation layer (CI does, on every push); the Wayland port's Vulkan path has not been run — see
 > [How it is checked](#how-it-is-checked-and-what-is-not).
 
 ## The idea
@@ -215,13 +215,16 @@ a frame read back and checked.
 ```
    your game                                  uses: Renderer Scene MeshBuilder Image Material ...
  ┌──────────────────────────────────────────────────────────────────────────────────────┐
- │ gpu/        renderer · scene · handle · mesh_builder · image · light · shader         │
- │             backend (trait GpuBackend)                                                │
- │   soft/     backend_soft          (the CPU rasteriser, behind the same trait)         │
- │   vk/       vk_backend · vk_overlay · vk_swapchain · vk_pipelines · vk_textures       │
- │             vk_targets · vk_shaders · vk_uploads · vk_readback · vk_meshes            │
- │             vk_heap · vk_mem · vk_graveyard · vk_cmd · vk_context · vk_frame          │
- │             vk_error · spirv · vk_check (the headless test door)                      │
+ │ gpu/        renderer · scene · handle · mesh_builder · image · light · shader        │
+ │             backend (trait GpuBackend)                                               │
+ │   soft/     backend_soft          (the CPU rasteriser, behind the same trait)        │
+ │   vk/       vk_backend · vk_frame_slots · vk_overlay · vk_pipelines · vk_textures    │
+ │             vk_targets · vk_shaders · vk_uploads · vk_readback · vk_meshes · vk_msaa │
+ │             vk_frame · spirv · vk_check (the headless test door)                     │
+ │   present/  vk_surface · vk_surface_query · vk_swapchain · vk_semaphore_rest         │
+ │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
+ │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
+ │             vk_mem · vk_heap · heap_ranges · heap_check                              │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
  │ render/  video/  calx                                                                │
  │   video/<port>/sys_vk_surface    SEAM   a window -> a VkSurfaceKHR                   │
@@ -239,6 +242,14 @@ A module never reaches upward. `gpu/` is the new top layer: it reads `render/` (
 Inside it, the portable half (`renderer`, `scene`, `handle`, …) names `vk/` in one place only —
 `Renderer` constructs a `VkBackend` — and `GpuCheck`, the public door a headless test uses to
 look at the backend's blocks and constants, lives in `vk/` beside what it looks into.
+
+The Vulkan code is three directories, each above the next. `device/` is the GPU with no window:
+an instance, a device, memory, numbered submissions. It imports neither `video/` nor `render/`,
+which `check_seam.sh` holds, so work that shows nothing can be built on it alone. `present/` is a
+window as Vulkan sees one, and the only directory of the three that is handed a `Window`. `vk/` is
+the renderer's backend, built on both. A `VkContext` is opened in two steps for that reason: the
+instance; then, once the caller has made its surface, the device — chosen by a `QueueFilter`
+that `present/` implements by asking which GPU can show the surface.
 
 ### Why the seams are where they are
 
@@ -266,13 +277,14 @@ none.
 | The frame's description (camera, sun, lamps, fog, draws) | `Scene` fields | the program | between `reset()` and `render()` | `Renderer::render`, backends |
 | Resolved mesh / texture / shader slot of each draw, background and pass | `DrawItem.meshSlot` / `.texSlot` / `.shaderSlot`, `PassItem` | `Renderer::render` | inside `render()`, before the backend call | the backend |
 | A program shader's modules and pipelines | `VkShaders` slot | `VkShaders` (upload / release; a release waits for the device to go idle) | any time, single thread | `VkBackend` when recording |
-| New texels for a texture | `VkUploads` queue | `Renderer::updateTexture` (copied to the CPU at once, to the slot's staging buffer once its fence is waited on) | recorded ahead of the next frame's scene pass | that frame's draws |
+| New texels for a texture | `VkUploads` queue | `Renderer::updateTexture` (copied to the CPU at once, to the slot's staging buffer once its submission is waited on) | recorded ahead of the next frame's scene pass | that frame's draws |
 | A frame read back | `VkReadback` | `captureNext` arms it; the frame's commands copy the window's image; its fence's wait converts it | until the next `captureNext` | `captured()` |
 | Draw order (opaque in submission order, then blended far to near) | `Scene.order` | `Scene::prepare`, called by `Renderer::render` | inside `render()` | the backend |
 | Which backend slot a handle names | `HandleTable` | `Renderer` (upload / release) | any time, single thread | `Renderer` |
 | A mesh's GPU buffers | `VkMeshes` slot | `VkMeshes::create` / `update` | `update` writes a *new* pair and buries the old | `VkBackend::recordDraw` |
-| When a GPU object may be destroyed | `VkGraveyard` | `bury…` at release; `sweep` at frame start | `sweep` runs after the slot's fence is waited on | — |
-| Device memory ranges | `GpuHeap` free lists | `GpuHeap::alloc` / `release` | single thread | `GpuHeap` |
+| When a GPU object may be destroyed | `VkGraveyard` | `bury…` at release; `sweep` at frame start | `sweep` runs after the slot's submission is waited on | — |
+| Which work has finished | `VkSubmissions.completed` | `VkSubmissions::wait` | only grows | `VkGraveyard`, `VkBackend` |
+| Device memory ranges | `HeapRanges`, one a block | `GpuHeap::alloc` / `release` | single thread | `GpuHeap` |
 | The `Frame` and `Draw` shader blocks | mapped uniform / push memory | `VkFrame::writeFrame` / `writeDraw` | before submit | the shaders |
 | The 2-D layer's pixels | `Renderer.layer` (a block that only grows; outgrown ones kept until `close()`) | the program, through `overlay()` | cleared on first `overlay()` of a frame | the backend |
 | Whether the swapchain is stale | `VkBackend.dirty` | set by `resize`, an out-of-date (or, at a moved size, suboptimal) acquire or present, and `abandon`; cleared only by a build that succeeded | read at the start of `render()` | `VkBackend::render` |
@@ -319,7 +331,7 @@ a compiler that laid one out differently sends `Auto` to the CPU instead of hand
 garbage. Output records the driver fills (properties, capabilities) are not declared as structs
 but read at measured offsets (`vk_out`).
 
-**One frame**, with two in flight: wait the slot's fence → sweep the graveyard → acquire an
+**One frame**, with two in flight: wait for the slot's last submission → sweep the graveyard → acquire an
 image, waiting at most a tenth of a second (an out-of-date swapchain is rebuilt and the frame
 skipped — that is how a resize is absorbed) → write the frame block, stage the overlay and any
 texture updates → record (the uploads; the scene pass: background, opaque then blended draws;
@@ -337,13 +349,18 @@ upload that met a lost device — the cases that used to be a black window forev
 **Memory** is taken from the driver in 64 MiB blocks and sub-allocated (`vk_heap`), because a
 driver promises only 4096 allocations and a voxel world has more chunk meshes than that. A request
 the driver will not give a 64 MiB block for is retried with a block its own size, and a type it
-refused is remembered as full until memory of it is given back. The allocator's invariants — no
-overlap, alignment, free neighbours merged, `freeBytes` the sum of the free ranges — are written
-at the top of `vk_heap.axle`; nothing in the tree exercises them without a device.
+refused is remembered as full until memory of it is given back. Which bytes of a
+block are free is `heap_ranges`, which needs no device: `gpu_check` runs random traffic through it
+and looks at every invariant — no overlap, alignment, free neighbours merged, `freeBytes` the sum
+of the free ranges — at each step.
+
+**Work is numbered.** Every submission gets a serial (`vk_submissions`), and since one queue
+finishes them in order, one number says what is done. It is what a frame slot waits for before it
+is written again, and what the graveyard dates its dead with.
 
 **A resource is never destroyed while a frame can still name it.** `VkGraveyard` buries a
-released resource with the number of the frame being built and frees it once the fence of the
-slot that could have used it has been waited on. `Renderer::updateMesh` therefore makes a *new*
+released resource with the serial of the next submission and frees it once every one before that
+has finished. `Renderer::updateMesh` therefore makes a *new*
 buffer pair, swaps it in and buries the old — never a write into a buffer the GPU may be
 reading.
 
@@ -389,16 +406,20 @@ All of it is Axle, plus `check_seam.sh`:
 | `examples/bc_check` | Block-compressed upload: the BC1, BC2 and BC3 decoders against hand-computed blocks; the layout arithmetic and every refusal a `BcImage` makes; a BC1 array of 8 x 8, two layers and four levels uploaded and read back, every level and layer (nearest and linear, UNORM and sRGB) within 3 of what the blocks decode to; BC2 and BC3 colour and alpha read back through an alpha test; the textured cube against the same texture uploaded as RGBA8 (the maximum and mean per-channel difference are printed); and, with `--bench`, the upload times, the bytes sent and a 30-cycle memory loop that must stay flat. `--nofeature` runs the decode fallback on a GPU that has the feature, `--software` the CPU rasteriser. |
 | `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
+| `tools/vulkan_check.sh` | `gpu_shaders` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
 | `VkContext` at start-up | The record layouts again, on the machine that is about to use them, before any reaches a driver. |
-| `check_seam.sh` (`--selftest`) | The OS stays inside the port directories — an `extern "C" from`, a bare `extern "C" fn`, a `native fn` or an `@link` outside a port is refused, and so is a `use` that crosses into another port. |
+| `check_seam.sh` (`--selftest`) | The OS stays inside the port directories — an `extern "C" from`, a bare `extern "C" fn`, a `native fn` or an `@link` outside a port is refused, and so is a `use` that crosses into another port, or one in `gpu/device/` that reaches a window. |
 
-**Not checked:** `bc_check` under the validation layer, and on any device but the one it ran on; that the built-in shading's picture is right (gpu_cube has run on one Windows
-discrete GPU; its pixels are read back, not asserted); the program shaders, passes, texture
-updates and read-back under the validation layer (gpu_shaders checks their pixels, without it); the sub-allocator under random traffic; that the
-embedded SPIR-V is what the GLSL compiles to (see [Changing a shader](#changing-a-shader)); X11
-and Wayland surface creation, and any Linux Vulkan run (X11 builds, and the headless `gpu_check` passes there); a swapchain rebuilt
-under the validation layer (no run resizes the window); a lost device or surface (the paths are
-written, not provoked); high-DPI; multiple monitors.
+A smoke run steps its scene by a fixed sixtieth of a second, so the frame `gpu_cube` reads back is
+the same picture every time: a change meant to leave the picture alone is checked by comparing
+its `gpu_cube.bmp`, and `gpu_shaders.bmp`, with those of the version before, byte for byte.
+
+**Not checked:** any device but one AMD discrete GPU and lavapipe; that the built-in shading's
+picture is right (its pixels are compared between versions, not against a reference); that the
+embedded SPIR-V is what the GLSL compiles to (see [Changing a shader](#changing-a-shader)); Wayland
+surface creation; a swapchain rebuilt, by a gate — a window was resized 25 times and minimised by
+hand under the validation layer, on Windows, without a message, and no run in the tree does it; a
+lost device or surface (the paths are written, not provoked); high-DPI; multiple monitors.
 
 ## How voxel-axle uses it
 
@@ -424,7 +445,7 @@ pixels within four levels of each other.
 
 ## Limits and next steps
 
-* **Linux: X11 builds and `gpu_check` passes; the Vulkan path has not run there**, and the Wayland port does not compile with the current compiler — see the status note at the top.
+* **Linux: the Vulkan path has run on a software device only**, through X11; on Wayland it has not run.
 * **A program's shaders are SPIR-V it compiles itself** (`tools/spirv_tables.py`); the CPU
   fallback cannot run them. A pass reads two colour targets and the depth, no more.
 * **No shadow maps, no MSAA, no instancing.** A program draws shadows the way voxel does — baked

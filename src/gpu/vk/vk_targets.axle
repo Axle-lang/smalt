@@ -17,10 +17,10 @@
 // Everything here is used by frames in flight, so it is destroyed only after the device
 // has gone idle — which is when the swapchain is rebuilt, the one time these are.
 
-use crate::gpu::vk::vk_context::VkContext;
-use crate::gpu::vk::vk_error::VkErr;
-use crate::gpu::vk::vk_heap::GpuHeap;
-use crate::gpu::vk::vk_mem::{GpuImage, VkMem};
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuImage, VkMem};
 use crate::gpu::vk::vk_pipelines::VkPipelines;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
@@ -33,7 +33,7 @@ use crate::sys::vk::vk_const::{
     VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SUCCESS, VK_ERROR_OUT_OF_DEVICE_MEMORY
 };
-use crate::sys::vk::vk_table::VkAddr;
+use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
     VkDescriptorImageInfo, VkDescriptorSetAllocateInfo, VkFramebufferCreateInfo, VkInit,
     VkWriteDescriptorSet

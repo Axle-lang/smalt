@@ -1,0 +1,246 @@
+// vk_surface_query — what a surface offers, and what a swapchain takes of it.
+//
+// **Format**: `B8G8R8A8_UNORM` in the sRGB-nonlinear colour space when the surface offers
+// it — the common one, and the byte order `Image` and the CPU renderer already use, so the
+// two backends show the same colours — otherwise the surface's first format and colour
+// space. It is picked once, before the render pass is built for it, and every rebuild
+// reuses it. **Composite alpha**: opaque when offered, else the lowest mode the surface
+// supports. **Present mode**:
+// with `vsync` the first-in-first-out queue every driver must have; without, `IMMEDIATE`
+// (tears, lowest latency) then `MAILBOX` (no tear, newest frame wins) if offered, then
+// FIFO. **Image count**: one more than the minimum, clamped to the maximum, so the program
+// is never made to wait for the presentation engine to release an image it has just asked
+// for. **Extent**: the surface's, or — when the window system leaves it to the program
+// (Wayland reports 0xFFFFFFFF) — the window's size clamped into the allowed range.
+//
+// Each answer is a value: a query that failed says so in it, with the driver's code where
+// one is worth keeping.
+
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::present::vk_surface::VkSurface;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+    VK_ERROR_OUT_OF_HOST_MEMORY, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_NOT_READY, VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR,
+    VK_PRESENT_MODE_MAILBOX_KHR, VK_SUCCESS
+};
+use crate::sys::vk::vk_out::{
+    VKO_SURFACE_CAPABILITIES_KHR_BYTES, VKO_SURFACE_CAPABILITIES_KHR_CURRENT_EXTENT,
+    VKO_SURFACE_CAPABILITIES_KHR_CURRENT_TRANSFORM, VKO_SURFACE_CAPABILITIES_KHR_MAX_IMAGE_COUNT,
+    VKO_SURFACE_CAPABILITIES_KHR_MAX_IMAGE_EXTENT, VKO_SURFACE_CAPABILITIES_KHR_MIN_IMAGE_COUNT,
+    VKO_SURFACE_CAPABILITIES_KHR_MIN_IMAGE_EXTENT,
+    VKO_SURFACE_CAPABILITIES_KHR_SUPPORTED_COMPOSITE_ALPHA,
+    VKO_SURFACE_CAPABILITIES_KHR_SUPPORTED_USAGE_FLAGS, VKO_SURFACE_FORMAT_KHR_BYTES,
+    VKO_SURFACE_FORMAT_KHR_COLOR_SPACE, VKO_SURFACE_FORMAT_KHR_FORMAT
+};
+
+/** Formats and present modes read from a surface, at most. */
+const QUERY_MAX : i32 = 64;
+
+/** A colour format and the colour space that goes with it. */
+pub(crate) struct SurfaceFormat {
+    /** The `VkFormat`; 0 when the surface lists none. */
+    pub format : i32 = 0;
+
+    /** The `VkColorSpaceKHR`. */
+    pub space : i32 = 0;
+
+    /** The pair for the surface; see the header. */
+    pub(crate) static fn pick(ctx : VkContext, surface : VkSurface) : SurfaceFormat {
+        let list : i64 = Mem::takeZeroed((QUERY_MAX as i64) * VKO_SURFACE_FORMAT_KHR_BYTES + 8);
+        if (list == 0) {
+            return SurfaceFormat { format: 0, space: 0 };
+        }
+        defer Mem::release(list);
+        let countAt : i64 = list + (QUERY_MAX as i64) * VKO_SURFACE_FORMAT_KHR_BYTES;
+        Mem::putDword(countAt, 0, QUERY_MAX);
+        let r : i32 = surface.table.getPhysicalDeviceSurfaceFormatsKHR(
+            ctx.physical,
+            surface.handle,
+            Raw::at(countAt),
+            Raw::at(list)
+        );
+        if (!VkErr::ok(r)) {
+            return SurfaceFormat { format: 0, space: 0 };
+        }
+        return SurfaceFormat::choose(list, Mem::dwordAt(countAt, 0).min(QUERY_MAX));
+    }
+
+    /** The usual pair when it is among the `n` at `list`, else the first. */
+    pub(file) static fn choose(list : i64, n : i32) : SurfaceFormat {
+        let usual : SurfaceFormat = SurfaceFormat {
+            format: VK_FORMAT_B8G8R8A8_UNORM,
+            space: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+        };
+        for (i of 0..n) {
+            let one : SurfaceFormat = SurfaceFormat::at(list, i);
+            if (one.format == usual.format && one.space == usual.space) {
+                return usual;
+            }
+        }
+        if (n <= 0) {
+            return SurfaceFormat { format: 0, space: 0 };
+        }
+        let first : SurfaceFormat = SurfaceFormat::at(list, 0);
+        if (first.format == 0 && n == 1) {
+            // A lone VK_FORMAT_UNDEFINED means "any format": take the usual one.
+            return usual;
+        }
+        return first;
+    }
+
+    /** Entry `i` of the `VkSurfaceFormatKHR`s at `list`. */
+    pub(file) static fn at(list : i64, i : i32) : SurfaceFormat {
+        let off : i64 = (i as i64) * VKO_SURFACE_FORMAT_KHR_BYTES;
+        return SurfaceFormat {
+            format: Mem::dwordAt(list, off + VKO_SURFACE_FORMAT_KHR_FORMAT),
+            space: Mem::dwordAt(list, off + VKO_SURFACE_FORMAT_KHR_COLOR_SPACE),
+        };
+    }
+}
+
+/** The present mode a swapchain takes. */
+pub(crate) class PresentMode {
+    /**
+     * The mode for `vsync`; see the header. FIFO is the one every surface has, so it is
+     * also the answer to a query that failed: the failure itself, if it is a lost
+     * surface, is the swapchain create's to report.
+     */
+    pub(crate) static fn pick(ctx : VkContext, surface : VkSurface, vsync : bool) : i32 {
+        if (vsync) {
+            return VK_PRESENT_MODE_FIFO_KHR;
+        }
+        let list : i64 = Mem::takeZeroed((QUERY_MAX as i64) * 4 + 8);
+        if (list == 0) {
+            return VK_PRESENT_MODE_FIFO_KHR;
+        }
+        defer Mem::release(list);
+        let countAt : i64 = list + (QUERY_MAX as i64) * 4;
+        Mem::putDword(countAt, 0, QUERY_MAX);
+        let r : i32 = surface.table.getPhysicalDeviceSurfacePresentModesKHR(
+            ctx.physical,
+            surface.handle,
+            Raw::at(countAt),
+            Raw::at(list)
+        );
+        if (!VkErr::ok(r)) {
+            return VK_PRESENT_MODE_FIFO_KHR;
+        }
+        return PresentMode::fastest(list, Mem::dwordAt(countAt, 0).min(QUERY_MAX));
+    }
+
+    /** The mode among the `n` at `list` that waits least for the screen. */
+    pub(file) static fn fastest(list : i64, n : i32) : i32 {
+        if (PresentMode::lists(list, n, VK_PRESENT_MODE_IMMEDIATE_KHR)) {
+            return VK_PRESENT_MODE_IMMEDIATE_KHR;
+        }
+        if (PresentMode::lists(list, n, VK_PRESENT_MODE_MAILBOX_KHR)) {
+            return VK_PRESENT_MODE_MAILBOX_KHR;
+        }
+        return VK_PRESENT_MODE_FIFO_KHR;
+    }
+
+    /** Whether `mode` is among the `n` at `list`. */
+    pub(file) static fn lists(list : i64, n : i32, mode : i32) : bool {
+        for (i of 0..n) {
+            if (Mem::wordOf(list, i as i64) == mode) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+/** The images a swapchain should ask for: how many, how big, and how they may be used. */
+pub(crate) struct SurfaceShape {
+    /**
+     * `VK_SUCCESS`; `VK_NOT_READY` for a window with no area, which may have one later; or
+     * the error the query answered. Nothing else is meaningful unless it is `VK_SUCCESS`.
+     */
+    pub result : i32 = 0;
+
+    pub w         : i32 = 0;
+    pub h         : i32 = 0;
+    pub images    : i32 = 0;
+    pub transform : i32 = 0;
+
+    /** The composite alpha mode. */
+    pub alpha : i32 = 0;
+
+    /** Whether the images can be copied out of. */
+    pub readable : bool = false;
+
+    /** The shape for a window of `winW` x `winH`, with at most `most` images. */
+    pub(crate) static fn read(
+        ctx : VkContext,
+        surface : VkSurface,
+        winW : i32,
+        winH : i32,
+        most : i32
+    ) : SurfaceShape {
+        let caps : i64 = Mem::takeZeroed(VKO_SURFACE_CAPABILITIES_KHR_BYTES);
+        if (caps == 0) {
+            return SurfaceShape { result: VK_ERROR_OUT_OF_HOST_MEMORY };
+        }
+        defer Mem::release(caps);
+        let r : i32 = surface.table.getPhysicalDeviceSurfaceCapabilitiesKHR(
+            ctx.physical,
+            surface.handle,
+            Raw::at(caps)
+        );
+        if (!VkErr::ok(r)) {
+            return SurfaceShape { result: r };
+        }
+        return SurfaceShape::from(caps, winW, winH, most);
+    }
+
+    /** The shape out of the `VkSurfaceCapabilitiesKHR` at `caps`. */
+    pub(file) static fn from(caps : i64, winW : i32, winH : i32, most : i32) : SurfaceShape {
+        let w : i32 = SurfaceShape::side(caps, 0, winW);
+        let h : i32 = SurfaceShape::side(caps, 4, winH);
+        if (w <= 0 || h <= 0) {
+            return SurfaceShape { result: VK_NOT_READY };
+        }
+        var images : i32 = Mem::dwordAt(caps, VKO_SURFACE_CAPABILITIES_KHR_MIN_IMAGE_COUNT) + 1;
+        let maxImages : i32 = Mem::dwordAt(caps, VKO_SURFACE_CAPABILITIES_KHR_MAX_IMAGE_COUNT);
+        if (maxImages > 0) {
+            images = images.min(maxImages);
+        }
+        let usage : i32 = Mem::dwordAt(caps, VKO_SURFACE_CAPABILITIES_KHR_SUPPORTED_USAGE_FLAGS);
+        return SurfaceShape {
+            result: VK_SUCCESS,
+            w: w,
+            h: h,
+            images: images.min(most),
+            transform: Mem::dwordAt(caps, VKO_SURFACE_CAPABILITIES_KHR_CURRENT_TRANSFORM),
+            alpha: SurfaceShape::alphaOf(Mem::dwordAt(
+                caps,
+                VKO_SURFACE_CAPABILITIES_KHR_SUPPORTED_COMPOSITE_ALPHA
+            )),
+            readable: (usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0,
+        };
+    }
+
+    /** The width (`off` 0) or height (`off` 4): the surface's, or the window's clamped. */
+    pub(file) static fn side(caps : i64, off : i64, window : i32) : i32 {
+        let current : i32 = Mem::dwordAt(caps, VKO_SURFACE_CAPABILITIES_KHR_CURRENT_EXTENT + off);
+        // 0xFFFFFFFF: the window system leaves the size to the program.
+        if (Mem::dwordAt(caps, VKO_SURFACE_CAPABILITIES_KHR_CURRENT_EXTENT) != -1) {
+            return current;
+        }
+        return window
+            .max(Mem::dwordAt(caps, VKO_SURFACE_CAPABILITIES_KHR_MIN_IMAGE_EXTENT + off))
+            .min(Mem::dwordAt(caps, VKO_SURFACE_CAPABILITIES_KHR_MAX_IMAGE_EXTENT + off));
+    }
+
+    /** Opaque when offered; otherwise the lowest bit the surface sets (it must set one). */
+    pub(file) static fn alphaOf(bits : i32) : i32 {
+        if ((bits & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0 || bits == 0) {
+            return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        }
+        return bits & (0 - bits);
+    }
+}

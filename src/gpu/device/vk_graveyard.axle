@@ -1,40 +1,33 @@
 // vk_graveyard — where a resource waits until the GPU can no longer be reading it.
 //
-// A frame is *recorded* on the CPU and *run* on the GPU some time later, and with
-// two frames in flight there are always commands in the queue that name buffers and
-// images by handle. Destroy one of those the moment the program lets go of it and the
-// GPU reads freed memory: a crash on one driver, a flicker of someone else's geometry
-// on another, nothing at all on the machine it was written on.
+// Work is *recorded* on the CPU and *run* on the GPU some time later, so there are always
+// commands in the queue that name buffers and images by handle. Destroy one of those the
+// moment the program lets go of it and the GPU reads freed memory: a crash on one driver,
+// a flicker of someone else's geometry on another, nothing at all on the machine it was
+// written on.
 //
-// So nothing a draw can reach is destroyed when it is released. It is *buried* with
-// the number of the frame being built, and `sweep` — called once per frame, after the
-// frame fence of the slot about to be reused has been waited on — destroys what no
-// frame still running can name. That is the whole of "safe while frames that drew it
-// are in flight".
+// So nothing the GPU can reach is destroyed when it is released. It is *buried* with the
+// serial the next submission will get (`VkSubmissions::next`), and `sweep` destroys what
+// no unfinished submission can name.
 //
 // # The arithmetic
 //
-// Frames are numbered from 1 and the backend keeps `FRAMES_IN_FLIGHT` (`vk_frame`) of them. Burying
-// at frame N means frames up to N - 1 may still reference the resource (frame N has
-// not been recorded yet, or was recorded without it). Waiting on a slot's fence at
-// the start of frame M proves frame M - FRAMES_IN_FLIGHT is complete — and in order,
-// every frame before it. So a resource buried at N is free once
-// `N - 1 <= M - FRAMES_IN_FLIGHT`. `sweep(…, completed)` takes that right-hand side.
+// Burying at serial N means submissions up to N - 1 may still use the resource: N has not
+// been recorded yet, or was recorded without it. So it is free once `N - 1 <= completed`,
+// `completed` being the serial up to which everything has finished.
 //
-// A semaphore is the one thing buried that a *present* rather than a draw may still be
-// waiting on, and no fence covers a present in Vulkan 1.0. The swapchain buries the
-// per-image semaphores of a swapchain it replaces a full round of frames later than a
-// draw's resources, which is the margin every implementation leaves in practice.
+// The one thing this does not cover is a semaphore a *present* waits on, which no
+// submission finishing says anything about: `vk_semaphore_rest` keeps those.
 //
 // # When it fills
 //
-// The table is bounded. A frame that retires more than `CAPACITY` resources — a
+// The table is bounded. A program that retires more than `CAPACITY` resources — a
 // whole world re-meshed at once — makes `bury…` answer false, and the caller does what
 // is always correct: wait for the device to go idle, `flush`, and bury again.
 
-use crate::gpu::vk::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
-use crate::gpu::vk::vk_heap::{GpuHeap, HeapAlloc};
-use crate::gpu::vk::vk_mem::{GpuBuffer, GpuImage, VkMem};
+use crate::gpu::device::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
+use crate::gpu::device::vk_heap::{GpuHeap, HeapAlloc};
+use crate::gpu::device::vk_mem::{GpuBuffer, GpuImage, VkMem};
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 
@@ -53,9 +46,6 @@ const GRAVE_SAMPLER : i32 = 4;
 /** A buried descriptor set. */
 const GRAVE_SET : i32 = 5;
 
-/** A buried semaphore. */
-const GRAVE_SEMAPHORE : i32 = 6;
-
 /** Resources waiting to be destroyed. */
 pub(crate) class VkGraveyard {
     /** Entries the table holds. */
@@ -67,6 +57,10 @@ pub(crate) class VkGraveyard {
     offsets : i64[];
     sizes   : i64[];
     born    : i64[];
+
+    /** The descriptor pool a buried set came from. */
+    pools : i64[];
+
     count   : i32 = 0;
 
     /** Descriptor sets among the entries: still allocated from the pool. */
@@ -81,6 +75,7 @@ pub(crate) class VkGraveyard {
         self.offsets = new i64[n];
         self.sizes = new i64[n];
         self.born = new i64[n];
+        self.pools = new i64[n];
     }
 
     /** Entries waiting. */
@@ -99,7 +94,7 @@ pub(crate) class VkGraveyard {
     }
 
     /** Add one entry; false when full. */
-    pub(file) fn add(mut self, kind : i32, handle : i64, alloc : HeapAlloc, frame : i64) : bool {
+    pub(file) fn add(mut self, kind : i32, handle : i64, alloc : HeapAlloc, serial : i64) : bool {
         if (self.count >= VkGraveyard::CAPACITY) {
             return false;
         }
@@ -109,65 +104,59 @@ pub(crate) class VkGraveyard {
         self.blocks[i] = alloc.block;
         self.offsets[i] = alloc.offset;
         self.sizes[i] = alloc.size;
-        self.born[i] = frame;
+        self.born[i] = serial;
+        self.pools[i] = 0;
         self.count += 1;
         return true;
     }
 
-    /** Bury a buffer and its memory at `frame`; false when full. */
-    pub(crate) fn buryBuffer(mut self, b : GpuBuffer, frame : i64) : bool {
+    /** Bury a buffer and its memory at `serial`; false when full. */
+    pub(crate) fn buryBuffer(mut self, b : GpuBuffer, serial : i64) : bool {
         if (b.buffer == 0) {
             return true;
         }
-        return self.add(GRAVE_BUFFER, b.buffer, b.alloc, frame);
+        return self.add(GRAVE_BUFFER, b.buffer, b.alloc, serial);
     }
 
-    /** Bury an image and its memory at `frame`; false when full. */
-    pub(crate) fn buryImage(mut self, i : GpuImage, frame : i64) : bool {
+    /** Bury an image and its memory at `serial`; false when full. */
+    pub(crate) fn buryImage(mut self, i : GpuImage, serial : i64) : bool {
         if (i.image == 0) {
             return true;
         }
-        return self.add(GRAVE_IMAGE, i.image, i.alloc, frame);
+        return self.add(GRAVE_IMAGE, i.image, i.alloc, serial);
     }
 
-    /** Bury an image view at `frame`; false when full. */
-    pub(crate) fn buryView(mut self, view : i64, frame : i64) : bool {
+    /** Bury an image view at `serial`; false when full. */
+    pub(crate) fn buryView(mut self, view : i64, serial : i64) : bool {
         if (view == 0) {
             return true;
         }
-        return self.add(GRAVE_VIEW, view, HeapAlloc::none(), frame);
+        return self.add(GRAVE_VIEW, view, HeapAlloc::none(), serial);
     }
 
-    /** Bury a sampler at `frame`; false when full. */
-    pub(crate) fn burySampler(mut self, sampler : i64, frame : i64) : bool {
+    /** Bury a sampler at `serial`; false when full. */
+    pub(crate) fn burySampler(mut self, sampler : i64, serial : i64) : bool {
         if (sampler == 0) {
             return true;
         }
-        return self.add(GRAVE_SAMPLER, sampler, HeapAlloc::none(), frame);
+        return self.add(GRAVE_SAMPLER, sampler, HeapAlloc::none(), serial);
     }
 
-    /** Bury a descriptor set at `frame`; false when full. */
-    pub(crate) fn burySet(mut self, set : i64, frame : i64) : bool {
+    /** Bury a descriptor set of `pool` at `serial`; false when full. */
+    pub(crate) fn burySet(mut self, set : i64, pool : i64, serial : i64) : bool {
         if (set == 0) {
             return true;
         }
-        if (!self.add(GRAVE_SET, set, HeapAlloc::none(), frame)) {
+        if (!self.add(GRAVE_SET, set, HeapAlloc::none(), serial)) {
             return false;
         }
+        self.pools[(self.count - 1) as i64] = pool;
         self.sets += 1;
         return true;
     }
 
-    /** Bury a semaphore at `frame`; false when full. */
-    pub(crate) fn burySemaphore(mut self, semaphore : i64, frame : i64) : bool {
-        if (semaphore == 0) {
-            return true;
-        }
-        return self.add(GRAVE_SEMAPHORE, semaphore, HeapAlloc::none(), frame);
-    }
-
     /** Destroy entry `i` now. */
-    pub(file) fn destroyOne(mut self, ctx : VkContext, mut heap : GpuHeap, pool : i64, i : i32) : void {
+    pub(file) fn destroyOne(mut self, ctx : VkContext, mut heap : GpuHeap, i : i32) : void {
         let k : i64 = i as i64;
         let kind : i32 = self.kinds[k];
         let handle : i64 = self.handles[k];
@@ -192,29 +181,21 @@ pub(crate) class VkGraveyard {
         } else if (kind == GRAVE_SET) {
             let one : i64 = ctx.scratch + CTX_SCRATCH_GRAVE;
             Mem::putQword(one, 0, handle);
-            ctx.table.freeDescriptorSets(ctx.device, pool, 1, Raw::at(one));
+            ctx.table.freeDescriptorSets(ctx.device, self.pools[k], 1, Raw::at(one));
             self.sets -= 1;
-        } else if (kind == GRAVE_SEMAPHORE) {
-            ctx.table.destroySemaphore(ctx.device, handle);
         }
     }
 
     /**
-     * Destroy every entry buried at a frame `N` with `N - 1 <= completed`, keeping the
+     * Destroy every entry buried at a serial `N` with `N - 1 <= completed`, keeping the
      * rest in order.
      */
-    pub(crate) fn sweep(
-        mut self,
-        ctx : VkContext,
-        mut heap : GpuHeap,
-        pool : i64,
-        completed : i64
-    ) : void {
+    pub(crate) fn sweep(mut self, ctx : VkContext, mut heap : GpuHeap, completed : i64) : void {
         var kept : i32 = 0;
         for (i of 0..self.count) {
             let k : i64 = i as i64;
             if (self.born[k] - 1 <= completed) {
-                self.destroyOne(ctx, mut heap, pool, i);
+                self.destroyOne(ctx, mut heap, i);
             } else {
                 if (kept != i) {
                     let d : i64 = kept as i64;
@@ -224,6 +205,7 @@ pub(crate) class VkGraveyard {
                     self.offsets[d] = self.offsets[k];
                     self.sizes[d] = self.sizes[k];
                     self.born[d] = self.born[k];
+                    self.pools[d] = self.pools[k];
                 }
                 kept += 1;
             }
@@ -232,9 +214,9 @@ pub(crate) class VkGraveyard {
     }
 
     /** Destroy everything at once. Only after the device has gone idle. */
-    pub(crate) fn flush(mut self, ctx : VkContext, mut heap : GpuHeap, pool : i64) : void {
+    pub(crate) fn flush(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
         for (i of 0..self.count) {
-            self.destroyOne(ctx, mut heap, pool, i);
+            self.destroyOne(ctx, mut heap, i);
         }
         self.count = 0;
     }

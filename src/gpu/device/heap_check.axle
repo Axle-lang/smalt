@@ -1,0 +1,142 @@
+// heap_check — random traffic through `HeapRanges`, every invariant looked at each step.
+//
+// The check keeps its own list of the pieces it was handed, so it does not believe the
+// allocator about anything: overlap and accounting are worked out from what was asked and
+// answered. It lives beside what it checks because `HeapRanges` is the crate's own;
+// `GpuCheck::heapRanges` is how a test asks for it.
+
+use crate::gpu::device::heap_ranges::HeapRanges;
+
+/** Pieces held at once, at most. */
+const HEAPCHECK_PIECES : i32 = 200;
+
+/** Bytes in the block. */
+const HEAPCHECK_BLOCK : i64 = 1048576;
+
+/** A block under random traffic. */
+pub(crate) class HeapCheck {
+    ranges  : HeapRanges;
+    offsets : i64[];
+    sizes   : i64[];
+    held    : i32 = 0;
+
+    /** The generator's state (xorshift). */
+    state : i64 = 1;
+
+    /** An empty block, and a generator started from `seed`. */
+    constructor(seed : i32) {
+        self.ranges = new HeapRanges();
+        self.offsets = new i64[HEAPCHECK_PIECES as i64];
+        self.sizes = new i64[HEAPCHECK_PIECES as i64];
+        self.state = (seed as i64) | 1;
+    }
+
+    /**
+     * 0 when `steps` random takes and gives keep every invariant and giving everything
+     * back leaves one free range; else 1 a piece misaligned or out of the block, 2 two
+     * pieces overlapping, 3 the free bytes wrong, 4 the free ranges unsorted, touching or
+     * not summing to the free bytes, 5 a give refused, 6 the block not whole at the end,
+     * 7 no memory.
+     */
+    pub(crate) fn run(mut self, steps : i32) : i32 {
+        if (!self.ranges.open(HEAPCHECK_BLOCK)) {
+            return 7;
+        }
+        var problem : i32 = 0;
+        for (i of 0..steps) {
+            if (problem == 0) {
+                problem = self.step();
+            }
+        }
+        while (problem == 0 && self.held > 0) {
+            problem = self.giveOne();
+        }
+        if (problem == 0 && !(self.ranges.isEmpty() && self.ranges.count == 1)) {
+            problem = 6;
+        }
+        self.ranges.close();
+        return problem;
+    }
+
+    /** The next random number in 0..`below`. */
+    pub(file) fn random(mut self, below : i64) : i64 {
+        var x : i64 = self.state;
+        x = x ^ (x << 13);
+        x = x ^ (x >>> 7);
+        x = x ^ (x << 17);
+        self.state = x;
+        return (x & 0x3FFFFFFF) % below;
+    }
+
+    /** One take or one give, and the look at what it left. */
+    pub(file) fn step(mut self) : i32 {
+        var problem : i32 = 0;
+        if (self.held < HEAPCHECK_PIECES && (self.held == 0 || self.random(100) < 55)) {
+            problem = self.takeOne();
+        } else {
+            problem = self.giveOne();
+        }
+        if (problem != 0) {
+            return problem;
+        }
+        return self.look();
+    }
+
+    /** Take a random piece; a refusal is allowed, a wrong answer is not. */
+    pub(file) fn takeOne(mut self) : i32 {
+        let size : i64 = self.random(16000) + 1;
+        let align : i64 = (1 as i64) << self.random(12);
+        let at : i64 = self.ranges.take(size, align);
+        if (at < 0) {
+            return 0;
+        }
+        if (at % align != 0 || at + size > HEAPCHECK_BLOCK) {
+            return 1;
+        }
+        for (i of 0..(self.held as i64)) {
+            if (at < self.offsets[i] + self.sizes[i] && self.offsets[i] < at + size) {
+                return 2;
+            }
+        }
+        self.offsets[self.held as i64] = at;
+        self.sizes[self.held as i64] = size;
+        self.held += 1;
+        return 0;
+    }
+
+    /** Give a random piece back. */
+    pub(file) fn giveOne(mut self) : i32 {
+        let i : i64 = self.random(self.held as i64);
+        if (!self.ranges.give(self.offsets[i], self.sizes[i])) {
+            return 5;
+        }
+        self.held -= 1;
+        self.offsets[i] = self.offsets[self.held as i64];
+        self.sizes[i] = self.sizes[self.held as i64];
+        return 0;
+    }
+
+    /** The accounting and the shape of the free list. */
+    pub(file) fn look(self) : i32 {
+        var out : i64 = 0;
+        for (i of 0..(self.held as i64)) {
+            out += self.sizes[i];
+        }
+        if (self.ranges.freeBytes != HEAPCHECK_BLOCK - out) {
+            return 3;
+        }
+        var sum : i64 = 0;
+        var end : i64 = -1;
+        for (i of 0..self.ranges.count) {
+            if (self.ranges.offsetOf(i) <= end || self.ranges.sizeOf(i) <= 0) {
+                return 4;
+            }
+            end = self.ranges.offsetOf(i) + self.ranges.sizeOf(i);
+            sum += self.ranges.sizeOf(i);
+        }
+        if (sum != self.ranges.freeBytes) {
+            return 4;
+        }
+        return 0;
+    }
+}

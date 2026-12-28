@@ -733,6 +733,16 @@ fn checkShading() : i32 {
     return fails;
 }
 
+/** The memory sub-allocator's free list, under random traffic from several seeds. */
+fn checkHeap() : i32 {
+    var fails : i32 = 0;
+    for (seed of 1..9) {
+        let broke : i32 = GpuCheck::heapRanges(seed * 7919, 5000);
+        fails += expect(broke == 0, "the free list holds for seed ${seed} (broken invariant: ${broke})");
+    }
+    return fails;
+}
+
 /** The facts written in more than one place, and the overlay texture's sizing. */
 fn checkConstants() : i32 {
     var fails : i32 = 0;
@@ -795,6 +805,7 @@ fn main() : i32 {
     fails += checkInverse();
     fails += checkShading();
     fails += checkConstants();
+    fails += checkHeap();
     fails += checkMaterials();
     fails += checkShaders();
     if (fails == 0) {

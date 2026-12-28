@@ -55,12 +55,12 @@
 
 use crate::gpu::bc_image::{BcFormat, BcImage};
 use crate::gpu::image::{Image, SamplerDesc};
-use crate::gpu::vk::vk_cmd::VkCmd;
-use crate::gpu::vk::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
-use crate::gpu::vk::vk_error::VkErr;
-use crate::gpu::vk::vk_graveyard::VkGraveyard;
-use crate::gpu::vk::vk_heap::GpuHeap;
-use crate::gpu::vk::vk_mem::{GpuBuffer, GpuImage, MemUse, VkMem};
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, GpuImage, MemUse, VkMem};
 use crate::gpu::vk::vk_pipelines::VkPipelines;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
@@ -77,7 +77,7 @@ use crate::sys::vk::vk_const::{
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
     VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST
 };
-use crate::sys::vk::vk_table::VkAddr;
+use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
     VkBufferImageCopy, VkDescriptorImageInfo, VkDescriptorSetAllocateInfo, VkExtent3D,
     VkImageSubresourceLayers, VkInit, VkOffset3D, VkSamplerCreateInfo, VkWriteDescriptorSet
@@ -193,10 +193,10 @@ pub(crate) class VkTextures {
         info.addressModeW = wrap;
         info.maxLod = ((mips as f64) as f32);
         info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-        if (ctx.anisotropy && d.anisotropy > 1) {
+        if (ctx.features.anisotropy && d.anisotropy > 1) {
             let wanted : f64 = d.anisotropy as f64;
             info.anisotropyEnable = 1;
-            info.maxAnisotropy = (wanted.min(ctx.maxAniso) as f32);
+            info.maxAnisotropy = (wanted.min(ctx.limits.maxAniso) as f32);
         } else {
             info.maxAnisotropy = (1.0 as f32);
         }
@@ -430,7 +430,7 @@ pub(crate) class VkTextures {
      *
      * Every failure unwinds what it had made and answers -1: a texture that exists is
      * complete. What a failed upload may still be reading is buried in `grave` at
-     * `frame` rather than destroyed, and a failure of the device itself is kept in
+     * `serial` rather than destroyed, and a failure of the device itself is kept in
      * `lastError`. -1 also when the descriptor pool is full (see the module header).
      */
     pub(crate) fn create(
@@ -440,7 +440,7 @@ pub(crate) class VkTextures {
         mut cmd : VkCmd,
         pipes : VkPipelines,
         mut grave : VkGraveyard,
-        frame : i64,
+        serial : i64,
         img : Image,
         desc : SamplerDesc
     ) : i32 {
@@ -451,7 +451,7 @@ pub(crate) class VkTextures {
         }
         let w : i32 = img.width();
         let h : i32 = img.height();
-        let most : i32 = ctx.maxImage2D;
+        let most : i32 = ctx.limits.maxImage2D;
         if (w > most || h > most) {
             return -1;
         }
@@ -513,8 +513,8 @@ pub(crate) class VkTextures {
                 // Submitted and not known to be finished: the copy may still read the
                 // buffer and write the image. The graveyard frees them once the device
                 // has gone idle, the earliest that is known to be safe.
-                grave.buryBuffer(staging, frame);
-                grave.buryImage(image, frame);
+                grave.buryBuffer(staging, serial);
+                grave.buryImage(image, serial);
             } else {
                 VkMem::destroyBuffer(ctx, mut heap, staging);
                 VkMem::destroyImage(ctx, mut heap, image);
@@ -600,7 +600,7 @@ pub(crate) class VkTextures {
         mut cmd : VkCmd,
         pipes : VkPipelines,
         mut grave : VkGraveyard,
-        frame : i64,
+        serial : i64,
         img : BcImage,
         desc : SamplerDesc
     ) : i32 {
@@ -611,7 +611,7 @@ pub(crate) class VkTextures {
         }
         let w : i32 = img.width();
         let h : i32 = img.height();
-        if (w > ctx.maxImage2D || h > ctx.maxImage2D || !img.isValid()) {
+        if (w > ctx.limits.maxImage2D || h > ctx.limits.maxImage2D || !img.isValid()) {
             return -1;
         }
         let layers : i32 = img.layerCount();
@@ -653,8 +653,8 @@ pub(crate) class VkTextures {
         if (sent != VK_SUCCESS) {
             self.lastError = sent;
             if (cmd.pending) {
-                grave.buryBuffer(staging, frame);
-                grave.buryImage(image, frame);
+                grave.buryBuffer(staging, serial);
+                grave.buryImage(image, serial);
             } else {
                 VkMem::destroyBuffer(ctx, mut heap, staging);
                 VkMem::destroyImage(ctx, mut heap, image);
@@ -667,10 +667,16 @@ pub(crate) class VkTextures {
 
     /**
      * Release texture `slot` once no frame in flight can be sampling it: its four
-     * objects go to the graveyard, buried at `frame`. False if the graveyard is full —
+     * objects go to the graveyard, buried at `serial`. False if the graveyard is full —
      * the caller waits for the device to go idle, flushes it, and calls again.
      */
-    pub(crate) fn destroy(mut self, mut grave : VkGraveyard, slot : i32, frame : i64) : bool {
+    pub(crate) fn destroy(
+        mut self,
+        mut grave : VkGraveyard,
+        slot : i32,
+        pool : i64,
+        serial : i64
+    ) : bool {
         if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
             return true;
         }
@@ -678,10 +684,10 @@ pub(crate) class VkTextures {
             return false;
         }
         let s : i64 = slot as i64;
-        grave.buryView(self.views[s], frame);
-        grave.burySampler(self.samplers[s], frame);
-        grave.burySet(self.sets[s], frame);
-        grave.buryImage(self.images[s], frame);
+        grave.buryView(self.views[s], serial);
+        grave.burySampler(self.samplers[s], serial);
+        grave.burySet(self.sets[s], pool, serial);
+        grave.buryImage(self.images[s], serial);
         self.live[s] = 0;
         self.count -= 1;
         return true;

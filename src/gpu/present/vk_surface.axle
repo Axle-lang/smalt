@@ -1,0 +1,118 @@
+// vk_surface — a window, as Vulkan sees one, and the queues that can show it.
+//
+// `VkSurface` is made between the two steps of opening a `VkContext`: it needs the
+// instance, and the choice of the GPU needs it. It is the only thing in the GPU layer that
+// is handed a `Window`; what is below it (`gpu::device`) never hears of one.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::vk_adapter::QueueFilter;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_names::VkNames;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_QUEUE_GRAPHICS_BIT,
+    VK_SUCCESS
+};
+use crate::sys::vk::vk_present_table::VkPresentTable;
+use crate::video::sys_vk_surface::SysVkSurface;
+use crate::video::window::Window;
+
+/** A `VkSurfaceKHR`, and the commands that present to it. */
+pub(crate) class VkSurface : QueueFilter {
+    /** The surface and swapchain commands. */
+    pub(crate) table : VkPresentTable;
+
+    /** `VkSurfaceKHR`; 0 once closed. */
+    pub(crate) handle : i64 = 0;
+
+    /** Where a support query writes its `VkBool32`. */
+    answer : i64 = 0;
+
+    /** The first error a support query answered, or `VK_SUCCESS`. */
+    supportError : i32 = 0;
+
+    /** Add the instance extensions a surface on this window system needs. */
+    pub(crate) static fn instanceExtensions(mut names : VkNames) : void {
+        names.add(VK_KHR_SURFACE_EXTENSION_NAME);
+        names.add(SysVkSurface::extension());
+    }
+
+    /** Add the device extension a swapchain needs. */
+    pub(crate) static fn deviceExtensions(mut names : VkNames) : void {
+        names.add(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    }
+
+    /** The surface of `win`, on `ctx`'s instance. */
+    constructor(ctx : VkContext, win : Window) ! PlatformError {
+        self.table = new VkPresentTable();
+        let layout : i32 = SysVkSurface::recordLayout();
+        if (layout != 0) {
+            throw PlatformError("vulkan: the surface record is laid out differently from C (check ${layout}); not using the GPU");
+        }
+        let missing : string = self.table.load(ctx.table, ctx.instance);
+        if (missing.byteLength != 0) {
+            throw PlatformError("vulkan: the instance does not provide ${missing}");
+        }
+        self.answer = Mem::takeZeroed(8);
+        if (self.answer == 0) {
+            throw PlatformError("vulkan: out of memory making the surface");
+        }
+        Mem::putQword(ctx.scratch, 0, 0);
+        let r : i32 = SysVkSurface::create(ctx.table, ctx.instance, win.sys, ctx.scratch);
+        if (r == VK_SUCCESS) {
+            self.handle = Mem::qwordAt(ctx.scratch, 0);
+        }
+        if (self.handle == 0) {
+            Mem::release(self.answer);
+            throw PlatformError(VkErr::message("creating a surface for the window", r));
+        }
+    }
+
+    /** 1 for a family that can draw and can present to this surface, else 0. */
+    pub(crate) fn score(mut self, physical : i64, family : i32, flags : i32) : i32 {
+        if ((flags & VK_QUEUE_GRAPHICS_BIT) == 0) {
+            return 0;
+        }
+        let r : i32 = self.table.getPhysicalDeviceSurfaceSupportKHR(
+            physical,
+            family,
+            self.handle,
+            Raw::at(self.answer)
+        );
+        if (!VkErr::ok(r)) {
+            if (self.supportError == VK_SUCCESS) {
+                // A lost surface answers "no" for every device; keep the reason, or the
+                // message will blame the hardware.
+                self.supportError = r;
+            }
+            return 0;
+        }
+        if (Mem::dwordAt(self.answer, 0) == 0) {
+            return 0;
+        }
+        return 1;
+    }
+
+    /** Why no GPU would do: the surface's own error, or that none can show the window. */
+    pub(crate) fn refusal(self) : string {
+        if (self.supportError != VK_SUCCESS) {
+            return VkErr::message(
+                "asking whether a device can present to the window",
+                self.supportError
+            );
+        }
+        return "vulkan: no GPU can draw and present to this window (a software Vulkan is ignored unless RendererDesc.softwareVulkan is set)";
+    }
+
+    /** Destroy the surface: after the device, before the instance. */
+    pub(crate) fn close(mut self, ctx : VkContext) : void {
+        if (self.handle != 0) {
+            self.table.destroySurfaceKHR(ctx.instance, self.handle);
+            self.handle = 0;
+        }
+        Mem::release(self.answer);
+        self.answer = 0;
+    }
+}

@@ -8,7 +8,7 @@
 # the Linux build fail at the linker, a hundred files away from the
 # cause, and nothing before this script would have said so.
 #
-# Two rules, each of which has a way of being violated by accident:
+# Three rules, each of which has a way of being violated by accident:
 #
 #   1. No OS import outside a port directory. A `native fn` /
 #      `@link(symbol = …)` / `extern "C" from` is a symbol some libc, DLL or
@@ -20,8 +20,11 @@
 #      backend that names another backend's module is the same mistake
 #      pointing the other way. A port naming its own module is how a
 #      port is written.
+#   3. `src/gpu/device/` is the GPU without a window. It may `use` only
+#      itself, the handle table, and the layers below `core`: a program
+#      that computes must not pull in — or wait for — a window system.
 #
-# The third rule this script used to carry — every seam implemented for
+# A rule this script used to carry — every seam implemented for
 # every platform — is the compiler's now, and better held there: a port
 # is *several* directories, so "every directory has every seam" was never
 # the right shape (`posix/` holds the clock both Linux ports share and no
@@ -78,29 +81,52 @@ check_no_os_import() {
 # file's own. Checked over the whole tree, ports included: a backend
 # reaching into another backend is the same mistake pointing the other way.
 check_no_platform_in_use() {
-    local root=$1 rc=0 dirs file own hits
+    local root=$1 dirs hits
     dirs=$(port_dirs "$root")
-    while IFS= read -r file; do
-        # The port directory this file itself lives in, if any. A backend
-        # naming its *own* private module is how a port is written; what
-        # this rule is about is a path that crosses — a portable file
-        # reaching into a port, or one port reaching into another.
-        own=$(printf '%s' "$file" | grep -oE "/($dirs)/" | head -1 | tr -d '/')
-        hits=$(grep -nE "^use .*::($dirs)::" "$file" 2>/dev/null \
-               | { if [ -n "$own" ]; then grep -vE "::$own::"; else cat; fi; })
-        if [ -n "$hits" ]; then
-            note "FAIL: $file names a port directory that is not its own:"
-            note "$hits"
-            rc=1
-        fi
-    done < <(find "$root/src" -name '*.axle' | sort)
-    return $rc
+    # One grep over the tree, then the lines whose port is the file's own are dropped. A
+    # backend naming its *own* private module is how a port is written; what this rule is
+    # about is a path that crosses — a portable file reaching into a port, or one port
+    # reaching into another.
+    hits=$(grep -rnE --include='*.axle' "^use .*::($dirs)::" "$root/src" \
+        | awk -v dirs="$dirs" '
+            {
+                text = $0
+                sub(/:[0-9]+:use .*/, "", text)
+                count = split(dirs, port, "|")
+                own = ""
+                for (i = 1; i <= count; i++)
+                    if (index(text, "/" port[i] "/")) own = port[i]
+                for (i = 1; i <= count; i++)
+                    if (port[i] != own && index($0, "::" port[i] "::")) { print; next }
+            }')
+    if [ -n "$hits" ]; then
+        note "FAIL: a use path names a port directory that is not the file's own:"
+        note "$hits"
+        return 1
+    fi
+    return 0
+}
+
+# Rule 3 — the window-free half of the GPU layer stays window-free. A list of what is
+# allowed, not of what is not: a new module above it is refused without being named here.
+check_device_is_windowless() {
+    local root=$1 hits
+    [ -d "$root/src/gpu/device" ] || return 0
+    hits=$(grep -rnE --include='*.axle' '^use (crate|smalt)::' "$root/src/gpu/device" \
+        | grep -vE ':use crate::(kernel|sys|platform|core::error|gpu::handle|gpu::device)(::|;)')
+    if [ -n "$hits" ]; then
+        note "FAIL: gpu/device reaches above itself:"
+        note "$hits"
+        return 1
+    fi
+    return 0
 }
 
 run_checks() {
     local root=$1 rc=0
     check_no_os_import "$root"       || rc=1
     check_no_platform_in_use "$root" || rc=1
+    check_device_is_windowless "$root" || rc=1
     return $rc
 }
 
@@ -167,6 +193,14 @@ selftest() {
     fi
     rm -rf "$tmp/src"; cp -r "$root/src" "$tmp/src"
 
+    # Rule 3: the device layer asking for the window.
+    printf '\nuse crate::video::window::Window;\n' >> "$tmp/src/gpu/device/vk_context.axle"
+    if run_checks "$tmp" >/dev/null 2>&1; then
+        note "SELFTEST FAIL: rule 3 accepted a window in gpu/device"
+        rc=1
+    fi
+    rm -rf "$tmp/src"; cp -r "$root/src" "$tmp/src"
+
     if [ $rc -eq 0 ]; then
         echo "check_seam selftest OK — every rule rejects what it is for"
     fi
@@ -180,7 +214,7 @@ main() {
     fi
     local root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
     if run_checks "$root"; then
-        echo "check_seam OK — the OS is confined to the port directories"
+        echo "check_seam OK — the OS is confined to the port directories, gpu/device has no window"
         exit 0
     fi
     exit 1

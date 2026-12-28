@@ -1,0 +1,407 @@
+// vk_addr — the address of an array, for a Vulkan record that points at one.
+//
+// A Vulkan structure names an array by its first element's address and a count beside
+// it. Each method here is that address for one record type; an empty array is a null
+// pointer, which is what Vulkan expects with a count of zero. The array must outlive the
+// call the address is handed to: a caller keeps it in a local or a field.
+
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_types::{
+    VkApplicationInfo, VkAttachmentDescription, VkAttachmentReference, VkBufferImageCopy,
+    VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorPoolSize,
+    VkDescriptorSetLayoutBinding, VkDeviceQueueCreateInfo, VkGraphicsPipelineCreateInfo,
+    VkImageBlit, VkImageMemoryBarrier, VkMemoryBarrier, VkPhysicalDeviceFeatures,
+    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
+    VkPipelineDepthStencilStateCreateInfo, VkPipelineDynamicStateCreateInfo,
+    VkPipelineInputAssemblyStateCreateInfo, VkPipelineMultisampleStateCreateInfo,
+    VkPipelineRasterizationStateCreateInfo, VkPipelineShaderStageCreateInfo,
+    VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo, VkPushConstantRange,
+    VkRect2D, VkSubmitInfo, VkSubpassDependency, VkSubpassDescription,
+    VkVertexInputAttributeDescription, VkVertexInputBindingDescription, VkViewport,
+    VkWriteDescriptorSet
+};
+
+/**
+ * The address of the first element of an array the caller built.
+ *
+ * A creation record names its arrays by pointer (`pAttachments`, `pSetLayouts`)
+ * and the array has to outlive the call that reads it — which is why these take
+ * the array and not an address stored for later: the caller's local is alive
+ * for the statement that builds the record and the one that submits it. An
+ * empty array is a null pointer, which is what a count of zero goes with.
+ */
+pub class VkAddr {
+    /** The address of `a[0]`, for a `i64[]` the driver reads. */
+    pub static fn handles(a : i64[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `i32[]` the driver reads. */
+    pub static fn ints(a : i32[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `f32[]` the driver reads. */
+    pub static fn floats(a : f32[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkApplicationInfo[]` the driver reads. */
+    pub static fn applicationInfo(a : VkApplicationInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkAttachmentDescription[]` the driver reads. */
+    pub static fn attachmentDescription(a : VkAttachmentDescription[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkAttachmentReference[]` the driver reads. */
+    pub static fn attachmentReference(a : VkAttachmentReference[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkBufferImageCopy[]` the driver reads. */
+    pub static fn bufferImageCopy(a : VkBufferImageCopy[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkDescriptorBufferInfo[]` the driver reads. */
+    pub static fn descriptorBufferInfo(a : VkDescriptorBufferInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkDescriptorImageInfo[]` the driver reads. */
+    pub static fn descriptorImageInfo(a : VkDescriptorImageInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkDescriptorPoolSize[]` the driver reads. */
+    pub static fn descriptorPoolSize(a : VkDescriptorPoolSize[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkDescriptorSetLayoutBinding[]` the driver reads. */
+    pub static fn descriptorSetLayoutBinding(a : VkDescriptorSetLayoutBinding[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkDeviceQueueCreateInfo[]` the driver reads. */
+    pub static fn deviceQueueCreateInfo(a : VkDeviceQueueCreateInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkGraphicsPipelineCreateInfo[]` the driver reads. */
+    pub static fn graphicsPipelineCreateInfo(a : VkGraphicsPipelineCreateInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkImageBlit[]` the driver reads. */
+    pub static fn imageBlit(a : VkImageBlit[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkImageMemoryBarrier[]` the driver reads. */
+    pub static fn imageMemoryBarrier(a : VkImageMemoryBarrier[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkMemoryBarrier[]` the driver reads. */
+    pub static fn memoryBarrier(a : VkMemoryBarrier[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPhysicalDeviceFeatures[]` the driver reads. */
+    pub static fn physicalDeviceFeatures(a : VkPhysicalDeviceFeatures[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineColorBlendAttachmentState[]` the driver reads. */
+    pub static fn pipelineColorBlendAttachmentState(
+        a : VkPipelineColorBlendAttachmentState[]
+    ) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineColorBlendStateCreateInfo[]` the driver reads. */
+    pub static fn pipelineColorBlendStateCreateInfo(
+        a : VkPipelineColorBlendStateCreateInfo[]
+    ) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineDepthStencilStateCreateInfo[]` the driver reads. */
+    pub static fn pipelineDepthStencilStateCreateInfo(
+        a : VkPipelineDepthStencilStateCreateInfo[]
+    ) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineDynamicStateCreateInfo[]` the driver reads. */
+    pub static fn pipelineDynamicStateCreateInfo(a : VkPipelineDynamicStateCreateInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineInputAssemblyStateCreateInfo[]` the driver reads. */
+    pub static fn pipelineInputAssemblyStateCreateInfo(
+        a : VkPipelineInputAssemblyStateCreateInfo[]
+    ) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineMultisampleStateCreateInfo[]` the driver reads. */
+    pub static fn pipelineMultisampleStateCreateInfo(
+        a : VkPipelineMultisampleStateCreateInfo[]
+    ) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineRasterizationStateCreateInfo[]` the driver reads. */
+    pub static fn pipelineRasterizationStateCreateInfo(
+        a : VkPipelineRasterizationStateCreateInfo[]
+    ) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineShaderStageCreateInfo[]` the driver reads. */
+    pub static fn pipelineShaderStageCreateInfo(a : VkPipelineShaderStageCreateInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineVertexInputStateCreateInfo[]` the driver reads. */
+    pub static fn pipelineVertexInputStateCreateInfo(
+        a : VkPipelineVertexInputStateCreateInfo[]
+    ) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPipelineViewportStateCreateInfo[]` the driver reads. */
+    pub static fn pipelineViewportStateCreateInfo(a : VkPipelineViewportStateCreateInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkPushConstantRange[]` the driver reads. */
+    pub static fn pushConstantRange(a : VkPushConstantRange[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkRect2D[]` the driver reads. */
+    pub static fn rect2D(a : VkRect2D[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkSubmitInfo[]` the driver reads. */
+    pub static fn submitInfo(a : VkSubmitInfo[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkSubpassDependency[]` the driver reads. */
+    pub static fn subpassDependency(a : VkSubpassDependency[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkSubpassDescription[]` the driver reads. */
+    pub static fn subpassDescription(a : VkSubpassDescription[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkVertexInputAttributeDescription[]` the driver reads. */
+    pub static fn vertexInputAttributeDescription(a : VkVertexInputAttributeDescription[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkVertexInputBindingDescription[]` the driver reads. */
+    pub static fn vertexInputBindingDescription(a : VkVertexInputBindingDescription[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkViewport[]` the driver reads. */
+    pub static fn viewport(a : VkViewport[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[0]`, for a `VkWriteDescriptorSet[]` the driver reads. */
+    pub static fn writeDescriptorSet(a : VkWriteDescriptorSet[]) : ptr {
+        if (a.length == 0) {
+            return Raw::nil();
+        }
+        unsafe {
+            return (&a[0]) as ptr;
+        }
+    }
+}

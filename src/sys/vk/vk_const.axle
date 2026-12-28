@@ -105,6 +105,7 @@ pub(crate) const VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU : i32 = 2;
 pub(crate) const VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU : i32 = 3;
 pub(crate) const VK_PHYSICAL_DEVICE_TYPE_CPU : i32 = 4;
 pub(crate) const VK_QUEUE_GRAPHICS_BIT : i32 = 1;
+pub(crate) const VK_QUEUE_COMPUTE_BIT : i32 = 2;
 pub(crate) const VK_QUEUE_TRANSFER_BIT : i32 = 4;
 pub(crate) const VK_API_VERSION_1_0 : i32 = 4194304;
 pub(crate) const VK_PRESENT_MODE_IMMEDIATE_KHR : i32 = 0;
