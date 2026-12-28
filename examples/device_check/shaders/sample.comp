@@ -1,0 +1,10 @@
+#version 450
+// What a sampler answers in the middle of an image's width, for each of 64 heights.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform sampler2D picture;
+layout(std430, set = 0, binding = 1) writeonly buffer Found { vec4 found[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    found[i] = textureLod(picture, vec2(0.5, (float(i) + 0.5) / 64.0), 0.0);
+}

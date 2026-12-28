@@ -6,6 +6,7 @@
 //     wait everywhere, and with the program's own; a hundred batches in flight; a dispatch
 //     whose size the GPU wrote;
 //   * random batches, equal to the CPU doing one thing after the other;
+//   * images of every shape and format, copied, cleared, shrunk, written and sampled by kernels;
 //   * the nearest of thousands of 256-bit words, equal to the CPU's to the last bit;
 //   * a conjugate gradient in 64-bit floats that decides by itself when to stop;
 //   * mistakes, each refused with an error that says what it is;
@@ -24,6 +25,9 @@ use smalt::{Cap, CapSet, Clock, GpuDevice, GpuError, GpuFault, GpuInfo};
 use crate::basics::Basics;
 use crate::gradient::Gradient;
 use crate::hamming::Hamming;
+use crate::image_kernels::ImageKernels;
+use crate::image_refusals::ImageRefusals;
+use crate::images::Images;
 use crate::lifetimes::Lifetimes;
 use crate::options::Options;
 use crate::refusals::Refusals;
@@ -64,6 +68,8 @@ fn describe(info : GpuInfo) : string {
         Cap::Timestamps,
         Cap::FloatControls,
         Cap::MemoryBudget,
+        Cap::Draw,
+        Cap::StorageFormats,
     ];
     var text : string = "";
     for (i of 0..known.length) {
@@ -88,6 +94,10 @@ fn checkAll(mut gpu : GpuDevice) : i32 ! GpuError {
     var fails : i32 = Basics::run(mut gpu);
     println("random batches");
     fails += Shuffle::run(mut gpu);
+    println("images");
+    fails += Images::run(mut gpu);
+    fails += ImageKernels::run(mut gpu);
+    fails += ImageRefusals::run(mut gpu);
     println("nearest words");
     fails += Hamming::run(mut gpu, mut clock);
     println("conjugate gradient");

@@ -1,0 +1,14 @@
+#version 450
+// A level made from the one before it, each texel the mean of four.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D larger;
+layout(rgba32f, set = 0, binding = 1) uniform writeonly image2D smaller;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (all(lessThan(at, imageSize(smaller)))) {
+        vec4 sum = texelFetch(larger, at * 2, 0) + texelFetch(larger, at * 2 + ivec2(1, 0), 0)
+            + texelFetch(larger, at * 2 + ivec2(0, 1), 0) + texelFetch(larger, at * 2 + ivec2(1, 1), 0);
+        imageStore(smaller, at, sum * 0.25);
+    }
+}

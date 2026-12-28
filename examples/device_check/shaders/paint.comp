@@ -1,0 +1,12 @@
+#version 450
+// Every texel of a level becomes its own coordinates: a picture the CPU can compute too.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32ui, set = 0, binding = 0) uniform writeonly uimage2D picture;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(picture);
+    if (at.x < size.x && at.y < size.y) {
+        imageStore(picture, at, uvec4(at, at.x ^ at.y, size.x * size.y));
+    }
+}

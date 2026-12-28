@@ -36,6 +36,21 @@ pub(crate) class Words : Closeable {
         Mem::putRealOf(self.at, i, v);
     }
 
+    /** 32-bit float `i`. */
+    pub(crate) fn float(self, i : i64) : f64 {
+        return Mem::floatOf(self.at, i);
+    }
+
+    /** Set it. */
+    pub(crate) fn setFloat(mut self, i : i64, v : f64) : void {
+        Mem::putFloatOf(self.at, i, v);
+    }
+
+    /** Copy the first `bytes` bytes of `other` to `at`. */
+    pub(crate) fn put(mut self, at : i64, other : Words, bytes : i64) : void {
+        Mem::copy(self.at + at, other.at, bytes);
+    }
+
     /** Whether `other` holds the same bytes. */
     pub(crate) fn same(self, other : Words) : bool {
         if (self.bytes != other.bytes) {
@@ -43,6 +58,16 @@ pub(crate) class Words : Closeable {
         }
         for (i of 0..(self.bytes / 4)) {
             if (self.int(i) != other.int(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether the `count` 32-bit words from word `from` are all `wanted`. */
+    pub(crate) fn allAre(self, from : i64, count : i64, wanted : i32) : bool {
+        for (i of from..(from + count)) {
+            if (self.int(i) != wanted) {
                 return false;
             }
         }
