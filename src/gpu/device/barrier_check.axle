@@ -2,22 +2,26 @@
 //
 // The judge keeps the whole history — every use, every barrier, in order — and believes
 // nothing the planner remembers. Two uses of a resource, one of them a write, are safe
-// when the barriers between them lead from the first one's stage to the second one's: one
+// when the barriers between them lead from the first one's lane to the second one's: one
 // that waits for the first, perhaps another that waits for what the first one held back, and
 // so on. That is quadratic and simple, which is what makes it worth trusting.
 //
+// It keeps the images' layouts too: each change the planner announces must start from the
+// layout the image is in and end in the one asked for, and then counts as a write.
+//
 // `GpuCheck::barriers` is how a test asks for it.
 
-use crate::gpu::device::barrier_plan::{Barrier, BarrierPlan, ResourceUse};
+use crate::gpu::device::barrier_plan::{Barrier, BarrierPlan, LayoutChange, NO_LAYOUT, ResourceUse};
 use crate::gpu::device::gpu_batch::BarrierMode;
+use crate::gpu::device::gpu_lanes::{GpuLanes, LANES, Lane};
 use crate::kernel::scramble::Dice;
-use crate::sys::vk::vk_const::{
-    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT
-};
 
-/** Resources in play: few, so that they collide. */
-const JUDGE_RESOURCES : i32 = 6;
+/** Resources in play: few, so that they collide. From `JUDGE_IMAGES` on they are images. */
+const JUDGE_RESOURCES : i32 = 8;
+const JUDGE_IMAGES : i32 = 4;
+
+/** Layouts an image is asked to be in. */
+const JUDGE_LAYOUTS : i32 = 3;
 
 /** Uses one command makes, at most. */
 const JUDGE_USES : i32 = 4;
@@ -34,6 +38,10 @@ pub(crate) class BarrierCheck {
     /** The barrier before each command. */
     before : Barrier[];
 
+    /** The layout of each resource, and what it was when the batch started. */
+    layouts : i32[];
+    started : i32[];
+
     /** What is drawn next. */
     dice : Dice;
 
@@ -44,22 +52,43 @@ pub(crate) class BarrierCheck {
         self.uses = new ResourceUse[n * (JUDGE_USES as i64)];
         self.owner = new i32[n * (JUDGE_USES as i64)];
         self.before = new Barrier[n];
+        self.layouts = new i32[JUDGE_RESOURCES as i64];
+        self.started = new i32[JUDGE_RESOURCES as i64];
         self.dice = new Dice((seed as i64) * 7919);
+        for (r of 0..JUDGE_RESOURCES) {
+            self.layouts[r as i64] = 0;
+            self.plan.forget(r);
+        }
     }
 
-    /** Whether every hazard of a random batch of `commands` commands has its barrier. */
+    /**
+     * Whether every hazard of a random batch of `commands` commands has its barrier. One in
+     * four is then taken back, as if it had never been sent.
+     */
     pub(crate) fn run(mut self, commands : i32) : bool {
         self.plan.start();
         self.count = 0;
+        BarrierCheck::keep(self.layouts, mut self.started);
         for (i of 0..commands) {
             let first : i64 = self.count;
             self.describe(i);
             self.before[i as i64] = self.plan.step(BarrierMode::Auto);
-            if (!self.isSafe(first, i)) {
+            if (!self.followLayouts(first, i) || !self.isSafe(first, i)) {
                 return false;
             }
         }
+        if (self.dice.roll(4) == 0) {
+            self.plan.cancel();
+            BarrierCheck::keep(self.started, mut self.layouts);
+        }
         return true;
+    }
+
+    /** Copy `from` into `to`. */
+    pub(file) static fn keep(from : i32[], mut to : i32[]) : void {
+        for (i of 0..from.length) {
+            to[i] = from[i];
+        }
     }
 
     /** The barriers a batch gets in which each letter is a command (see `GpuCheck::barrierCount`). */
@@ -80,36 +109,55 @@ pub(crate) class BarrierCheck {
     /** The use written at `at`: a letter, a capital for a copy, then the resource's digit. */
     pub(file) static fn useOf(script : string, at : i64) : ResourceUse {
         let letter : i32 = script.byteAt(at);
-        var stage : i32 = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        var lane : Lane = Lane::Compute;
         if (letter < 97) {
-            stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            lane = Lane::Transfer;
         }
         return ResourceUse {
             resource: script.byteAt(at + 1) - 48,
-            stage: stage,
+            lane: lane,
             writes: letter == 119 || letter == 87,
         };
     }
 
-    /** Draw command `command` and tell it to the planner and to the history. */
+    /** Draw command `command`, on resources that are all different, and tell it. */
     pub(file) fn describe(mut self, command : i32) : void {
-        var stage : i32 = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        if (self.dice.roll(3) == 0) {
-            stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-        }
-        for (i of 0..(self.dice.roll(JUDGE_USES as i64 - 1) + 1)) {
+        let kind : i64 = self.dice.roll(3);
+        let first : i64 = self.dice.roll(JUDGE_RESOURCES as i64);
+        for (i of 0..(self.dice.roll(JUDGE_USES as i64) + 1)) {
+            let lane : Lane = self.laneFor(kind);
+            // Three has no factor in common with eight: the steps never meet.
+            let r : i32 = ((first + i * 3) % (JUDGE_RESOURCES as i64)) as i32;
+            var layout : i32 = NO_LAYOUT;
+            if (r >= JUDGE_IMAGES) {
+                layout = self.dice.roll(JUDGE_LAYOUTS as i64) as i32 + 1;
+            }
             self.tell(command, ResourceUse {
-                resource: self.dice.roll(JUDGE_RESOURCES as i64) as i32,
-                stage: stage,
-                writes: self.dice.roll(2) == 0,
+                resource: r,
+                lane: lane,
+                writes: GpuLanes::writes(GpuLanes::only(lane)) != 0 && self.dice.roll(2) == 0,
+                layout: layout,
             });
         }
-        if (stage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && self.dice.roll(4) == 0) {
-            self.tell(command, ResourceUse {
-                resource: self.dice.roll(JUDGE_RESOURCES as i64) as i32,
-                stage: VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-            });
+    }
+
+    /** A lane of a copy, of a dispatch or of a draw. */
+    pub(file) fn laneFor(mut self, kind : i64) : Lane {
+        if (kind == 0) {
+            return Lane::Transfer;
         }
+        let drawn : i64 = self.dice.roll(6);
+        if (kind == 1) {
+            return drawn == 0 ? Lane::Indirect : Lane::Compute;
+        }
+        return match drawn {
+            0 => Lane::Indirect,
+            1 => Lane::Vertices,
+            2 => Lane::VertexShader,
+            3 => Lane::FragmentShader,
+            4 => Lane::Depth,
+            _ => Lane::Color,
+        };
     }
 
     /** One use, to both. */
@@ -120,6 +168,33 @@ pub(crate) class BarrierCheck {
         self.count += 1;
     }
 
+    /**
+     * Whether the layout changes before `command`, whose uses start at `first`, are the ones it
+     * needs and no other. Each makes its use a write.
+     */
+    pub(file) fn followLayouts(mut self, first : i64, command : i32) : bool {
+        var next : i64 = 0;
+        for (i of first..self.count) {
+            let one : ResourceUse = self.uses[i];
+            let r : i64 = one.resource as i64;
+            if (one.layout == NO_LAYOUT || one.layout == self.layouts[r]) {
+                continue;
+            }
+            if (next >= self.plan.changeCount() || self.before[command as i64].isNone()) {
+                return false;
+            }
+            let change : LayoutChange = self.plan.change(next);
+            if (change.resource != one.resource || change.from != self.layouts[r]
+                || change.to != one.layout) {
+                return false;
+            }
+            next += 1;
+            self.layouts[r] = one.layout;
+            self.uses[i].writes = true;
+        }
+        return next == self.plan.changeCount();
+    }
+
     /** Whether each use of `command`, from `first` on, is safe from all the earlier ones. */
     pub(file) fn isSafe(self, first : i64, command : i32) : bool {
         for (late of first..self.count) {
@@ -127,7 +202,7 @@ pub(crate) class BarrierCheck {
                 let a : ResourceUse = self.uses[early];
                 let b : ResourceUse = self.uses[late];
                 if (a.resource == b.resource && (a.writes || b.writes)
-                    && !self.parted(a.stage, self.owner[early], b.stage, command)) {
+                    && !self.parted(a.lane as i32, self.owner[early], b.lane as i32, command)) {
                     return false;
                 }
             }
@@ -136,17 +211,27 @@ pub(crate) class BarrierCheck {
     }
 
     /**
-     * Whether the barriers after command `early` and up to `late` order the two stages: one
-     * that waits for `from`, or for a stage that already waits for it, reaches further.
+     * Whether the barriers after command `early` and up to `late` order the two lanes: one
+     * that waits for `from`, or for a lane that already waits for it, reaches further.
      */
     pub(file) fn parted(self, from : i32, early : i32, to : i32, late : i32) : bool {
         var after : i32 = 0;
         for (i of (early + 1)..(late + 1)) {
             let b : Barrier = self.before[i as i64];
-            if ((b.from & (from | after)) != 0) {
+            if (BarrierCheck::meets(b.from, after | (1 << from))) {
                 after = after | b.to;
             }
         }
-        return (after & to) != 0;
+        return GpuLanes::has(after, to);
+    }
+
+    /** Whether a lane is in both sets. */
+    pub(file) static fn meets(a : i32, b : i32) : bool {
+        for (lane of 0..LANES) {
+            if (GpuLanes::has(a, lane) && GpuLanes::has(b, lane)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

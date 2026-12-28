@@ -1,0 +1,136 @@
+// gpu_lanes — the places in a GPU where a command touches memory.
+//
+// Vulkan has a stage and an access mask for each, and the two always go together here: a lane
+// is one stage with everything it can read and write. A set of lanes is a bit mask, which is
+// what a barrier is made of (`barrier_plan`).
+
+use crate::sys::vk::vk_const::{
+    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_HOST_READ_BIT, VK_ACCESS_INDEX_READ_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+    VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+};
+
+/** Where a command touches memory. */
+pub(crate) enum Lane as i32 {
+    Compute = 0,
+    Transfer = 1,
+
+    /** The counts of an indirect dispatch or draw. */
+    Indirect = 2,
+
+    /** Vertices and indices. */
+    Vertices = 3,
+    VertexShader = 4,
+    FragmentShader = 5,
+
+    /** The depth of a target. */
+    Depth = 6,
+
+    /** The colours of a target. */
+    Color = 7,
+
+    /** The CPU, once the batch is over. */
+    Host = 8,
+
+    /** All of them but `Host`, on whatever kind of queue. */
+    Every = 9,
+}
+
+/** Lanes a command of a batch can use: those before `Host`. */
+pub(crate) const LANES : i32 = 8;
+
+/** What Vulkan calls sets of lanes. */
+pub(crate) class GpuLanes {
+    /** The set with `lane` alone. */
+    pub(crate) static fn only(lane : Lane) : i32 {
+        return 1 << (lane as i32);
+    }
+
+    /** Whether lane number `lane` is in `set`. */
+    pub(crate) static fn has(set : i32, lane : i32) : bool {
+        return ((set | GpuLanes::spread(set)) & (1 << lane)) != 0;
+    }
+
+    /** Every lane of a command when `set` has `Every`, else none. */
+    pub(file) static fn spread(set : i32) : i32 {
+        if ((set & GpuLanes::only(Lane::Every)) != 0) {
+            return (1 << LANES) - 1;
+        }
+        return 0;
+    }
+
+    /** The `VkPipelineStageFlags` of `set`. */
+    pub(crate) static fn stages(set : i32) : i32 {
+        return GpuLanes::gather(set, (l: i32) => GpuLanes::stageOf(l));
+    }
+
+    /** The `VkAccessFlags` of what `set` writes. */
+    pub(crate) static fn writes(set : i32) : i32 {
+        return GpuLanes::gather(set, (l: i32) => GpuLanes::writeOf(l));
+    }
+
+    /** The `VkAccessFlags` of what `set` reads or writes. */
+    pub(crate) static fn accesses(set : i32) : i32 {
+        return GpuLanes::writes(set) | GpuLanes::gather(set, (l: i32) => GpuLanes::readOf(l));
+    }
+
+    /** The bits `bitsOf` gives for each lane of `set`, together. */
+    pub(file) static fn gather(set : i32, bitsOf : (i32) => i32) : i32 {
+        var bits : i32 = 0;
+        for (l of 0..((Lane::Every as i32) + 1)) {
+            if ((set & (1 << l)) != 0) {
+                bits = bits | bitsOf(l);
+            }
+        }
+        return bits;
+    }
+
+    pub(file) static fn stageOf(lane : i32) : i32 {
+        return match lane {
+            0 => VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            1 => VK_PIPELINE_STAGE_TRANSFER_BIT,
+            2 => VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+            3 => VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+            4 => VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+            5 => VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            6 => VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            7 => VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            8 => VK_PIPELINE_STAGE_HOST_BIT,
+            _ => VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        };
+    }
+
+    pub(file) static fn readOf(lane : i32) : i32 {
+        return match lane {
+            1 => VK_ACCESS_TRANSFER_READ_BIT,
+            2 => VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+            3 => VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT,
+            6 => VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+            7 => VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
+            8 => VK_ACCESS_HOST_READ_BIT,
+            9 => VK_ACCESS_MEMORY_READ_BIT,
+            _ => VK_ACCESS_SHADER_READ_BIT,
+        };
+    }
+
+    /** Shaders that draw only read: writing from them is a feature this layer does not ask for. */
+    pub(file) static fn writeOf(lane : i32) : i32 {
+        return match lane {
+            0 => VK_ACCESS_SHADER_WRITE_BIT,
+            1 => VK_ACCESS_TRANSFER_WRITE_BIT,
+            6 => VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            7 => VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            9 => VK_ACCESS_MEMORY_WRITE_BIT,
+            _ => 0,
+        };
+    }
+}

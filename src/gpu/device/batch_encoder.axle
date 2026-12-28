@@ -11,15 +11,14 @@ use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
 use crate::gpu::device::gpu_desc::BufferMemory;
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
 use crate::gpu::device::gpu_handles::BufferHandle;
+use crate::gpu::device::gpu_lanes::{GpuLanes, Lane};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_compute_table::VkComputeTable;
 use crate::sys::vk::vk_const::{
-    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_SHADER_STAGE_COMPUTE_BIT
+    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_SHADER_STAGE_COMPUTE_BIT
 };
 use crate::sys::vk::vk_types::VkBufferCopy;
 
@@ -83,7 +82,14 @@ pub(crate) class BatchEncoder {
     /** Record barrier `b`, if there is one. */
     pub(file) static fn wait(ctx : VkContext, mut cmd : VkCmd, cb : i64, b : Barrier) : void {
         if (!b.isNone()) {
-            cmd.memoryBarrier(ctx, cb, b.sourceAccess(), b.targetAccess(), b.from, b.to);
+            cmd.memoryBarrier(
+                ctx,
+                cb,
+                GpuLanes::writes(b.from),
+                GpuLanes::accesses(b.to),
+                GpuLanes::stages(b.from),
+                GpuLanes::stages(b.to)
+            );
         }
     }
 
@@ -103,10 +109,10 @@ pub(crate) class BatchEncoder {
         if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
             self.describeKernel(op, objects);
         } else {
-            self.describe(objects, op.target, VK_PIPELINE_STAGE_TRANSFER_BIT, true);
+            self.describe(objects, op.target, Lane::Transfer, true);
         }
         if (op.kind == OpKind::Copy) {
-            self.describe(objects, op.source, VK_PIPELINE_STAGE_TRANSFER_BIT, false);
+            self.describe(objects, op.source, Lane::Transfer, false);
         }
         return self.plan.step(batch.barriers());
     }
@@ -114,13 +120,13 @@ pub(crate) class BatchEncoder {
     /** Tell the planner what a dispatch does with its buffers. */
     pub(file) fn describeKernel(mut self, op : BatchOp, objects : DeviceObjects) : void {
         if (op.kind == OpKind::Indirect) {
-            self.describe(objects, op.target, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, false);
+            self.describe(objects, op.target, Lane::Indirect, false);
         }
         for (i of 0..objects.bindings.count(op.bindings)) {
             self.describe(
                 objects,
                 objects.bindings.buffer(op.bindings, i),
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                Lane::Compute,
                 objects.kernels.writes(op.kernel, i)
             );
         }
@@ -131,12 +137,12 @@ pub(crate) class BatchEncoder {
         mut self,
         objects : DeviceObjects,
         h : BufferHandle,
-        stage : i32,
+        lane : Lane,
         writes : bool
     ) : void {
         self.plan.add(ResourceUse {
             resource: h.index,
-            stage: stage,
+            lane: lane,
             writes: writes,
             host: objects.buffers.memoryOf(h) == BufferMemory::Readback,
         });

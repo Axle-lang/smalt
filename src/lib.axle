@@ -50,11 +50,11 @@ use crate::gpu::device::{vk_context, vk_heap, vk_mem, vk_cmd, vk_submissions, vk
 use crate::gpu::device::{heap_ranges, heap_check};
 use crate::gpu::device::{gpu_error, gpu_caps, gpu_desc, gpu_handles, gpu_limits, gpu_facts};
 use crate::gpu::device::{gpu_survey, gpu_batch, byte_store, push_state, spirv_scan};
-use crate::gpu::device::{barrier_plan, barrier_check};
+use crate::gpu::device::{gpu_lanes, barrier_plan, barrier_check};
 use crate::gpu::device::{binding_layouts, device_buffers, device_kernels, device_bindings};
 use crate::gpu::device::{device_objects, batch_review, batch_slots, batch_encoder, gpu_clock};
 use crate::gpu::device::{kernel_review, gpu_opening, gpu_device, gpu_kind, device_extensions};
-use crate::gpu::device::{set_shelf, staging_shelf};
+use crate::gpu::device::{set_shelf, staging_shelf, image_format};
 use crate::gpu::present::{vk_surface, vk_surface_query, vk_semaphore_rest, vk_swapchain};
 use crate::gpu::vk::{spirv, vk_frame, vk_frame_slots, vk_backend, vk_check};
 use crate::gpu::vk::{vk_pipelines, vk_textures, vk_meshes, vk_overlay};
