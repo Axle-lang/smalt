@@ -8,12 +8,13 @@ name: CI
 #   seam      the one architectural invariant — no OS import outside a port directory — held by a script, so
 #             a stray `extern "C" from "user32"` is found here and not at a Linux linker a hundred files away;
 #   windows   the Win32 port: every example built, and the headless checks run;
-#   linux     the X11 port: every example built, and the headless checks run;
+#   linux     the X11 port: every example built, the headless checks run, and the GPU examples run on
+#             a software Vulkan (lavapipe) under the validation layer;
 #   wayland   the Wayland port, selected on the probe's dependency edge: the probe's ports table shows which
 #             backend is active. The port does not compile with 0.18.1 yet, so its build reports without
 #             failing the run until it does.
 #
-# The graphical examples are built and not run: a runner has no display. The headless ones (`self_check`,
+# The other graphical examples are built and not run: a runner has no display or GPU. The headless ones (`self_check`,
 # `proc_check`, `gpu_check`, `audio_check`) answer with their failure count as the exit code. `proc_check`
 # checks the Win32 window procedure, so it runs on Windows only; `audio_check` may find no sound device on a
 # runner, and reports without failing the run.
@@ -165,6 +166,14 @@ jobs:
             "./examples/$n/target/$n" || failed="$failed $n"
           done
           if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
+
+      # Mesa's lavapipe is a whole Vulkan on the CPU, and Xvfb a display with no screen: the
+      # GPU backend runs here, under the Khronos validation layer.
+      - name: Install a software Vulkan and the validation layer
+        run: sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers xvfb
+
+      - name: Run the GPU examples on a software Vulkan
+        run: xvfb-run -a bash tools/vulkan_check.sh
 
       - name: Run the audio check
         continue-on-error: true
