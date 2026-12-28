@@ -46,6 +46,9 @@ const GRAVE_SAMPLER : i32 = 4;
 /** A buried descriptor set. */
 const GRAVE_SET : i32 = 5;
 
+/** A buried pipeline. */
+const GRAVE_PIPELINE : i32 = 6;
+
 /** Resources waiting to be destroyed. */
 pub(crate) class VkGraveyard {
     /** Entries the table holds. */
@@ -155,6 +158,14 @@ pub(crate) class VkGraveyard {
         return true;
     }
 
+    /** Bury a pipeline at `serial`; false when full. */
+    pub(crate) fn buryPipeline(mut self, pipeline : i64, serial : i64) : bool {
+        if (pipeline == 0) {
+            return true;
+        }
+        return self.add(GRAVE_PIPELINE, pipeline, HeapAlloc::none(), serial);
+    }
+
     /** Destroy entry `i` now. */
     pub(file) fn destroyOne(mut self, ctx : VkContext, mut heap : GpuHeap, i : i32) : void {
         let k : i64 = i as i64;
@@ -178,6 +189,8 @@ pub(crate) class VkGraveyard {
             ctx.table.destroyImageView(ctx.device, handle);
         } else if (kind == GRAVE_SAMPLER) {
             ctx.table.destroySampler(ctx.device, handle);
+        } else if (kind == GRAVE_PIPELINE) {
+            ctx.table.destroyPipeline(ctx.device, handle);
         } else if (kind == GRAVE_SET) {
             let one : i64 = ctx.scratch + CTX_SCRATCH_GRAVE;
             Mem::putQword(one, 0, handle);

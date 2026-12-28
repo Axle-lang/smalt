@@ -11,7 +11,6 @@ use crate::gpu::device::vk_names::VkNames;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_const::VK_API_VERSION_1_0;
 use crate::sys::vk::vk_table::VkTable;
 use crate::sys::vk::vk_types::{VkApplicationInfo, VkInit, VkInstanceCreateInfo};
 
@@ -43,8 +42,9 @@ pub(crate) class VkInstanceMaker {
 
     /**
      * The instance for an application called `appName`, with `extensions` and — when
-     * `validation` asks and the loader has it — the validation layer. `scratch` is a
-     * block of at least 8 bytes for the handle.
+     * `validation` asks and the loader has it — the validation layer. `version` is the newest
+     * Vulkan the application uses, at most the loader's. `scratch` is a block of at least 8
+     * bytes for the handle.
      */
     pub(crate) fn make(
         mut self,
@@ -52,6 +52,7 @@ pub(crate) class VkInstanceMaker {
         appName : string,
         extensions : VkNames,
         validation : bool,
+        version : i32,
         scratch : i64
     ) : i64 ! PlatformError {
         if (validation) {
@@ -65,7 +66,7 @@ pub(crate) class VkInstanceMaker {
         var app : VkApplicationInfo[] = new VkApplicationInfo[1];
         var ai : VkApplicationInfo = VkInit::applicationInfo();
         ai.pApplicationName = Raw::at(self.app.nameAt(0));
-        ai.apiVersion = VK_API_VERSION_1_0;
+        ai.apiVersion = version;
         app[0] = ai;
 
         var info : VkInstanceCreateInfo = VkInit::instanceCreateInfo();
@@ -110,17 +111,7 @@ pub(crate) class VkInstanceMaker {
             return false;
         }
         let n : i32 = Mem::dwordAt(countAt, 0).min(INSTANCE_MAX_LAYERS);
-        return VkInstanceMaker::lists(list, n, name);
-    }
-
-    /** Whether one of the `n` `VkLayerProperties` at `list` is called `name`. */
-    pub(file) static fn lists(list : i64, n : i32, name : i64) : bool {
-        for (i of 0..n) {
-            if (VkNames::same(list + (i as i64) * INSTANCE_LAYER_BYTES, name)) {
-                return true;
-            }
-        }
-        return false;
+        return VkNames::isListed(name, list, n, INSTANCE_LAYER_BYTES);
     }
 
     /** Free the names, once the instance is made or has failed. */

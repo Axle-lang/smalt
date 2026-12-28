@@ -60,6 +60,7 @@ use crate::gpu::shader::{ShaderDesc, ShaderKind};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::{ContextDesc, VkContext};
 use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_features::FeatureWish;
 use crate::gpu::vk::vk_frame::{DRAW_BYTES, FRAMES_IN_FLIGHT, VkFrame};
 use crate::gpu::vk::vk_frame_slots::VkFrameSlots;
 use crate::gpu::device::vk_graveyard::VkGraveyard;
@@ -80,7 +81,7 @@ use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::render::color::Color;
 use crate::sys::vk::vk_const::{
-    VK_ERROR_OUT_OF_DATE_KHR, VK_NOT_READY, VK_PIPELINE_BIND_POINT_GRAPHICS,
+    VK_API_VERSION_1_0, VK_ERROR_OUT_OF_DATE_KHR, VK_NOT_READY, VK_PIPELINE_BIND_POINT_GRAPHICS,
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
     VK_SHADER_STAGE_VERTEX_BIT, VK_SUBOPTIMAL_KHR, VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS,
     VK_TIMEOUT
@@ -345,7 +346,8 @@ pub(crate) class VkBackend : GpuBackend {
             appName: desc.appName,
             validation: desc.validation,
             software: desc.softwareVulkan,
-            bcTextures: desc.compressedTextures,
+            wish: FeatureWish { bcTextures: desc.compressedTextures },
+            version: VK_API_VERSION_1_0,
         }, extensions);
     }
 

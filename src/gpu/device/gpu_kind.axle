@@ -1,0 +1,33 @@
+// gpu_kind — what sort of GPU a device is.
+
+use crate::sys::vk::vk_const::{
+    VK_PHYSICAL_DEVICE_TYPE_CPU, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+};
+
+/** What a GPU is. */
+pub enum GpuKind as i8 {
+    Other = 0,
+    Integrated = 1,
+    Discrete = 2,
+
+    /** A Vulkan that runs on the CPU. */
+    Software = 3,
+}
+
+/** From Vulkan's number for a kind to ours. */
+pub(crate) class GpuKinds {
+    /** The kind `VkPhysicalDeviceType` `t` is. */
+    pub(crate) static fn from(t : i32) : GpuKind {
+        if (t == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+            return GpuKind::Discrete;
+        }
+        if (t == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+            return GpuKind::Integrated;
+        }
+        if (t == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+            return GpuKind::Software;
+        }
+        return GpuKind::Other;
+    }
+}
