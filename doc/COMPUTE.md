@@ -39,7 +39,7 @@ if (gpu.wait(ticket, 1000)) {
 
 A kernel is a GLSL compute shader compiled to SPIR-V with `tools/spirv_tables.py`. Its storage
 buffers are `set = 0, binding = 0, 1, 2…`, in the order of `KernelDesc.access` and of the list given
-to `bind`. `examples/compute_check` has nine of them.
+to `bind`. `examples/device_check` has nine of them.
 
 ## Batches
 
@@ -57,7 +57,7 @@ It can be sent again and again, and changed right after it was sent.
 
 `dispatchIndirect` is how the GPU decides. An iterative solver can be sent as one batch of hundreds of
 iterations, whose kernels zero the counts once the residual is small: what is left costs almost
-nothing, and the CPU is never asked. `examples/compute_check/src/gradient.axle` does this.
+nothing, and the CPU is never asked. `examples/device_check/src/gradient.axle` does this.
 
 ## Order, and who keeps it
 
@@ -143,7 +143,7 @@ every millisecond. To share one, hold it as `Shared<GpuDevice>` (`share new GpuD
 On one GPU, with one driver and one SPIR-V, a kernel whose own order is fixed gives the same bits every
 time. `gpu.identity()` is what to store beside a result that has to be reproduced. Between two GPUs, or a GPU
 and the CPU, floats may differ. A sum is only reproducible if the kernel adds in a fixed order;
-`compute_check`'s does.
+`device_check`'s does.
 
 ## How it is built
 
@@ -176,7 +176,7 @@ Some choices worth knowing:
 `examples/gpu_check`, without a GPU: the barrier planner against its judge, exact barrier counts, the reading
 of SPIR-V, and the layout of every record against the C headers.
 
-`examples/compute_check`, with one: every command; dependent dispatches in all three barrier modes; forty
+`examples/device_check`, with one: every command; dependent dispatches in all three barrier modes; forty
 random batches equal to the CPU doing one thing after the other; a hundred batches in flight; the nearest of
 2 048 words of 256 bits for 2 048 others, equal to the CPU's; a conjugate gradient in 64-bit floats that stops
 by itself, its residual computed by the CPU and two runs identical; mistakes refused; 5 000 buffers released

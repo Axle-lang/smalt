@@ -10,7 +10,7 @@ python="${PYTHON:-$(command -v python3 || command -v python)}"
 cd "$here"
 "$python" ../../tools/spirv_tables.py --glslang "$glslang" --include shaders \
     --out src/kernels.axle --class Kernels --visibility "pub(crate)" \
-    --header shaders/spirv_header.txt --doc "compute_check's compiled kernels." \
+    --header shaders/spirv_header.txt --doc "device_check's compiled kernels." \
     "step.comp:step:A multiplication and an addition over whole numbers" \
     "echo.comp:echo:The push constants, into a buffer" \
     "counts.comp:counts:The workgroups of an indirect dispatch, from a buffer" \

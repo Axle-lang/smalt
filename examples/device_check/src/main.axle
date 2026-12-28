@@ -1,4 +1,4 @@
-// compute_check — the GPU as a calculator: no window, no picture.
+// device_check — the GPU as a calculator: no window, no picture.
 //
 // Everything `GpuDevice` does, checked against the CPU:
 //
@@ -12,7 +12,7 @@
 //   * thousands of buffers released while they are in use;
 //   * four threads sending work to one device.
 //
-//     compute_check [--gpu=N] [--vulkan-1.0] [--software-vulkan] [--validate]
+//     device_check [--gpu=N] [--vulkan-1.0] [--software-vulkan] [--validate]
 //
 // The exit code is the number of claims that failed; 0 is green. On a machine with no GPU it
 // says so and exits 0, unless a certain GPU or a software Vulkan was asked for.
@@ -99,9 +99,9 @@ fn checkAll(mut gpu : GpuDevice) : i32 ! GpuError {
     println("threads");
     fails += Threads::run(Options::desc());
     if (fails == 0) {
-        println("compute_check: all assertions passed");
+        println("device_check: all assertions passed");
     } else {
-        println("compute_check: ${fails} failed");
+        println("device_check: ${fails} failed");
     }
     return fails;
 }
