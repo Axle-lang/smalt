@@ -1,13 +1,10 @@
 // vk_meshes — geometry on the GPU: a vertex buffer and an index buffer per mesh.
 //
-// A mesh is two Vulkan buffers, written by the CPU through a mapping and read by the GPU
-// at draw time. They are host-visible and coherent (see `vk_mem`), so uploading is a
-// `memcpy` from the `MeshBuilder` — no staging buffer, no transfer queue, no copy command
-// — and a program that re-meshes a chunk pays for the copy and nothing else. A discrete
-// GPU reading them across the bus is slower than reading its own memory; `vk_mem` prefers
-// device-local host-visible memory (which an integrated GPU and a resizable-BAR discrete
-// one both have) and that is where most of the difference goes. A staged upload to
-// device-only memory is the next step and is listed in LIMITATIONS.
+// A mesh is two Vulkan buffers in the GPU's own memory. Where the CPU can write that memory (an
+// integrated GPU, a discrete one with a resizable BAR), uploading is a `memcpy` from the
+// `MeshBuilder` and nothing else. Where it cannot, or has no more of it, the mesh is written
+// into a staging buffer that the next frame copies from (`mesh_copies`). Only when the GPU's
+// memory is full does a mesh stay in the computer's, read across the bus at every draw.
 //
 // # Updating
 //
@@ -27,20 +24,38 @@
 //
 // Slot numbers are the backend's; `Renderer` hides them behind generation-checked handles.
 
+use crate::gpu::device::device_core::DeviceCore;
 use crate::gpu::device::vk_context::VkContext;
-use crate::gpu::device::vk_graveyard::VkGraveyard;
 use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::gpu::free_slot::firstFree;
 use crate::gpu::mesh_builder::MeshBuilder;
+use crate::gpu::vk::mesh_copies::{MeshCopies, MeshCopy};
 use crate::kernel::mem::Mem;
 use crate::sys::vk::vk_const::{
-    VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_INDEX_TYPE_UINT16,
+    VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_INDEX_TYPE_UINT16,
     VK_INDEX_TYPE_UINT32
 };
 
 /** The most vertices a mesh may have and still be indexed in 16 bits. */
 const NARROW_VERTICES : i32 = 65536;
+
+/** The two buffers of a mesh. */
+struct MeshPair {
+    vertex : GpuBuffer;
+    index  : GpuBuffer;
+
+    /** No buffers: what a failure answers. */
+    pub(file) static fn none() : MeshPair {
+        return MeshPair { vertex: GpuBuffer::none(), index: GpuBuffer::none() };
+    }
+
+    /** Whether there are none. */
+    pub(file) fn isNone(self) : bool {
+        return self.vertex.isNone();
+    }
+}
 
 /** Meshes uploaded to the GPU. */
 pub(crate) class VkMeshes {
@@ -51,8 +66,15 @@ pub(crate) class VkMeshes {
     indices : i32[];
     narrow  : i32[];
 
-    /** A table of `capacity` mesh slots. */
-    constructor(capacity : i32) {
+    /** Whether to write into the GPU's memory where the CPU can. */
+    direct : bool;
+
+    /** The meshes the next frame copies into place. */
+    pub(crate) copies : MeshCopies = new MeshCopies();
+
+    /** A table of `capacity` mesh slots; `direct`: `RendererDesc.mappedMeshes`. */
+    constructor(capacity : i32, direct : bool) {
+        self.direct = direct;
         self.cap = capacity.max(1);
         let n : i64 = self.cap as i64;
         self.live = new i32[n];
@@ -71,7 +93,7 @@ pub(crate) class VkMeshes {
 
     /** The vertex buffer of mesh `slot`, or 0. */
     pub(crate) fn vertexBuffer(self, slot : i32) : i64 {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
+        if (!self.isLive(slot)) {
             return 0;
         }
         return self.vbufs[slot as i64].buffer;
@@ -79,7 +101,7 @@ pub(crate) class VkMeshes {
 
     /** The index buffer of mesh `slot`, or 0. */
     pub(crate) fn indexBuffer(self, slot : i32) : i64 {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
+        if (!self.isLive(slot)) {
             return 0;
         }
         return self.ibufs[slot as i64].buffer;
@@ -87,7 +109,7 @@ pub(crate) class VkMeshes {
 
     /** Indices to draw for mesh `slot`, or 0. */
     pub(crate) fn indexCount(self, slot : i32) : i32 {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
+        if (!self.isLive(slot)) {
             return 0;
         }
         return self.indices[slot as i64];
@@ -106,141 +128,194 @@ pub(crate) class VkMeshes {
         return mesh.vertices() <= NARROW_VERTICES;
     }
 
-    /**
-     * Make the two buffers for `mesh` and copy its data in.
-     *
-     * Both are `GpuBuffer::none()` when either could not be made; on failure nothing
-     * is left allocated.
-     */
-    pub(file) static fn fill(
-        ctx : VkContext,
-        mut heap : GpuHeap,
-        mesh : MeshBuilder
-    ) : (vertex: GpuBuffer, index: GpuBuffer) {
-        let vb : GpuBuffer = VkMem::makeBuffer(
-            ctx,
-            mut heap,
-            mesh.vertexBytes(),
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-            MemUse::Stream
-        );
-        if (vb.isNone() || vb.mapped() == 0) {
-            VkMem::destroyBuffer(ctx, mut heap, vb);
-            return (GpuBuffer::none(), GpuBuffer::none());
+    /** Bytes the index buffer of `mesh` takes. */
+    pub(file) static fn indexBytes(mesh : MeshBuilder) : i64 {
+        if (VkMeshes::isNarrow(mesh)) {
+            return (mesh.indexSlots() as i64) * 2;
         }
-        let narrow : bool = VkMeshes::isNarrow(mesh);
-        var indexBytes : i64 = mesh.indexBytes();
-        if (narrow) {
-            indexBytes = (mesh.indexSlots() as i64) * 2;
-        }
-        let ib : GpuBuffer = VkMem::makeBuffer(
-            ctx,
-            mut heap,
-            indexBytes,
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-            MemUse::Stream
-        );
-        if (ib.isNone() || ib.mapped() == 0) {
-            VkMem::destroyBuffer(ctx, mut heap, vb);
-            VkMem::destroyBuffer(ctx, mut heap, ib);
-            return (GpuBuffer::none(), GpuBuffer::none());
-        }
-        Mem::copy(vb.mapped(), mesh.vertexBase(), mesh.vertexBytes());
-        if (narrow) {
-            for (i of 0..(mesh.indexSlots() as i64)) {
-                Mem::putWord(ib.mapped(), i * 2, Mem::wordOf(mesh.indexBase(), i));
-            }
-        } else {
-            Mem::copy(ib.mapped(), mesh.indexBase(), mesh.indexBytes());
-        }
-        return (vb, ib);
+        return mesh.indexBytes();
     }
 
-    /** Take the pair `fill` made into slot `slot`. */
-    pub(file) fn adopt(
-        mut self,
-        slot : i32,
-        vb : GpuBuffer,
-        ib : GpuBuffer,
-        mesh : MeshBuilder
-    ) : void {
+    /** Write the indices of `mesh` at address `at`, in the width its index buffer has. */
+    pub(file) static fn writeIndices(mesh : MeshBuilder, at : i64) : void {
+        if (!VkMeshes::isNarrow(mesh)) {
+            Mem::copy(at, mesh.indexBase(), mesh.indexBytes());
+            return;
+        }
+        for (i of 0..(mesh.indexSlots() as i64)) {
+            Mem::putWord(at, i * 2, Mem::wordOf(mesh.indexBase(), i));
+        }
+    }
+
+    /** The two buffers for `mesh`, empty, in memory of `kind`; none when either cannot be made. */
+    pub(file) static fn makePair(
+        mut core : DeviceCore,
+        mesh : MeshBuilder,
+        kind : MemUse
+    ) : MeshPair {
+        let ctx = core.vulkan.ctx;
+        let vertex : GpuBuffer = VkMem::makeBuffer(
+            ctx,
+            mut core.heap,
+            mesh.vertexBytes(),
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            kind
+        );
+        if (vertex.isNone()) {
+            return MeshPair::none();
+        }
+        let index : GpuBuffer = VkMem::makeBuffer(
+            ctx,
+            mut core.heap,
+            VkMeshes::indexBytes(mesh),
+            VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            kind
+        );
+        let pair : MeshPair = MeshPair { vertex: vertex, index: index };
+        if (index.isNone()) {
+            VkMeshes::destroyPair(ctx, mut core.heap, pair);
+            return MeshPair::none();
+        }
+        return pair;
+    }
+
+    /** Destroy both buffers of `pair` at once. */
+    pub(file) static fn destroyPair(ctx : VkContext, mut heap : GpuHeap, pair : MeshPair) : void {
+        VkMem::destroyBuffer(ctx, mut heap, pair.vertex);
+        VkMem::destroyBuffer(ctx, mut heap, pair.index);
+    }
+
+    /** `mesh` in mapped memory of `kind`, written in place; none when there is none left. */
+    pub(file) static fn fillMapped(
+        mut core : DeviceCore,
+        mesh : MeshBuilder,
+        kind : MemUse
+    ) : MeshPair {
+        let pair : MeshPair = VkMeshes::makePair(mut core, mesh, kind);
+        if (pair.isNone()) {
+            return pair;
+        }
+        if (pair.vertex.mapped() == 0 || pair.index.mapped() == 0) {
+            VkMeshes::destroyPair(core.vulkan.ctx, mut core.heap, pair);
+            return MeshPair::none();
+        }
+        Mem::copy(pair.vertex.mapped(), mesh.vertexBase(), mesh.vertexBytes());
+        VkMeshes::writeIndices(mesh, pair.index.mapped());
+        return pair;
+    }
+
+    /** `mesh` in memory only the GPU reaches, copied there by the next frame; none on failure. */
+    pub(file) fn fillStaged(mut self, mut core : DeviceCore, mesh : MeshBuilder) : MeshPair {
+        let ctx = core.vulkan.ctx;
+        let indexBytes : i64 = VkMeshes::indexBytes(mesh);
+        let staging : GpuBuffer = VkMem::makeBuffer(
+            ctx,
+            mut core.heap,
+            mesh.vertexBytes() + indexBytes,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            MemUse::Staging
+        );
+        var pair : MeshPair = MeshPair::none();
+        if (staging.mapped() != 0) {
+            pair = VkMeshes::makePair(mut core, mesh, MemUse::Device);
+        }
+        if (pair.isNone()) {
+            VkMem::destroyBuffer(ctx, mut core.heap, staging);
+            return pair;
+        }
+        Mem::copy(staging.mapped(), mesh.vertexBase(), mesh.vertexBytes());
+        VkMeshes::writeIndices(mesh, staging.mapped() + mesh.vertexBytes());
+        self.copies.add(MeshCopy {
+            staging: staging,
+            vertices: pair.vertex.buffer,
+            vertexBytes: mesh.vertexBytes(),
+            indices: pair.index.buffer,
+            indexBytes: indexBytes,
+        });
+        return pair;
+    }
+
+    /** `mesh` in the best memory there is left for it (see the module header); none on failure. */
+    pub(file) fn fill(mut self, mut core : DeviceCore, mesh : MeshBuilder) : MeshPair {
+        var pair : MeshPair = MeshPair::none();
+        if (self.direct) {
+            pair = VkMeshes::fillMapped(mut core, mesh, MemUse::Direct);
+        }
+        if (pair.isNone()) {
+            pair = self.fillStaged(mut core, mesh);
+        }
+        if (pair.isNone()) {
+            pair = VkMeshes::fillMapped(mut core, mesh, MemUse::Stream);
+        }
+        return pair;
+    }
+
+    /** Take `pair`, which holds `mesh`, into slot `slot`. */
+    pub(file) fn adopt(mut self, slot : i32, pair : MeshPair, mesh : MeshBuilder) : void {
         let s : i64 = slot as i64;
-        self.vbufs[s] = vb;
-        self.ibufs[s] = ib;
+        self.vbufs[s] = pair.vertex;
+        self.ibufs[s] = pair.index;
         self.indices[s] = mesh.indexSlots();
         self.narrow[s] = VkMeshes::isNarrow(mesh) ? 1 : 0;
         self.live[s] = 1;
     }
 
     /** Upload `mesh`; the slot, or -1 when it is empty, the table is full, or memory is out. */
-    pub(crate) fn create(mut self, ctx : VkContext, mut heap : GpuHeap, mesh : MeshBuilder) : i32 {
-        if (mesh.isEmpty()) {
-            return -1;
-        }
+    pub(crate) fn create(mut self, mut core : DeviceCore, mesh : MeshBuilder) : i32 {
         let slot : i32 = firstFree(self.live);
-        if (slot < 0) {
+        if (mesh.isEmpty() || slot < 0) {
             return -1;
         }
-        let (vb, ib) = VkMeshes::fill(ctx, mut heap, mesh);
-        if (vb.isNone()) {
+        let pair : MeshPair = self.fill(mut core, mesh);
+        if (pair.isNone()) {
             return -1;
         }
-        self.adopt(slot, vb, ib, mesh);
+        self.adopt(slot, pair, mesh);
         return slot;
     }
 
-    /** Bury the buffer pair of `slot`. The caller has checked the graveyard has room for two. */
-    pub(file) fn buryPair(self, mut grave : VkGraveyard, slot : i32, serial : i64) : void {
-        grave.buryBuffer(self.vbufs[slot as i64], serial);
-        grave.buryBuffer(self.ibufs[slot as i64], serial);
+    /** Let the buffers of `slot` go once no frame in flight can be reading them. */
+    pub(file) fn buryPair(mut self, mut core : DeviceCore, slot : i32) : void {
+        let vertex : GpuBuffer = self.vbufs[slot as i64];
+        self.copies.forget(core.vulkan.ctx, mut core.heap, vertex.buffer);
+        core.makeRoom(2);
+        core.grave.buryBuffer(vertex, core.subs.next());
+        core.grave.buryBuffer(self.ibufs[slot as i64], core.subs.next());
+    }
+
+    /** Whether `slot` holds a mesh. */
+    pub(file) fn isLive(self, slot : i32) : bool {
+        return slot >= 0 && slot < self.cap && self.live[slot as i64] != 0;
     }
 
     /**
-     * Replace the geometry in `slot`; whether it was.
-     *
-     * The old buffers are buried at `serial` (see the module header). False when the
-     * slot is not live, the mesh is empty, memory is out, or the graveyard is full —
-     * in every case the old geometry is untouched.
+     * Replace the geometry in `slot`; whether it was. False when the slot is not live, the mesh
+     * is empty or memory is out: the old geometry is then untouched.
      */
-    pub(crate) fn update(
-        mut self,
-        ctx : VkContext,
-        mut heap : GpuHeap,
-        mut grave : VkGraveyard,
-        slot : i32,
-        mesh : MeshBuilder,
-        serial : i64
-    ) : bool {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0 || mesh.isEmpty()) {
+    pub(crate) fn update(mut self, mut core : DeviceCore, slot : i32, mesh : MeshBuilder) : bool {
+        if (!self.isLive(slot) || mesh.isEmpty()) {
             return false;
         }
-        if (!grave.hasRoom(2)) {
+        let pair : MeshPair = self.fill(mut core, mesh);
+        if (pair.isNone()) {
             return false;
         }
-        let (vb, ib) = VkMeshes::fill(ctx, mut heap, mesh);
-        if (vb.isNone()) {
-            return false;
-        }
-        self.buryPair(mut grave, slot, serial);
-        self.adopt(slot, vb, ib, mesh);
+        self.buryPair(mut core, slot);
+        self.adopt(slot, pair, mesh);
         return true;
     }
 
-    /** Release mesh `slot` once no frame in flight can be drawing it; false when the graveyard is full. */
-    pub(crate) fn destroy(mut self, mut grave : VkGraveyard, slot : i32, serial : i64) : bool {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
-            return true;
+    /** Release mesh `slot`, if it is one. */
+    pub(crate) fn destroy(mut self, mut core : DeviceCore, slot : i32) : void {
+        if (self.isLive(slot)) {
+            self.buryPair(mut core, slot);
+            self.live[slot as i64] = 0;
         }
-        if (!grave.hasRoom(2)) {
-            return false;
-        }
-        self.buryPair(mut grave, slot, serial);
-        self.live[slot as i64] = 0;
-        return true;
     }
 
     /** Destroy every live mesh at once. Only after the device has gone idle. */
     pub(crate) fn destroyAll(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
+        self.copies.release(ctx, mut heap);
         for (i of 0..self.cap) {
             let s : i64 = i as i64;
             if (self.live[s] != 0) {

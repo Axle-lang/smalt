@@ -182,7 +182,7 @@ pub(crate) class VkBackend : GpuBackend {
         let ctx = self.frames.core().vulkan.ctx;
         self.slots = new VkFrameSlots();
         self.textures = new VkTextures(textureSlots + 1);
-        self.meshes = new VkMeshes(meshSlots);
+        self.meshes = new VkMeshes(meshSlots, desc.mappedMeshes);
         self.overlay = new VkOverlay();
         self.targets = new VkTargets();
         self.shaders = new VkShaders(VKB_SHADERS);
@@ -382,20 +382,40 @@ pub(crate) class VkBackend : GpuBackend {
         self.core().reclaim();
     }
 
+    /**
+     * Free what an upload that failed may be missing: the memory and the descriptor sets that are
+     * buried and not yet swept, and what waiting copies are made from. Whether there was any.
+     */
+    pub(file) fn freeForUpload(mut self) : bool {
+        let core = self.core();
+        if (self.meshes.copies.isEmpty() && core.grave.waiting() == 0) {
+            return false;
+        }
+        self.frames.note(self.meshes.copies.flush(mut core));
+        self.drain();
+        return true;
+    }
+
+    /** Send the waiting meshes, when they are too many to wait for a frame. */
+    pub(file) fn sendCrowdedMeshes(mut self) : void {
+        let core = self.core();
+        if (self.meshes.copies.isCrowded()) {
+            self.frames.note(self.meshes.copies.flush(mut core));
+        }
+    }
+
     /** Upload geometry; the slot or -1. */
     pub(crate) fn createMesh(mut self, mesh : MeshBuilder) : i32 {
         synchronized (self.frames.screen.gpu) {
             let core = self.core();
-            let ctx = core.vulkan.ctx;
             if (self.finished()) {
                 return -1;
             }
-            var slot : i32 = self.meshes.create(ctx, mut core.heap, mesh);
-            if (slot < 0 && core.grave.waiting() > 0) {
-                // Memory that is buried but not yet swept may be all that is missing.
-                self.drain();
-                slot = self.meshes.create(ctx, mut core.heap, mesh);
+            var slot : i32 = self.meshes.create(mut core, mesh);
+            if (slot < 0 && self.freeForUpload()) {
+                slot = self.meshes.create(mut core, mesh);
             }
+            self.sendCrowdedMeshes();
             return slot;
         }
     }
@@ -404,50 +424,24 @@ pub(crate) class VkBackend : GpuBackend {
     pub(crate) fn updateMesh(mut self, slot : i32, mesh : MeshBuilder) : bool {
         synchronized (self.frames.screen.gpu) {
             let core = self.core();
-            let ctx = core.vulkan.ctx;
             if (self.finished()) {
                 return false;
             }
-            if (self.meshes.update(
-                ctx,
-                mut core.heap,
-                mut core.grave,
-                slot,
-                mesh,
-                self.burialSerial()
-            )) {
-                return true;
+            var done : bool = self.meshes.update(mut core, slot, mesh);
+            if (!done && self.freeForUpload()) {
+                done = self.meshes.update(mut core, slot, mesh);
             }
-            if (core.grave.waiting() > 0) {
-                // A full graveyard, or memory that is buried but not yet swept: either way a
-                // drain may be all that is missing.
-                self.drain();
-                return self.meshes.update(
-                    ctx,
-                    mut core.heap,
-                    mut core.grave,
-                    slot,
-                    mesh,
-                    self.burialSerial()
-                );
-            }
-            return false;
+            self.sendCrowdedMeshes();
+            return done;
         }
     }
 
-    /**
-     * Release a mesh; safe while frames that drew it are in flight. A full graveyard is
-     * drained first, after which it has room: the second bury cannot fail.
-     */
+    /** Release a mesh; safe while frames that drew it are in flight. */
     pub(crate) fn destroyMesh(mut self, slot : i32) : void {
         synchronized (self.frames.screen.gpu) {
             let core = self.core();
-            if (self.released) {
-                return;
-            }
-            if (!self.meshes.destroy(mut core.grave, slot, self.burialSerial())) {
-                self.drain();
-                self.meshes.destroy(mut core.grave, slot, self.burialSerial());
+            if (!self.released) {
+                self.meshes.destroy(mut core, slot);
             }
         }
     }
@@ -475,10 +469,7 @@ pub(crate) class VkBackend : GpuBackend {
                 return -1;
             }
             var slot : i32 = self.tryTexture(image, tail, sampler);
-            if (slot < 0 && !self.isLost() && core.grave.waiting() > 0) {
-                // Buried memory, or buried descriptor sets the pool still counts, may be all
-                // that is missing.
-                self.drain();
+            if (slot < 0 && !self.isLost() && self.freeForUpload()) {
                 slot = self.tryTexture(image, tail, sampler);
             }
             return slot;
@@ -512,8 +503,7 @@ pub(crate) class VkBackend : GpuBackend {
                 return self.createDecoded(image, sampler);
             }
             var slot : i32 = self.tryCompressed(image, sampler);
-            if (slot < 0 && !self.isLost() && core.grave.waiting() > 0) {
-                self.drain();
+            if (slot < 0 && !self.isLost() && self.freeForUpload()) {
                 slot = self.tryCompressed(image, sampler);
             }
             if (slot < 0) {
@@ -595,7 +585,10 @@ pub(crate) class VkBackend : GpuBackend {
         return self.problem;
     }
 
-    /** Release a texture; safe while frames that sampled it are in flight. See `destroyMesh`. */
+    /**
+     * Release a texture; safe while frames that sampled it are in flight. A full graveyard is
+     * drained first, after which it has room: the second bury cannot fail.
+     */
     pub(crate) fn destroyTexture(mut self, slot : i32) : void {
         synchronized (self.frames.screen.gpu) {
             let core = self.core();
@@ -1080,6 +1073,7 @@ pub(crate) class VkBackend : GpuBackend {
             self.overlay.recordUpload(ctx, mut core.cmd, self.textures, rec.cb, rec.f);
         }
         self.uploads.record(ctx, mut core.cmd, self.textures, rec.cb, rec.f);
+        self.meshes.copies.record(mut core, rec.cb);
         self.reads.gather(core.objects, self.textures, scene);
         core.encoder.beforeDraws(
             core.vulkan,
@@ -1139,6 +1133,7 @@ pub(crate) class VkBackend : GpuBackend {
                 return false;
             }
             core.encoder.settle();
+            self.meshes.copies.settle(mut core);
             self.reads.sent(mut core.objects, core.subs.sent());
             return true;
         }

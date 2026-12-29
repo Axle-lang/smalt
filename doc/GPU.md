@@ -398,6 +398,12 @@ has finished. `Renderer::updateMesh` therefore makes a *new*
 buffer pair, swaps it in and buries the old — never a write into a buffer the GPU may be
 reading.
 
+**Meshes are in the GPU's own memory.** Where the CPU can write it (an integrated GPU, a resizable
+BAR) a mesh is a `memcpy`. Elsewhere it goes through a staging buffer, which the next frame copies
+from ahead of its first pass (`mesh_copies`): remaking many meshes between two frames costs one
+barrier and no submission. A program that uploads 64 MiB or 1024 meshes without drawing has them sent
+by themselves. `RendererDesc.mappedMeshes: false` takes the staged way everywhere, to test it.
+
 **Textures** carry their whole mip chain from the CPU: `Image::mipTail` builds each level as the
 2 x 2 box of the one above, its colour weighted by alpha (a hole's black does not darken a leaf's
 edge) and, with `SamplerDesc.cutout`, its alpha scaled so the share of texels that pass the alpha
@@ -487,9 +493,6 @@ pixels within four levels of each other.
   fallback cannot run them. A pass reads two colour targets and the depth, no more.
 * **No shadow maps, no instancing**, and MSAA only when asked for (`RendererDesc.samples`). A program
   draws shadows the way voxel does — baked into its vertices — or not at all.
-* **Meshes are host-visible**, written by `memcpy`. A discrete GPU reads them across the bus (the
-  heap prefers device-local host-visible memory where it exists). A staged upload to device-only
-  memory is the next step for large static scenes.
 * **A texture with a mip chain cannot be rewritten in place** (`updateTexture`), and the chain is
   built on the CPU, by the thread that uploads it.
 * **Eight point lights**, per-pixel, no shadows.

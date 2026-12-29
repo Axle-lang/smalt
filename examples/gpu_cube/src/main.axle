@@ -32,6 +32,7 @@
 // Flags: `--software` forces the CPU, `--gpu` refuses to fall back and says why it failed,
 // `--software-vulkan` is `--gpu` on a Vulkan that may run on the CPU (a CI machine),
 // `--validate` asks for the Khronos validation layer,
+// `--staged` sends the meshes through staging buffers (`RendererDesc.mappedMeshes` off),
 // `--smoke` draws 120 frames (releasing and re-uploading the crate halfway), then closes the
 // renderer twice and checks that a closed renderer refuses to draw — exit code 0 when all
 // held. A GPU that is lost mid-run (`isLost`) is answered the way the documentation says:
@@ -128,6 +129,7 @@ fn rendererDesc(backend : Backend) : RendererDesc {
         backend: backend,
         softwareVulkan: hasFlag("--software-vulkan"),
         validation: hasFlag("--validate"),
+        mappedMeshes: !hasFlag("--staged"),
     };
 }
 
