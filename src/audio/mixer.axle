@@ -1,118 +1,56 @@
-// mixer — many clips into the one block the device is waiting for.
+// mixer — the sounds of a program on the default output.
 //
-// A fixed set of voices, summed into the block `SysAudio` hands back.
-// Fixed rather than growable because the count bounds the work per
-// block, and a game that asks for a 33rd simultaneous sound wants the
-// quietest one dropped, not an allocation in the audio path.
+// `VoiceMix` has the voices and sums them; `SysAudio` has the device and its blocks. This puts
+// the one into the other, and lets several threads do it: a game plays a sound from whichever
+// thread simulated the thing that made it, and the device is topped up from a thread of its own.
 //
-// A voice holds its clip's ADDRESS and frame count, never the `Clip`.
-// The bank owns the clips; a voice that owned one too would free samples
-// still being read, and the crash would land in the device's thread with
-// no stack pointing back here. Holding the address is the same fix the
-// framebuffer path uses.
+// # Two locks
 //
-// **The mixer takes its own lock.** A game plays a sound from whichever
-// thread simulated the thing that made it, and the device is topped up
-// from a thread of its own — so `play` and `pump` race over a fixed
-// voice array both write. Every public entry point that touches a voice
-// spins on one flag first; the critical sections are a handful of stores
-// or a single block's mix, which is why a spin beats a mutex here. Two
-// games built on this had each written the same six lines outside the
-// library, which is six lines and one race away from not having them.
+// `voices` guards the mix. It is held for a few stores, or while one block is summed. `device`
+// guards the output and is held by `pump` alone, for all it does: handing a block over can take
+// milliseconds, and looking for a device that went away far longer, and a thread that plays a
+// sound must not wait for either. `pump` takes `voices` inside `device`, and nothing takes them
+// the other way round.
 //
-// Positional voices attenuate against the listener EVERY block, not once
-// at play time, which is what makes a sound fade while it is still
-// playing as the player walks away. The curve is linear to zero at
-// `range`: inverse-square is what physics does and it is wrong here,
-// because it never reaches zero and a game needs a distance past which a
-// sound is gone.
+// Both are spun on, giving the processor away when they are not free at once.
+//
+// # No device
+//
+// Sounds go on without one, unheard, as fast as a device would play them (`BlockPace`): a
+// program that waits for a sound to end is not left waiting, and the sounds of the minute the
+// headphones were out do not all start when they are back.
 
 use std::concurrent::AtomicBoolean;
 use std::sys::sleep;
 
+use crate::audio::block_pace::BlockPace;
 use crate::audio::clip::Clip;
-use crate::kernel::raw::Raw;
-use crate::platform::audio_format::AUDIO_CHANNELS;
+use crate::audio::voice::{VoiceDesc, VoiceHandle};
+use crate::audio::voice_mix::VoiceMix;
 use crate::platform::sys_audio::SysAudio;
 
-/**
- * One playing sound.
- *
- * `base` and `frames` are the clip's, copied in: see the file header for
- * why a voice must not hold the clip itself.
- */
-struct Voice {
-    /** Where the clip's samples are; 0 for a slot that holds none. */
-    base : i64 = 0;
-
-    /** Frames in the clip. */
-    frames : i32 = 0;
-
-    /** How many of them have been mixed. */
-    cursor : i32 = 0;
-
-    /** The gain before the listener distance is applied. */
-    gain : f64 = 0.0;
-
-    /** Whether the three coordinates below mean anything. */
-    positional : bool = false;
-
-    /** Where the sound is, when it is positional. */
-    x : f64 = 0.0;
-
-    /** Where the sound is, when it is positional. */
-    y : f64 = 0.0;
-
-    /** Where the sound is, when it is positional. */
-    z : f64 = 0.0;
-
-    /** Distance at which a positional voice has faded to nothing. */
-    range : f64 = 0.0;
-
-    /** Whether this slot is playing. */
-    active : bool = false;
-}
+/** Tries at a lock before the processor is given away between two. */
+const SPINS_MOST : i32 = 64;
 
 /**
  * The software mixer.
  *
- * Owns the device. One per process — two would each open the default
- * output and fight over it.
+ * Owns the device. One per process — two would each open the default output and fight over it.
+ *
+ * What starts a sound answers a `VoiceHandle`, for a program that wants to stop it, move it or
+ * change it. Once the sound has ended the handle names nothing, and using it does nothing.
  */
 pub class Mixer : Closeable {
-    /** Simultaneous voices. Beyond this the oldest positional voice loses. */
-    pub(file) static VOICES : i32 = 32;
-
     /** Milliseconds `mixerLoop` sleeps between two pumps. */
     pub(crate) static PUMP_SLEEP_MS : i32 = 4;
 
-    /** Bytes per device sample. */
-    pub(file) static SAMPLE_BYTES : i64 = 2;
+    audio : SysAudio = new SysAudio();
+    mix   : VoiceMix = new VoiceMix();
+    pace  : BlockPace = new BlockPace();
 
-    /** Full-scale sample magnitude, for the clamp. */
-    pub(file) static CLAMP : i32 = 32767;
-
-    audio  : SysAudio = new SysAudio();
-    voices : Voice[] = new Voice[Mixer::VOICES as i64];
-    lx     : f64 = 0.0;
-    ly     : f64 = 0.0;
-    lz     : f64 = 0.0;
-
-    /**
-     * The mixer's own lock.
-     *
-     * A game plays a sound from the thread that simulated the thing that
-     * made it, and the device is topped up from a thread of its own — so
-     * `play` and `pump` genuinely race, over a fixed voice array that
-     * both write. Without this, publishing `mixerLoop` would be
-     * publishing a data race with a convenient name.
-     *
-     * A spin rather than a mutex because every critical section here is
-     * a handful of stores or one block's mix, and the mutex would cost
-     * more than the work it guards. It is `pub(file)` so nothing outside
-     * can hold it across a call that takes it again.
-     */
-    lock : AtomicBoolean = new AtomicBoolean(false);
+    /** The two locks: see the module header. */
+    voices : AtomicBoolean = new AtomicBoolean(false);
+    device : AtomicBoolean = new AtomicBoolean(false);
 
     /**
      * Whether `mixerLoop` should keep going.
@@ -123,21 +61,18 @@ pub class Mixer : Closeable {
      */
     alive : AtomicBoolean = new AtomicBoolean(true);
 
-    /** Open the device and start with every voice idle. */
-    constructor() {
-        for (i of 0..Mixer::VOICES) {
-            self.voices[i] = Voice { active: false };
+    /** Open the device, with nothing playing. */
+    constructor() {}
+
+    /** Wait until this thread owns `lock`. */
+    pub(file) static fn acquire(lock : AtomicBoolean) : void {
+        var tries : i32 = 0;
+        while (!lock.compareAndSet(false, true)) {
+            tries += 1;
+            if (tries >= SPINS_MOST) {
+                sleep(0);
+            }
         }
-    }
-
-    /** Spin until this thread owns the lock. */
-    pub(file) fn acquire(self) : void {
-        while (!self.lock.compareAndSet(false, true)) {}
-    }
-
-    /** Give the lock back. */
-    pub(file) fn release(self) : void {
-        self.lock.set(false);
     }
 
     /** Whether the device opened. Playing into a closed device is silent. */
@@ -145,55 +80,33 @@ pub class Mixer : Closeable {
         return self.audio.isOpen();
     }
 
-    /**
-     * Where the listener is, for the next block's attenuation.
-     *
-     * Published per frame by the game; read per block by the mix, which
-     * is what lets a sound fade mid-playback.
-     */
+    /** Where the listener is, from the next block on: publish it every frame. */
     pub fn setListener(mut self, x : f64, y : f64, z : f64) : void {
-        self.acquire();
-        self.lx = x;
-        self.ly = y;
-        self.lz = z;
-        self.release();
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.setListener(x, y, z);
     }
 
     /**
-     * A free voice slot, or the one holding the least useful sound.
-     *
-     * Stealing prefers a positional voice because a non-positional one is
-     * the player's own — a footstep or a hurt cry, which is the sound the
-     * player most notices missing.
+     * Which way the listener's right is, of any length: positional sounds are then louder in the
+     * ear they are nearer to. (0, 0, 0), as at first, is the same in both.
      */
-    pub(file) fn slot(mut self) : i32 {
-        for (i of 0..Mixer::VOICES) {
-            if (!self.voices[i].active) {
-                return i;
-            }
-        }
-        for (i of 0..Mixer::VOICES) {
-            if (self.voices[i].positional) {
-                return i;
-            }
-        }
-        return 0;
+    pub fn setListenerRight(mut self, x : f64, y : f64, z : f64) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.setListenerRight(x, y, z);
+    }
+
+    /** Start `clip` as `desc` says; none when it cannot be heard, or all others matter more. */
+    pub fn start(mut self, clip : Clip, desc : VoiceDesc) : VoiceHandle {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        return self.mix.start(clip, desc);
     }
 
     /** Start `clip` at a fixed gain, heard the same wherever it happens. */
-    pub fn play(mut self, clip : Clip, gain : f64) : void {
-        if (!clip.loaded()) {
-            return;
-        }
-        self.acquire();
-        let i : i32 = self.slot();
-        self.voices[i] = Voice {
-            base: clip.base(),
-            frames: clip.frameCount(),
-            gain: gain,
-            active: true,
-        };
-        self.release();
+    pub fn play(mut self, clip : Clip, gain : f64) : VoiceHandle {
+        return self.start(clip, VoiceDesc { gain: gain });
     }
 
     /** Start `clip` at a world position, fading to nothing at `range`. */
@@ -205,44 +118,88 @@ pub class Mixer : Closeable {
         y : f64,
         z : f64,
         range : f64
-    ) : void {
-        if (!clip.loaded() || range <= 0.0) {
-            return;
-        }
-        self.acquire();
-        let i : i32 = self.slot();
-        self.voices[i] = Voice {
-            base: clip.base(),
-            frames: clip.frameCount(),
+    ) : VoiceHandle {
+        return self.start(clip, VoiceDesc {
             gain: gain,
             positional: true,
             x: x,
             y: y,
             z: z,
             range: range,
-            active: true,
-        };
-        self.release();
+        });
     }
 
-    /** Voice `i`'s gain for this block, listener distance included. */
-    pub(file) fn voiceGain(self, i : i32) : f64 {
-        let v = self.voices[i];
-        if (!v.positional) {
-            return v.gain;
-        }
-        let dx : f64 = v.x - self.lx;
-        let dy : f64 = v.y - self.ly;
-        let dz : f64 = v.z - self.lz;
-        let d2 : f64 = dx * dx + dy * dy + dz * dz;
-        let r2 : f64 = v.range * v.range;
-        if (d2 >= r2) {
-            return 0.0;
-        }
-        // Linear in distance, not in squared distance, so the fade is
-        // even across the range rather than collapsing near the edge.
-        let d : f64 = d2.sqrt();
-        return v.gain * (1.0 - d / v.range);
+    /**
+     * Start a sound the program makes as it goes, such as music decoded from a file: see
+     * `VoiceMix::openStream`. Keep it fed further ahead than the longest frame.
+     */
+    pub fn openStream(mut self, frames : i32, channels : i32, gain : f64) : VoiceHandle {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        return self.mix.openStream(frames, channels, gain);
+    }
+
+    /** Frames stream `h` takes now. */
+    pub fn room(self, h : VoiceHandle) : i32 {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        return self.mix.room(h);
+    }
+
+    /** Give stream `h` more to play; how many frames it took (`VoiceMix::feed`). */
+    pub fn feed(mut self, h : VoiceHandle, samples : i32[], frames : i32) : i32 {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        return self.mix.feed(h, samples, frames);
+    }
+
+    /** Stream `h` gets no more: it ends once what it was fed is heard. */
+    pub fn finish(mut self, h : VoiceHandle) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.finish(h);
+    }
+
+    /** Whether `h` names a sound that has not ended; a paused one has not. */
+    pub fn isPlaying(self, h : VoiceHandle) : bool {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        return self.mix.isPlaying(h);
+    }
+
+    /** End sound `h`, fading out over a block. */
+    pub fn stop(mut self, h : VoiceHandle) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.stop(h);
+    }
+
+    /** End every sound made from `clip` at once: it may be closed after this. */
+    pub fn stopClip(mut self, clip : Clip) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.stopClip(clip);
+    }
+
+    /** Hold sound `h` where it is, or let it go on. */
+    pub fn setPaused(mut self, h : VoiceHandle, paused : bool) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.setPaused(h, paused);
+    }
+
+    /** How loud sound `h` is from the next block on. */
+    pub fn setGain(mut self, h : VoiceHandle, gain : f64) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.setGain(h, gain);
+    }
+
+    /** Where positional sound `h` comes from, from the next block on. */
+    pub fn moveTo(mut self, h : VoiceHandle, x : f64, y : f64, z : f64) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.moveTo(h, x, y, z);
     }
 
     /**
@@ -251,86 +208,37 @@ pub class Mixer : Closeable {
      * Answers whether it did, so a caller can tell "nothing to do" from
      * "device closed" without asking twice. Call it far more often than
      * the block duration: a block that comes free between two calls is
-     * silence the device has already played.
+     * silence the device has already played. With no device it answers
+     * false, and the sounds go on unheard.
      */
     pub fn pump(mut self) : bool {
-        self.acquire();
-        let slot : i32 = self.audio.reclaim();
-        if (slot < 0) {
-            self.release();
+        Mixer::acquire(self.device);
+        defer self.device.set(false);
+        let block : i32 = self.audio.reclaim();
+        if (block < 0) {
+            if (!self.audio.isOpen() && self.pace.due()) {
+                self.pass();
+            }
             return false;
         }
-        let dst : ptr = Raw::at(self.audio.blockAddress(slot));
-        let frames : i32 = SysAudio::blockFrames();
-
-        // Silence first: a block comes back carrying whatever it played
-        // last, and every voice below ADDS.
-        Raw::clear(dst, (frames as i64) * (AUDIO_CHANNELS as i64) * Mixer::SAMPLE_BYTES);
-
-        for (v of 0..Mixer::VOICES) {
-            if (self.voices[v].active) {
-                self.mixVoice(v, dst, frames);
-            }
-        }
-        self.audio.submit(slot);
-        self.release();
+        self.pace.restart();
+        self.fill(self.audio.blockAddress(block));
+        self.audio.submit(block);
         return true;
     }
 
-    /** Add voice `v`'s next `frames` frames into `dst`, and retire it if it ends. */
-    pub(file) fn mixVoice(mut self, v : i32, dst : ptr, frames : i32) : void {
-        let gain : f64 = self.voiceGain(v);
-        let total : i32 = self.voices[v].frames;
-        var cursor : i32 = self.voices[v].cursor;
-        // Resolved once, not per sample: the address is fixed for the
-        // whole run, and re-deriving it inside the loop is a cast per
-        // sample per voice — a thousand of them per block, per voice.
-        let src : ptr = Raw::at(self.voices[v].base);
+    /** Let the sounds go on by a block that nobody hears. */
+    pub(file) fn pass(mut self) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.pass(SysAudio::blockFrames());
+    }
 
-        // An out-of-range voice still has to advance its cursor — it is
-        // playing, the listener simply cannot hear it, and it must end
-        // when the sound ends rather than when they walk back. So the
-        // silent case skips the mixing, not the loop.
-        if (gain <= 0.0) {
-            var skipped : i32 = total - cursor;
-            if (skipped > frames) {
-                skipped = frames;
-            }
-            self.voices[v].cursor = cursor + skipped;
-            if (self.voices[v].cursor >= total) {
-                self.voices[v].active = false;
-            }
-            return;
-        }
-
-        for (i of 0..frames) {
-            if (cursor >= total) {
-                break;
-            }
-            let s : i32 = Raw::i16At(src, (cursor as i64) * Mixer::SAMPLE_BYTES);
-            let add : i32 = ((s as f64) * gain).floorToInt() as i32;
-            let frame : i64 = (i as i64) * (AUDIO_CHANNELS as i64) * Mixer::SAMPLE_BYTES;
-            for (c of 0..AUDIO_CHANNELS) {
-                let off : i64 = frame + (c as i64) * Mixer::SAMPLE_BYTES;
-                var sum : i32 = Raw::i16At(dst, off) + add;
-                // Clamp rather than wrap: a wrapped sum is a loud click,
-                // which is worse than the distortion clamping costs when
-                // many voices land on the same frame.
-                if (sum > Mixer::CLAMP) {
-                    sum = Mixer::CLAMP;
-                }
-                if (sum < -Mixer::CLAMP) {
-                    sum = -Mixer::CLAMP;
-                }
-                Raw::putU16(dst, off, sum);
-            }
-            cursor = cursor + 1;
-        }
-
-        self.voices[v].cursor = cursor;
-        if (cursor >= total) {
-            self.voices[v].active = false;
-        }
+    /** Sum the next block at address `at`. */
+    pub(file) fn fill(mut self, at : i64) : void {
+        Mixer::acquire(self.voices);
+        defer self.voices.set(false);
+        self.mix.renderAt(at, SysAudio::blockFrames());
     }
 
     /**
@@ -346,7 +254,7 @@ pub class Mixer : Closeable {
     /**
      * Ask a pump loop to finish.
      *
-     * Call it, then `join()` the task, then `close()` — in that order. A
+     * Call it, then `await` the task, then `close()` — in that order. A
      * mixer closed while a thread is still pumping it is a thread reading
      * a device that has been released.
      */
@@ -354,9 +262,11 @@ pub class Mixer : Closeable {
         self.alive.set(false);
     }
 
-    /** Stop the device. The clips are the bank's to release. */
+    /** Stop the device and every sound. The clips are the bank's to release. */
     pub fn close(self) : void {
         self.audio.close();
+        self.mix.close();
+        self.pace.close();
     }
 }
 
@@ -371,7 +281,7 @@ pub class Mixer : Closeable {
  * entirely.
  *
  * ```
- * let audio : Future<i32> = spawn mixerLoop(mixer);
+ * let audio : Future<i32> = spawn mixerLoop(mut mixer);
  * ...
  * mixer.requestStop();
  * await audio;

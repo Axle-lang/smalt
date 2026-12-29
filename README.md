@@ -243,7 +243,7 @@ A textured cube on a tiled floor, lit and depth-tested, at a locked 60 fps. `WAS
 | `hello_window` | the smallest thing that opens and closes cleanly |
 | `self_check` | asserts the maths, the frame pacer, the clip, the glyph metrics, the formatters and the containers — runs headless, no display needed |
 | `gpu_check` | asserts what surrounds the driver — the mesh builder's vertex layout, handles, images and their mip chains, the scene's ordering, culling and passes, the shader blocks' byte offsets, `Mat4d::inverseChecked`, the Vulkan record layouts — headless, no GPU needed |
-| `audio_check` | asserts the WAV decode and the device's block cycle |
+| `audio_check` | asserts the WAV decode, the mix sample by sample, and the device's block cycle |
 | `proc_check` | asserts the window procedure — headless, under a second |
 
 A program that already has a renderer should not have to adopt one to get a window. smalt stays a framebuffer underneath, and says so by shipping two programs that use it that way.
@@ -265,7 +265,7 @@ A program that already has a renderer should not have to adopt one to get a wind
 | **3D on the CPU** | `SoftDevice` behind `RenderDevice`; `Mesh` `Primitives` `Texture` `Camera` `Material` `DirectionalLight`; `beginFrame` … `endFrame` |
 | **3D on a GPU** | `Renderer` (Vulkan or the CPU, behind the `GpuBackend` trait); `Scene` `MeshBuilder` `Image` `PointLight` `Fog`; `Renderer::render` is the whole pass |
 | **Computing and drawing on a GPU** | `GpuDevice`, with no window: `buffer`, `image`, `sampler`, `kernel`, `raster`, `bind`; `GpuBatch` — `upload`, `dispatch`, `dispatchIndirect`, `beginTarget`, `draw`, `copy`, `mark`; `submit`, `wait`, `read`; `GpuPresenter` — `show` an image in a window |
-| **Audio** | `new Mixer()` opens the default output; `Clip::load(path)`; `mixer.pump()` — call it far more often than a block lasts; `playRandPos` + `setListener` for attenuated positional sound |
+| **Audio** | `new Mixer()` opens the default output; `Clip::load(path)`; `mixer.pump()` — call it far more often than a block lasts; `play` and `playAt` answer a handle to `stop`, `setPaused`, `setGain` or `moveTo` the sound; `start` with a `VoiceDesc` loops; `openStream` + `feed` for music a program decodes; `setListener` and `setListenerRight` for distance and side; `SoundBank` picks a variant (`playRand`, `playRandPos`); `VoiceMix` is the same mix with no device |
 
 **Left out on purpose:** callback APIs (timers, event filters, watchers) — where other libraries call back, smalt polls.
 

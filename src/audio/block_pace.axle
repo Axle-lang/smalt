@@ -1,0 +1,42 @@
+// block_pace — when a device would have asked for its next block, for when there is none.
+
+use crate::platform::audio_format::{AUDIO_BLOCK_FRAMES, AUDIO_RATE};
+use crate::platform::sys_clock::SysClock;
+
+/** Blocks that may be late at once; a program that stops asking for longer loses the rest. */
+const PACE_BLOCKS_LATE : i64 = 4;
+
+/** Counts blocks by the clock. */
+pub(crate) class BlockPace : Closeable {
+    clock : SysClock = new SysClock();
+
+    /** The counter when the last block began, and how much it moves in one. */
+    last  : i64 = 0;
+    block : i64 = 0;
+
+    /** The first block begins now. */
+    constructor() {
+        self.block = self.clock.frequency() * (AUDIO_BLOCK_FRAMES as i64) / (AUDIO_RATE as i64);
+        self.restart();
+    }
+
+    /** A block begins now. */
+    pub(crate) fn restart(mut self) : void {
+        self.last = self.clock.counter();
+    }
+
+    /** Whether the block is over, and the next one has begun. */
+    pub(crate) fn due(mut self) : bool {
+        let now : i64 = self.clock.counter();
+        if (now - self.last < self.block) {
+            return false;
+        }
+        self.last = (self.last + self.block).max(now - self.block * PACE_BLOCKS_LATE);
+        return true;
+    }
+
+    /** Release the clock. */
+    pub(crate) fn close(self) : void {
+        self.clock.close();
+    }
+}

@@ -149,14 +149,18 @@ purpose.
 ### 1.7 Audio
 
 - A device that goes away while the program runs is asked for again every second, and the
-  sounds wait for it meanwhile. A machine that had none at the start is
-  not asked again.
-- 32 simultaneous voices, fixed. A 33rd steals the least useful.
+  sound that would have played meanwhile is lost. A machine that had none at the start is
+  not asked again. Either way sounds go on unheard, and end, as long as `pump` is called.
+- 32 simultaneous voices, fixed. A 33rd cuts the least of them — one that was stopped, then a
+  positional one, then the quietest — or does not start when it is the least itself. A sound that
+  is cut stops at once, which may click.
 - Everything is normalised at load to **mono 16-bit** at the device rate.
   A stereo file is downmixed by averaging; a positional source has no
-  stereo to preserve anyway.
-- Resampling is **nearest-neighbour**. Audible on music or speech;
-  inaudible on the short noisy clips a game plays.
+  stereo to preserve anyway. Only a stream (`Mixer::openStream`) is stereo.
+- Resampling is **linear**, done once at load. A stream is not resampled: the program feeds it at
+  the device rate, and decodes it itself.
+- A positional sound is louder in one ear only once the program says where the listener's right
+  is (`setListenerRight`). No delay between the ears, no Doppler, no occlusion.
 - WAV only, PCM only, 16-bit only. Any other file is silence, not an
   error.
 - No effects, no filters, no reverb, no per-voice pitch.
@@ -339,10 +343,10 @@ the device, in that order, which is an order a `Mixer::startPump()`
 hiding the handle could not have made visible:
 
 ```rs
-let audio : Task<i32> = spawn mixerLoop(mixer);   // the pump runs on its own task
+let audio : Future<i32> = spawn mixerLoop(mut mixer);   // the pump runs on its own task
 …
 mixer.requestStop();   // 1. who stops the pump
-audio.join();          // 2. who waits for it
+await audio;           // 2. who waits for it
 mixer.close();         // 3. who releases the device
 ```
 

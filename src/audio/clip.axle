@@ -10,10 +10,9 @@
 // the listener, so a stereo file's own panning would fight the
 // attenuation. A stereo file is downmixed by averaging.
 //
-// Resampling is nearest-neighbour. For speech or music that would be
-// audible; for the short, noisy, already-lossy clips a game plays it is
-// not, and the alternative costs a filter per sample at load for a
-// difference nobody hears over a footstep.
+// Resampling draws a line between the two nearest frames. It is paid once,
+// at load, and keeps a 22 kHz voice from the metallic edge that taking the
+// nearest frame gives it. A filter would do better still on music.
 //
 // A file that is missing, truncated, not RIFF/WAVE, not PCM, or not
 // 16-bit yields an EMPTY clip rather than an error. A game with one bad
@@ -22,6 +21,7 @@
 
 use crate::io::file::AssetFile;
 use crate::kernel::blob::Blob;
+use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::platform::audio_format::AUDIO_RATE;
 
@@ -193,19 +193,42 @@ pub class Clip : Closeable {
         // second free.
         self.samples = new Blob((outFrames as i64) * Clip::SAMPLE_BYTES);
         let dst : ptr = self.samples.at();
+        let data : i64 = Raw::addr(base) + dataOff;
         for (i of 0..outFrames) {
-            var src : i32 = (((i as i64) * (rate as i64)) / (AUDIO_RATE as i64)) as i32;
-            if (src >= srcFrames) {
-                src = srcFrames - 1;
-            }
-            let off : i64 = dataOff + (src as i64) * Clip::SAMPLE_BYTES * (channels as i64);
-            var v : i32 = Raw::i16At(base, off);
-            if (channels > 1) {
-                v = (v + Raw::i16At(base, off + Clip::SAMPLE_BYTES)) / 2;
-            }
-            Raw::putU16(dst, (i as i64) * Clip::SAMPLE_BYTES, v);
+            let at : i64 = (i as i64) * (rate as i64);
+            let src : i64 = (at / (AUDIO_RATE as i64)).min((srcFrames - 1) as i64);
+            let next : i64 = (src + 1).min((srcFrames - 1) as i64);
+            let part : i64 = at % (AUDIO_RATE as i64);
+            let a : i64 = Clip::monoAt(data, src, channels) as i64;
+            let b : i64 = Clip::monoAt(data, next, channels) as i64;
+            let v : i64 = a + (b - a) * part / (AUDIO_RATE as i64);
+            Raw::putU16(dst, (i as i64) * Clip::SAMPLE_BYTES, v as i32);
         }
         self.frames = outFrames;
+    }
+
+    /** Frame `i` of the 16-bit frames at `data`: the mean of its first two channels, or its one. */
+    pub(file) static fn monoAt(data : i64, i : i64, channels : i32) : i32 {
+        let at : i64 = data + i * Clip::SAMPLE_BYTES * (channels as i64);
+        let first : i32 = Mem::signedWordAt(at, 0);
+        if (channels < 2) {
+            return first;
+        }
+        return (first + Mem::signedWordAt(at, Clip::SAMPLE_BYTES)) / 2;
+    }
+
+    /** A clip of `samples`, mono, -32768 to 32767, at `AUDIO_RATE`: a sound a program made. */
+    pub static fn ofSamples(samples : i32[]) : Clip {
+        var out = new Clip();
+        if (samples.length > 0) {
+            out.samples = new Blob(samples.length * Clip::SAMPLE_BYTES);
+            let dst : ptr = out.samples.at();
+            for (i of 0..samples.length) {
+                Raw::putU16(dst, i * Clip::SAMPLE_BYTES, samples[i]);
+            }
+            out.frames = samples.length as i32;
+        }
+        return out;
     }
 
     /** Release the sample run. */

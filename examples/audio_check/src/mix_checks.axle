@@ -1,0 +1,253 @@
+// mix_checks — what `VoiceMix` sums, checked sample by sample with no device.
+
+use smalt::{Clip, VoiceDesc, VoiceHandle, VoiceMix};
+
+/** Frames in the blocks rendered here. */
+const BLOCK : i32 = 64;
+
+/** The checks; each answers how many claims did not hold. */
+pub class MixChecks {
+    /** Run them all. */
+    pub static fn run() : i32 {
+        return MixChecks::sums() + MixChecks::clamps() + MixChecks::loops() + MixChecks::fades()
+            + MixChecks::pans()
+            + MixChecks::steals()
+            + MixChecks::stealsStopped()
+            + MixChecks::handles()
+            + MixChecks::streams();
+    }
+
+    /** 1, after saying `claim`, when `held` is false. */
+    pub(file) static fn expect(held : bool, claim : string) : i32 {
+        if (held) {
+            return 0;
+        }
+        println("FAIL mix: ${claim}");
+        return 1;
+    }
+
+    /** A clip of `frames` frames, all `level`. */
+    pub(file) static fn flat(level : i32, frames : i32) : Clip {
+        let samples : i32[] = new i32[frames as i64];
+        for (i of 0..samples.length) {
+            samples[i] = level;
+        }
+        return Clip::ofSamples(samples);
+    }
+
+    /** Two sounds add up, and stop where they end. */
+    pub(file) static fn sums() : i32 {
+        let mix = new VoiceMix();
+        let long = MixChecks::flat(1000, BLOCK * 2);
+        let short = MixChecks::flat(-300, 10);
+        mix.start(long, VoiceDesc { gain: 0.5 });
+        let brief = mix.start(short, VoiceDesc { gain: 1.0 });
+        let out = mix.render(BLOCK);
+        var fails : i32 = MixChecks::expect(
+            out[0] == 200 && out[1] == 200,
+            "500 - 300 in both ears"
+        );
+        fails += MixChecks::expect(
+            out[19] == 200 && out[20] == 500,
+            "the short one ends at frame 10"
+        );
+        fails += MixChecks::expect(!mix.isPlaying(brief), "a sound that ended is not playing");
+        mix.render(BLOCK);
+        fails += MixChecks::expect(mix.render(BLOCK)[0] == 0, "silence once all ended");
+        mix.close();
+        long.close();
+        short.close();
+        return fails;
+    }
+
+    /** The sum is clamped once: two loud sounds and an opposite give what is left of them. */
+    pub(file) static fn clamps() : i32 {
+        let mix = new VoiceMix();
+        let up = MixChecks::flat(30000, BLOCK * 2);
+        let down = MixChecks::flat(-30000, BLOCK);
+        mix.start(up, VoiceDesc { gain: 1.0 });
+        mix.start(up, VoiceDesc { gain: 1.0 });
+        mix.start(down, VoiceDesc { gain: 1.0 });
+        var fails : i32 = MixChecks::expect(
+            mix.render(BLOCK)[0] == 30000,
+            "30000 twice less 30000"
+        );
+        fails += MixChecks::expect(mix.render(BLOCK)[0] == 32767, "60000 is clamped");
+        mix.close();
+        up.close();
+        down.close();
+        return fails;
+    }
+
+    /** A loop has no seam and no end. */
+    pub(file) static fn loops() : i32 {
+        let mix = new VoiceMix();
+        let three : i32[] = [100, 200, 300];
+        let steps = Clip::ofSamples(three);
+        let h = mix.start(steps, VoiceDesc { looping: true });
+        let out = mix.render(BLOCK);
+        var fails : i32 = 0;
+        for (i of 0..(BLOCK as i64)) {
+            if (out[i * 2] != ((i % 3) as i32 + 1) * 100) {
+                fails = 1;
+            }
+        }
+        fails = MixChecks::expect(fails == 0, "a loop goes round");
+        fails += MixChecks::expect(mix.isPlaying(h), "a loop does not end");
+        mix.stopClip(steps);
+        fails += MixChecks::expect(!mix.isPlaying(h), "stopClip ends what plays the clip");
+        fails += MixChecks::expect(mix.render(BLOCK)[0] == 0, "nothing after stopClip");
+        mix.close();
+        steps.close();
+        return fails;
+    }
+
+    /** Pausing and stopping go to zero along a block; a paused sound goes on where it was. */
+    pub(file) static fn fades() : i32 {
+        let mix = new VoiceMix();
+        let flat = MixChecks::flat(6400, BLOCK * 4);
+        let h = mix.start(flat, VoiceDesc { gain: 1.0 });
+        var fails : i32 = MixChecks::expect(
+            mix.render(BLOCK)[0] == 6400,
+            "a sound starts at its gain"
+        );
+        mix.setPaused(h, true);
+        let out = mix.render(BLOCK);
+        fails += MixChecks::expect(out[0] == 6300 && out[126] == 0, "a pause fades out");
+        for (i of 0..10) {
+            mix.render(BLOCK);
+        }
+        fails += MixChecks::expect(mix.isPlaying(h), "a paused sound waits");
+        mix.setPaused(h, false);
+        fails += MixChecks::expect(mix.render(BLOCK)[126] == 6400, "it goes on");
+        mix.stop(h);
+        fails += MixChecks::expect(!mix.isPlaying(h), "a stopped sound is not playing");
+        fails += MixChecks::expect(mix.render(BLOCK)[0] == 6300, "a stop fades out");
+        fails += MixChecks::expect(mix.render(BLOCK)[0] == 0, "and is over");
+        mix.close();
+        flat.close();
+        return fails;
+    }
+
+    /** Distance fades both ears, and the side favours one once the right is known. */
+    pub(file) static fn pans() : i32 {
+        let mix = new VoiceMix();
+        let flat = MixChecks::flat(1000, BLOCK * 8);
+        let h = mix.start(flat, VoiceDesc { positional: true, x: 5.0, range: 10.0 });
+        var out = mix.render(BLOCK);
+        var fails : i32 = MixChecks::expect(
+            out[0] == 500 && out[1] == 500,
+            "half at half the range"
+        );
+        mix.setListenerRight(2.0, 0.0, 0.0);
+        mix.render(BLOCK);
+        out = mix.render(BLOCK);
+        fails += MixChecks::expect(out[0] == 150 && out[1] == 500, "louder in the right ear");
+        mix.moveTo(h, -5.0, 0.0, 0.0);
+        mix.render(BLOCK);
+        out = mix.render(BLOCK);
+        fails += MixChecks::expect(out[0] == 500 && out[1] == 150, "then in the left one");
+        mix.setListener(100.0, 0.0, 0.0);
+        mix.render(BLOCK);
+        fails += MixChecks::expect(mix.render(BLOCK)[1] == 0, "nothing past the range");
+        fails += MixChecks::expect(mix.isPlaying(h), "but it goes on");
+        mix.close();
+        flat.close();
+        return fails;
+    }
+
+    /** One sound too many cuts the least, or does not start when it is the least. */
+    pub(file) static fn steals() : i32 {
+        let mix = new VoiceMix();
+        let flat = MixChecks::flat(100, BLOCK * 8);
+        let far = mix.start(flat, VoiceDesc { positional: true, x: 9.0, range: 10.0 });
+        let near = mix.start(flat, VoiceDesc { positional: true, x: 1.0, range: 10.0 });
+        let mine = mix.start(flat, VoiceDesc { gain: 0.01 });
+        for (i of 3..VoiceMix::VOICES) {
+            mix.start(flat, VoiceDesc { gain: 0.5 });
+        }
+        let lost = mix.start(flat, VoiceDesc { positional: true, x: 9.9, range: 10.0 });
+        var fails : i32 = MixChecks::expect(
+            lost.isNone(),
+            "a sound quieter than all does not start"
+        );
+        let first = mix.start(flat, VoiceDesc { gain: 0.5 });
+        fails += MixChecks::expect(
+            !first.isNone() && !mix.isPlaying(far) && mix.isPlaying(near),
+            "the far one is cut first"
+        );
+        mix.start(flat, VoiceDesc { gain: 0.5 });
+        fails += MixChecks::expect(
+            !mix.isPlaying(near) && mix.isPlaying(mine),
+            "the world's go before the player's"
+        );
+        mix.start(flat, VoiceDesc { gain: 0.5 });
+        fails += MixChecks::expect(!mix.isPlaying(mine), "then the quietest");
+        mix.close();
+        flat.close();
+        return fails;
+    }
+
+    /** What was told to stop makes way for anything, streams too; what is paused does not. */
+    pub(file) static fn stealsStopped() : i32 {
+        let mix = new VoiceMix();
+        let flat = MixChecks::flat(100, BLOCK * 8);
+        let held = mix.start(flat, VoiceDesc { gain: 0.5 });
+        mix.setPaused(held, true);
+        let stream = mix.openStream(BLOCK, 1, 1.0);
+        for (i of 2..VoiceMix::VOICES) {
+            mix.start(flat, VoiceDesc { gain: 0.4 });
+        }
+        mix.stop(stream);
+        let quiet = mix.start(flat, VoiceDesc { positional: true, x: 9.0, range: 10.0 });
+        var fails : i32 = MixChecks::expect(!quiet.isNone(), "a stopped stream makes way");
+        mix.start(flat, VoiceDesc { gain: 0.45 });
+        mix.start(flat, VoiceDesc { gain: 0.45 });
+        fails += MixChecks::expect(mix.isPlaying(held), "a paused sound counts as if it played");
+        mix.close();
+        flat.close();
+        return fails;
+    }
+
+    /** A handle to a sound that ended does nothing to the one that took its voice. */
+    pub(file) static fn handles() : i32 {
+        let mix = new VoiceMix();
+        let flat = MixChecks::flat(100, BLOCK);
+        let old = mix.start(flat, VoiceDesc { gain: 1.0 });
+        mix.render(BLOCK);
+        let fresh = mix.start(flat, VoiceDesc { gain: 1.0 });
+        mix.stop(old);
+        mix.setGain(old, 0.0);
+        var fails : i32 = MixChecks::expect(old.index == fresh.index, "the voice is used again");
+        fails += MixChecks::expect(mix.isPlaying(fresh), "a stale handle stops nothing");
+        mix.stop(VoiceHandle::none());
+        fails += MixChecks::expect(mix.render(BLOCK)[0] == 100, "nor changes a gain");
+        mix.close();
+        flat.close();
+        return fails;
+    }
+
+    /** A stream takes what it has room for, waits when it is short, and ends when told. */
+    pub(file) static fn streams() : i32 {
+        let mix = new VoiceMix();
+        let h = mix.openStream(4, 2, 1.0);
+        let stereo : i32[] = [1, -1, 2, -2, 3, -3, 4, -4, 5, -5];
+        var fails : i32 = MixChecks::expect(mix.feed(h, stereo, 5) == 4, "no more than the room");
+        fails += MixChecks::expect(mix.room(h) == 0, "then it is full");
+        var out = mix.render(3);
+        fails += MixChecks::expect(out[4] == 3 && out[5] == -3, "each ear its own channel");
+        fails += MixChecks::expect(mix.feed(h, stereo, 5) == 3, "room again for what was heard");
+        out = mix.render(6);
+        fails += MixChecks::expect(
+            out[0] == 4 && out[2] == 1 && out[6] == 3,
+            "in order, past the end of the ring"
+        );
+        fails += MixChecks::expect(out[8] == 0 && mix.isPlaying(h), "silent when it runs short");
+        mix.feed(h, stereo, 1);
+        mix.finish(h);
+        fails += MixChecks::expect(mix.feed(h, stereo, 1) == 0, "closed to more");
+        fails += MixChecks::expect(mix.render(2)[0] == 1 && !mix.isPlaying(h), "and ends");
+        mix.close();
+        return fails;
+    }
+}

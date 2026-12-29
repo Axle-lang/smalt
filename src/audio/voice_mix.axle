@@ -1,0 +1,430 @@
+// voice_mix — many sounds into one block of samples, with no device in sight.
+//
+// A fixed set of voices. Fixed rather than growable because the count bounds the work per
+// block, and a game that asks for one sound too many wants the least of them dropped, not an
+// allocation in the audio path. Which one that is: one that was told to stop, which is ending
+// anyway; then a sound of the world's before one of the player's own (a footstep, a hurt cry:
+// what a player notices missing), then the quietest from where the listener is, then the one
+// that has played longest. A paused sound counts as if it played: it is to go on. A new sound
+// that is itself the least does not start. A stream is not cut before it is stopped.
+//
+// # Gains
+//
+// A positional voice is attenuated against the listener at EVERY block, not once at play time,
+// which is what makes a sound fade while the player walks away. The curve is linear to zero at
+// `range`: inverse-square is what physics does and it is wrong here, because it never reaches
+// zero and a game needs a distance past which a sound is gone.
+//
+// Once the mix knows where the listener's right is, a sound at one side is louder in that ear.
+// The other never goes silent, as no head blocks a sound whole, and a sound within a step of
+// the listener is brought back to the middle: it would jump from ear to ear otherwise.
+//
+// A gain that changes does so along the block, not at its start: a step in the level is a
+// click. Stopping and pausing are a gain that goes to zero.
+//
+// # The sum
+//
+// Voices are added in `f64`, and clamped once when all are in. Clamped after each voice, two
+// loud sounds and their opposites would give another result in another order.
+
+use crate::audio::clip::Clip;
+use crate::audio::voice::{EarGains, VOICE_ENDLESS, Voice, VoiceDesc, VoiceHandle};
+use crate::kernel::mem::Mem;
+use crate::platform::audio_format::{AUDIO_CHANNELS, AUDIO_SAMPLE_BYTES};
+
+/** The loudest sample. */
+const MIX_PEAK : f64 = 32767.0;
+
+/** The share of a sound that the far ear loses when the sound is right at one side. */
+const MIX_FAR_EAR_LOSS : f64 = 0.7;
+
+/**
+ * The voices, the listener, and their sum.
+ *
+ * `Mixer` puts it on the default output. Alone it renders sound to memory, for a file or a
+ * test. It takes no lock: one thread at a time.
+ */
+pub class VoiceMix : Closeable {
+    /** Simultaneous voices. */
+    pub static VOICES : i32 = 32;
+
+    voices : Voice[];
+
+    /** Where the listener is. */
+    lx : f64 = 0.0;
+    ly : f64 = 0.0;
+    lz : f64 = 0.0;
+
+    /** Which way its right is, of length 1; all 0 when nobody said. */
+    rx : f64 = 0.0;
+    ry : f64 = 0.0;
+    rz : f64 = 0.0;
+
+    /** The block being summed, interleaved. */
+    sums : f64[];
+
+    /** Every voice idle. */
+    constructor() {
+        self.voices = new Voice[VoiceMix::VOICES as i64];
+        for (i of 0..self.voices.length) {
+            self.voices[i] = Voice { active: false };
+        }
+        self.sums = new f64[0];
+    }
+
+    /** Where the listener is, from the next block on. */
+    pub fn setListener(mut self, x : f64, y : f64, z : f64) : void {
+        self.lx = x;
+        self.ly = y;
+        self.lz = z;
+    }
+
+    /** Which way the listener's right is, of any length; (0, 0, 0) for the same in both ears. */
+    pub fn setListenerRight(mut self, x : f64, y : f64, z : f64) : void {
+        let length : f64 = (x * x + y * y + z * z).sqrt();
+        let scale : f64 = length > 0.0 ? 1.0 / length : 0.0;
+        self.rx = x * scale;
+        self.ry = y * scale;
+        self.rz = z * scale;
+    }
+
+    /** Start `clip`, which must stay open while it plays; none when it cannot be heard. */
+    pub fn start(mut self, clip : Clip, desc : VoiceDesc) : VoiceHandle {
+        if (!clip.loaded() || (desc.positional && !(desc.range > 0.0))) {
+            return VoiceHandle::none();
+        }
+        let frames : i64 = clip.frameCount() as i64;
+        return self.take(Voice {
+            active: true,
+            base: clip.base(),
+            frames: frames,
+            end: desc.looping ? VOICE_ENDLESS : frames,
+            desc: desc,
+        });
+    }
+
+    /**
+     * Start a sound the program makes as it goes (`feed`), `channels` samples a frame (1 or 2),
+     * with room for `frames` frames ahead of what is heard. It is silent when it runs out, until
+     * it is fed again. None when all voices are streams or there is no memory.
+     */
+    pub fn openStream(mut self, frames : i32, channels : i32, gain : f64) : VoiceHandle {
+        if (frames <= 0 || channels < 1 || channels > AUDIO_CHANNELS) {
+            return VoiceHandle::none();
+        }
+        let bytes : i64 = (frames as i64) * ((channels * AUDIO_SAMPLE_BYTES) as i64);
+        let ring : i64 = Mem::take(bytes);
+        if (ring == 0) {
+            return VoiceHandle::none();
+        }
+        let voice : Voice = Voice {
+            active: true,
+            base: ring,
+            channels: channels,
+            frames: frames as i64,
+            stream: true,
+            desc: VoiceDesc { gain: gain },
+        };
+        let h : VoiceHandle = self.take(voice);
+        if (h.isNone()) {
+            voice.giveBack();
+        }
+        return h;
+    }
+
+    /** Frames stream `h` takes now. */
+    pub fn room(self, h : VoiceHandle) : i32 {
+        return self.holds(h) ? self.voices[h.index as i64].room() as i32 : 0;
+    }
+
+    /**
+     * Give stream `h` the first `frames` frames of `samples` (interleaved, -32768 to 32767, at
+     * `AUDIO_RATE`), or as many as it has room for; how many it took.
+     */
+    pub fn feed(mut self, h : VoiceHandle, samples : i32[], frames : i32) : i32 {
+        if (!self.holds(h)) {
+            return 0;
+        }
+        var v : Voice = copy self.voices[h.index as i64];
+        let channels : i64 = v.channels as i64;
+        let taken : i64 = v.room().min(frames as i64).min(samples.length / channels).max(0);
+        for (i of 0..(taken * channels)) {
+            let at : i64 = (v.end * channels + i) % (v.frames * channels);
+            Mem::putWord(v.base, at * (AUDIO_SAMPLE_BYTES as i64), samples[i]);
+        }
+        v.end += taken;
+        self.voices[h.index as i64] = v;
+        return taken as i32;
+    }
+
+    /** Stream `h` gets no more: it ends once what it was fed is heard. */
+    pub fn finish(mut self, h : VoiceHandle) : void {
+        if (self.holds(h)) {
+            self.voices[h.index as i64].finished = true;
+        }
+    }
+
+    /** Whether `h` names a sound that has not ended; a paused one has not. */
+    pub fn isPlaying(self, h : VoiceHandle) : bool {
+        return self.holds(h) && !self.voices[h.index as i64].stopping;
+    }
+
+    /** End sound `h`, fading out over the next block. */
+    pub fn stop(mut self, h : VoiceHandle) : void {
+        if (self.holds(h)) {
+            self.voices[h.index as i64].stopping = true;
+        }
+    }
+
+    /** End every sound made from `clip` at once: it may be closed after this. */
+    pub fn stopClip(mut self, clip : Clip) : void {
+        for (i of 0..self.voices.length) {
+            if (self.voices[i].active && !self.voices[i].stream
+                && self.voices[i].base == clip.base()) {
+                self.retire(i);
+            }
+        }
+    }
+
+    /** Hold sound `h` where it is, or let it go on. */
+    pub fn setPaused(mut self, h : VoiceHandle, paused : bool) : void {
+        if (self.holds(h)) {
+            self.voices[h.index as i64].paused = paused;
+        }
+    }
+
+    /** How loud sound `h` is from the next block on. */
+    pub fn setGain(mut self, h : VoiceHandle, gain : f64) : void {
+        if (self.holds(h)) {
+            self.voices[h.index as i64].desc.gain = gain;
+        }
+    }
+
+    /** Where positional sound `h` comes from, from the next block on. */
+    pub fn moveTo(mut self, h : VoiceHandle, x : f64, y : f64, z : f64) : void {
+        if (self.holds(h)) {
+            let i : i64 = h.index as i64;
+            self.voices[i].desc.x = x;
+            self.voices[i].desc.y = y;
+            self.voices[i].desc.z = z;
+        }
+    }
+
+    /** The next `frames` frames, interleaved, -32767 to 32767. */
+    pub fn render(mut self, frames : i32) : i32[] {
+        self.sum(frames);
+        let out : i32[] = new i32[(frames * AUDIO_CHANNELS) as i64];
+        for (i of 0..out.length) {
+            out[i] = VoiceMix::sampleOf(self.sums[i]);
+        }
+        return out;
+    }
+
+    /** `render`, as 16-bit samples from address `at` on. */
+    pub(crate) fn renderAt(mut self, at : i64, frames : i32) : void {
+        self.sum(frames);
+        for (i of 0..((frames * AUDIO_CHANNELS) as i64)) {
+            Mem::putWord(at, i * (AUDIO_SAMPLE_BYTES as i64), VoiceMix::sampleOf(self.sums[i]));
+        }
+    }
+
+    /** Go on by `frames` frames that nobody hears. */
+    pub(crate) fn pass(mut self, frames : i32) : void {
+        self.sum(frames);
+    }
+
+    /** `sum` as a sample. Clamped, not wrapped: a wrapped sum is a loud click. */
+    pub(file) static fn sampleOf(sum : f64) : i32 {
+        return (sum.min(MIX_PEAK).max(-MIX_PEAK) + 0.5).floorToInt() as i32;
+    }
+
+    /** Whether `h` names a sound that is here. */
+    pub(file) fn holds(self, h : VoiceHandle) : bool {
+        if (h.index < 0 || h.index >= VoiceMix::VOICES) {
+            return false;
+        }
+        let i : i64 = h.index as i64;
+        return self.voices[i].active && self.voices[i].gen == h.gen;
+    }
+
+    /** Give `voice` a place, over the least of the others if need be; none when it is the least. */
+    pub(file) fn take(mut self, voice : Voice) : VoiceHandle {
+        var place : i64 = self.idle();
+        if (place < 0) {
+            place = self.least();
+            if (place < 0 || (!voice.stream && self.isLess(voice, self.voices[place]))) {
+                return VoiceHandle::none();
+            }
+            self.retire(place);
+        }
+        var v : Voice = copy voice;
+        v.gen = self.voices[place].gen + 1;
+        self.voices[place] = v;
+        return VoiceHandle { index: place as i32, gen: v.gen };
+    }
+
+    /** A voice that plays nothing, or -1. */
+    pub(file) fn idle(self) : i64 {
+        for (i of 0..self.voices.length) {
+            if (!self.voices[i].active) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The voice to cut first, or -1 when all are streams that go on. */
+    pub(file) fn least(self) : i64 {
+        var least : i64 = -1;
+        for (i of 0..self.voices.length) {
+            if ((!self.voices[i].stream || self.voices[i].stopping)
+                && (least < 0 || self.isLess(self.voices[i], self.voices[least]))) {
+                least = i;
+            }
+        }
+        return least;
+    }
+
+    /** Whether `a` is to be cut before `b` (see the module header). */
+    pub(file) fn isLess(self, a : Voice, b : Voice) : bool {
+        if (a.stopping != b.stopping) {
+            return a.stopping;
+        }
+        if (a.desc.positional != b.desc.positional) {
+            return a.desc.positional;
+        }
+        let ga : f64 = self.level(a.desc);
+        let gb : f64 = self.level(b.desc);
+        if (ga != gb) {
+            return ga < gb;
+        }
+        return a.cursor > b.cursor;
+    }
+
+    /** End voice `i` now. */
+    pub(file) fn retire(mut self, i : i64) : void {
+        self.voices[i].giveBack();
+        self.voices[i].active = false;
+        self.voices[i].stream = false;
+    }
+
+    /** How far the listener is from where `desc` is. */
+    pub(file) fn distance(self, desc : VoiceDesc) : f64 {
+        let dx : f64 = desc.x - self.lx;
+        let dy : f64 = desc.y - self.ly;
+        let dz : f64 = desc.z - self.lz;
+        return (dx * dx + dy * dy + dz * dz).sqrt();
+    }
+
+    /** How loud `desc` is for the listener, before its ears are told apart. */
+    pub(file) fn level(self, desc : VoiceDesc) : f64 {
+        let gain : f64 = desc.gain.max(0.0);
+        if (!desc.positional) {
+            return gain;
+        }
+        // Linear in distance, not in squared distance, so the fade is even across the range.
+        return gain * (1.0 - self.distance(desc) / desc.range).max(0.0);
+    }
+
+    /** How far to the right `desc` is heard: -1 is all left, 1 all right. */
+    pub(file) fn side(self, desc : VoiceDesc) : f64 {
+        if (!desc.positional) {
+            return 0.0;
+        }
+        let along : f64 = (desc.x - self.lx) * self.rx + (desc.y - self.ly) * self.ry
+            + (desc.z - self.lz) * self.rz;
+        return along / self.distance(desc).max(1.0);
+    }
+
+    /** What each ear is to hear of `v` at the end of this block. */
+    pub(file) fn gainsOf(self, v : Voice) : EarGains {
+        if (v.paused || v.stopping) {
+            return EarGains { left: 0.0, right: 0.0 };
+        }
+        let level : f64 = self.level(v.desc);
+        let side : f64 = self.side(v.desc) * MIX_FAR_EAR_LOSS;
+        return EarGains {
+            left: level * (1.0 - side.max(0.0)),
+            right: level * (1.0 + side.min(0.0)),
+        };
+    }
+
+    /** Sum the next `frames` frames of every voice into `sums`, and retire those that end. */
+    pub(file) fn sum(mut self, frames : i32) : void {
+        let samples : i64 = (frames * AUDIO_CHANNELS) as i64;
+        if (self.sums.length < samples) {
+            self.sums = new f64[samples];
+        }
+        for (i of 0..samples) {
+            self.sums[i] = 0.0;
+        }
+        for (i of 0..self.voices.length) {
+            if (self.voices[i].active) {
+                self.advance(i, frames);
+            }
+        }
+    }
+
+    /** Add the next `frames` frames of voice `i`, and retire it if it ends. */
+    pub(file) fn advance(mut self, i : i64, frames : i32) : void {
+        var v : Voice = copy self.voices[i];
+        let to : EarGains = self.gainsOf(v);
+        if (v.fresh) {
+            v.heard = to;
+            v.fresh = false;
+        }
+        if (v.paused && !v.stopping && v.heard.isSilent()) {
+            self.voices[i] = v;
+            return;
+        }
+        // A voice too far to be heard still goes on: it must end when the sound ends, not when
+        // the listener walks back.
+        if (v.heard.isSilent() && to.isSilent()) {
+            VoiceMix::skip(mut v, frames);
+        } else {
+            self.addFrames(mut v, to, frames);
+        }
+        v.heard = to;
+        self.voices[i] = v;
+        if (v.stopping || v.isOver()) {
+            self.retire(i);
+        }
+    }
+
+    /** Move `v` on by `frames` frames, unheard. */
+    pub(file) static fn skip(mut v : Voice, frames : i32) : void {
+        v.cursor += (v.end - v.cursor).min(frames as i64);
+    }
+
+    /** Add `frames` frames of `v`, its gains going from what was heard last to `to`. */
+    pub(file) fn addFrames(mut self, mut v : Voice, to : EarGains, frames : i32) : void {
+        let stepLeft : f64 = (to.left - v.heard.left) / (frames as f64);
+        let stepRight : f64 = (to.right - v.heard.right) / (frames as f64);
+        var left : f64 = v.heard.left;
+        var right : f64 = v.heard.right;
+        // The second ear's sample is beside the first in a stereo stream, and the same in mono.
+        let other : i64 = ((v.channels - 1) * AUDIO_SAMPLE_BYTES) as i64;
+        let stride : i64 = (v.channels * AUDIO_SAMPLE_BYTES) as i64;
+        var done : i64 = 0;
+        while (done < (frames as i64) && v.cursor < v.end) {
+            let run : i64 = v.run().min((frames as i64) - done);
+            var at : i64 = v.base + (v.cursor % v.frames) * stride;
+            for (k of done..(done + run)) {
+                left += stepLeft;
+                right += stepRight;
+                self.sums[k * 2] += (Mem::signedWordAt(at, 0) as f64) * left;
+                self.sums[k * 2 + 1] += (Mem::signedWordAt(at, other) as f64) * right;
+                at += stride;
+            }
+            v.cursor += run;
+            done += run;
+        }
+    }
+
+    /** Give back what streams were fed, and take no more. Clips are their owner's to close. */
+    pub fn close(self) : void {
+        for (i of 0..self.voices.length) {
+            self.voices[i].giveBack();
+        }
+    }
+}
