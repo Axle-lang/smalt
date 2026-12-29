@@ -1,0 +1,39 @@
+// retry_pace — how often a lost device is asked for again.
+//
+// A sound device goes away while a program runs: headphones are unplugged, a session is
+// suspended. It may come back, or another may take its place, so the audio ports open it
+// again; but opening is slow and the mixer asks every few milliseconds, so they ask here
+// first.
+
+use crate::platform::sys_clock::SysClock;
+
+/** Seconds between two tries. */
+const RETRY_SECONDS : i64 = 1;
+
+/** Says when a try is due. */
+pub(crate) class RetryPace : Closeable {
+    clock : SysClock = new SysClock();
+
+    /** The counter at the last try. */
+    last : i64 = 0;
+
+    /** The first try is due a pause after this. */
+    constructor() {
+        self.last = self.clock.counter();
+    }
+
+    /** Whether a pause has gone by since the last try, which makes this one. */
+    pub(crate) fn due(mut self) : bool {
+        let now : i64 = self.clock.counter();
+        if (now - self.last < RETRY_SECONDS * self.clock.frequency()) {
+            return false;
+        }
+        self.last = now;
+        return true;
+    }
+
+    /** Release the clock. */
+    pub(crate) fn close(self) : void {
+        self.clock.close();
+    }
+}
