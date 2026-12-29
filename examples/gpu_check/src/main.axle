@@ -740,6 +740,7 @@ fn checkHeap() : i32 {
         let broke : i32 = GpuCheck::heapRanges(seed * 7919, 5000);
         fails += expect(broke == 0, "the free list holds for seed ${seed} (broken invariant: ${broke})");
     }
+    fails += expect(GpuCheck::heapGaps(3000), "three thousand gaps in a block are all kept");
     return fails;
 }
 

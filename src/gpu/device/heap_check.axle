@@ -1,9 +1,10 @@
-// heap_check — random traffic through `HeapRanges`, every invariant looked at each step.
+// heap_check — random traffic through `HeapRanges`, every invariant looked at each step; and a
+// block with more gaps than random traffic makes.
 //
 // The check keeps its own list of the pieces it was handed, so it does not believe the
 // allocator about anything: overlap and accounting are worked out from what was asked and
 // answered. It lives beside what it checks because `HeapRanges` is the crate's own;
-// `GpuCheck::heapRanges` is how a test asks for it.
+// `GpuCheck::heapRanges` and `GpuCheck::heapGaps` are how a test asks for it.
 
 use crate::gpu::device::heap_ranges::HeapRanges;
 use crate::kernel::scramble::Dice;
@@ -36,13 +37,10 @@ pub(crate) class HeapCheck {
      * 0 when `steps` random takes and gives keep every invariant and giving everything
      * back leaves one free range; else 1 a piece misaligned or out of the block, 2 two
      * pieces overlapping, 3 the free bytes wrong, 4 the free ranges unsorted, touching or
-     * not summing to the free bytes, 5 a give refused, 6 the block not whole at the end,
-     * 7 no memory.
+     * not summing to the free bytes, 5 the block not whole at the end.
      */
     pub(crate) fn run(mut self, steps : i32) : i32 {
-        if (!self.ranges.open(HEAPCHECK_BLOCK)) {
-            return 7;
-        }
+        self.ranges.open(HEAPCHECK_BLOCK);
         var problem : i32 = 0;
         for (i of 0..steps) {
             if (problem == 0) {
@@ -50,13 +48,43 @@ pub(crate) class HeapCheck {
             }
         }
         while (problem == 0 && self.held > 0) {
-            problem = self.giveOne();
+            self.giveOne();
         }
-        if (problem == 0 && !(self.ranges.isEmpty() && self.ranges.count == 1)) {
-            problem = 6;
+        if (problem == 0 && !self.isWhole()) {
+            problem = 5;
         }
         self.ranges.close();
         return problem;
+    }
+
+    /**
+     * Whether a block keeps `gaps` gaps at once. It is cut in pieces of one size and every other
+     * one is given back, so that no two gaps touch; then the rest is, and it must be whole.
+     */
+    pub(crate) fn keepsGaps(mut self, gaps : i32) : bool {
+        let piece : i64 = HEAPCHECK_BLOCK / (gaps as i64 * 2);
+        self.ranges.open(piece * (gaps as i64) * 2);
+        for (i of 0..gaps * 2) {
+            self.ranges.take(piece, 1);
+        }
+        self.giveEveryOther(0, piece, gaps);
+        let apart : bool = self.ranges.count == gaps;
+        self.giveEveryOther(piece, piece, gaps);
+        let whole : bool = self.isWhole();
+        self.ranges.close();
+        return apart && whole;
+    }
+
+    /** Give back `count` pieces of `piece` bytes, the first at `from`, skipping one after each. */
+    pub(file) fn giveEveryOther(mut self, from : i64, piece : i64, count : i32) : void {
+        for (i of 0..(count as i64)) {
+            self.ranges.give(from + i * piece * 2, piece);
+        }
+    }
+
+    /** Whether the block is one free range again. */
+    pub(file) fn isWhole(self) : bool {
+        return self.ranges.isEmpty() && self.ranges.count == 1;
     }
 
     /** One take or one give, and the look at what it left. */
@@ -65,7 +93,7 @@ pub(crate) class HeapCheck {
         if (self.held < HEAPCHECK_PIECES && (self.held == 0 || self.dice.roll(100) < 55)) {
             problem = self.takeOne();
         } else {
-            problem = self.giveOne();
+            self.giveOne();
         }
         if (problem != 0) {
             return problem;
@@ -96,15 +124,12 @@ pub(crate) class HeapCheck {
     }
 
     /** Give a random piece back. */
-    pub(file) fn giveOne(mut self) : i32 {
+    pub(file) fn giveOne(mut self) : void {
         let i : i64 = self.dice.roll(self.held as i64);
-        if (!self.ranges.give(self.offsets[i], self.sizes[i])) {
-            return 5;
-        }
+        self.ranges.give(self.offsets[i], self.sizes[i]);
         self.held -= 1;
         self.offsets[i] = self.offsets[self.held as i64];
         self.sizes[i] = self.sizes[self.held as i64];
-        return 0;
     }
 
     /** The accounting and the shape of the free list. */

@@ -4,20 +4,20 @@
 // alignment; `give` inserts in order and merges with both neighbours. The invariants: no
 // two pieces handed out overlap, every piece is aligned, no two free ranges touch, and
 // `freeBytes` is the sum of the free ranges. `examples/gpu_check` holds them under random
-// traffic (`GpuCheck::heapRanges`) — nothing here needs a device, or knows of one.
+// traffic (`heap_check`) — nothing here needs a device, or knows of one.
 //
-// The list is a `Mem` block of `MAX` pairs — 16 KiB — taken by `open`. A `give` that
-// merges with a neighbour needs no new slot and always lands; one that would need a slot
-// in a full list answers false, and the bytes are lost to the block (never corrupted). It
-// would take a thousand non-adjacent gaps in one block to get there.
+// The list grows with the gaps of its block, so what is given back always has a place in it.
 
-use crate::kernel::mem::Mem;
+use crate::kernel::growing::longerArray;
+
+/** Free bytes that follow each other. */
+struct FreeRange {
+    pub offset : i64;
+    pub size   : i64;
+}
 
 /** The free ranges of one block. */
 pub(crate) class HeapRanges {
-    /** Free ranges a list holds. */
-    pub static MAX : i32 = 1024;
-
     /** Bytes free, in all the ranges together. */
     pub(crate) freeBytes : i64 = 0;
 
@@ -27,24 +27,19 @@ pub(crate) class HeapRanges {
     /** How many ranges the list has. */
     pub(crate) count : i32 = 0;
 
-    /** The (offset, size) pairs; 0 while closed. */
-    base : i64 = 0;
+    /** The ranges: the first `count`, by offset. */
+    list : FreeRange[] = new FreeRange[0];
 
     /** The list of no block; `open` gives it one. */
     constructor() {}
 
-    /** Start over with a block of `size` bytes, all free; false when there is no memory. */
-    pub(crate) fn open(mut self, size : i64) : bool {
+    /** Start over with a block of `size` bytes, all free. */
+    pub(crate) fn open(mut self, size : i64) : void {
         self.close();
-        self.base = Mem::takeZeroed((HeapRanges::MAX as i64) * 16);
-        if (self.base == 0) {
-            return false;
-        }
+        self.openSlot(0);
+        self.put(0, 0, size);
         self.size = size;
         self.freeBytes = size;
-        self.count = 1;
-        self.put(0, 0, size);
-        return true;
     }
 
     /** Whether every byte is free. */
@@ -54,12 +49,12 @@ pub(crate) class HeapRanges {
 
     /** Offset of range `i`. */
     pub(crate) fn offsetOf(self, i : i32) : i64 {
-        return Mem::qwordOf(self.base, (i as i64) * 2);
+        return self.list[i as i64].offset;
     }
 
     /** Size of range `i`. */
     pub(crate) fn sizeOf(self, i : i32) : i64 {
-        return Mem::qwordOf(self.base, (i as i64) * 2 + 1);
+        return self.list[i as i64].size;
     }
 
     /** One past the last byte of range `i`. */
@@ -68,16 +63,18 @@ pub(crate) class HeapRanges {
     }
 
     /** Write range `i`. */
-    pub(file) fn put(self, i : i32, offset : i64, size : i64) : void {
-        Mem::putQwordOf(self.base, (i as i64) * 2, offset);
-        Mem::putQwordOf(self.base, (i as i64) * 2 + 1, size);
+    pub(file) fn put(mut self, i : i32, offset : i64, size : i64) : void {
+        self.list[i as i64] = FreeRange { offset: offset, size: size };
     }
 
     /** Move the ranges from `at` on up by one slot, making a hole there. */
     pub(file) fn openSlot(mut self, at : i32) : void {
+        if (self.count as i64 >= self.list.length) {
+            self.list = longerArray<FreeRange>(self.list, self.count as i64);
+        }
         var i : i32 = self.count;
         while (i > at) {
-            self.put(i, self.offsetOf(i - 1), self.sizeOf(i - 1));
+            self.list[i as i64] = self.list[(i - 1) as i64];
             i -= 1;
         }
         self.count += 1;
@@ -87,7 +84,7 @@ pub(crate) class HeapRanges {
     pub(file) fn closeSlot(mut self, at : i32) : void {
         self.count -= 1;
         for (i of at..self.count) {
-            self.put(i, self.offsetOf(i + 1), self.sizeOf(i + 1));
+            self.list[i as i64] = self.list[(i + 1) as i64];
         }
     }
 
@@ -107,9 +104,7 @@ pub(crate) class HeapRanges {
         for (i of 0..self.count) {
             let start : i64 = HeapRanges::alignUp(self.offsetOf(i), align);
             if (start + size <= self.endOf(i)) {
-                if (!self.carve(i, start, size)) {
-                    return -1;
-                }
+                self.carve(i, start, size);
                 return start;
             }
         }
@@ -117,14 +112,11 @@ pub(crate) class HeapRanges {
     }
 
     /** Take [`at`, `at + size`) out of range `i`, leaving up to two remainders. */
-    pub(file) fn carve(mut self, i : i32, at : i64, size : i64) : bool {
+    pub(file) fn carve(mut self, i : i32, at : i64, size : i64) : void {
         let offset : i64 = self.offsetOf(i);
         let head : i64 = at - offset;
         let tail : i64 = self.endOf(i) - (at + size);
         if (head > 0 && tail > 0) {
-            if (self.count >= HeapRanges::MAX) {
-                return false;
-            }
             self.openSlot(i + 1);
             self.put(i, offset, head);
             self.put(i + 1, at + size, tail);
@@ -136,11 +128,10 @@ pub(crate) class HeapRanges {
             self.closeSlot(i);
         }
         self.freeBytes -= size;
-        return true;
     }
 
-    /** Give back [`offset`, `offset + size`); false when the list is full, and the bytes lost. */
-    pub(crate) fn give(mut self, offset : i64, size : i64) : bool {
+    /** Give back [`offset`, `offset + size`). */
+    pub(crate) fn give(mut self, offset : i64, size : i64) : void {
         var i : i32 = 0;
         while (i < self.count && self.offsetOf(i) < offset) {
             i += 1;
@@ -157,20 +148,15 @@ pub(crate) class HeapRanges {
             self.put(i, offset, size + self.sizeOf(i));
         } else {
             // Only a piece with free space on neither side needs a slot of its own.
-            if (self.count >= HeapRanges::MAX) {
-                return false;
-            }
             self.openSlot(i);
             self.put(i, offset, size);
         }
         self.freeBytes += size;
-        return true;
     }
 
-    /** Free the list. */
+    /** Forget the block. */
     pub(crate) fn close(mut self) : void {
-        Mem::release(self.base);
-        self.base = 0;
+        self.list = new FreeRange[0];
         self.count = 0;
         self.size = 0;
         self.freeBytes = 0;
