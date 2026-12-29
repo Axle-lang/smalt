@@ -1,0 +1,15 @@
+#version 450
+// The height of every corner of the grid, at a time. `Waves::heightAt` is the same on the CPU.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, set = 0, binding = 0) writeonly buffer Heights { float heights[]; };
+layout(push_constant) uniform Push { float time; int side; };
+
+const float TURN = 6.2831853;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x < side && at.y < side) {
+        vec2 place = vec2(at) / float(side - 1);
+        heights[at.y * side + at.x] = 0.3 * sin(TURN * place.x + time) * cos(TURN * place.y);
+    }
+}

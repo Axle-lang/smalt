@@ -199,7 +199,9 @@ memory, same queue. It is used like any other, with two differences.
   device, and `device()` throws `GpuFault::Unavailable`; `isGpu()` says it beforehand.
 
 Work and frames run in the order they are sent, so what is submitted before a `render` is over when that
-frame is drawn, with no wait on the CPU.
+frame is drawn, with no wait on the CPU. The frame reads it without a copy: buffers and images through
+`scene.useBindings`, in shaders of the program's; images as textures, after `renderer.textureFrom`
+([`GPU.md`](GPU.md#a-programs-own-shading)). `examples/compute_draw` does both.
 
 ## Errors
 

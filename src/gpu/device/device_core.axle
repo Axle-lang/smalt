@@ -8,12 +8,16 @@
 
 use crate::gpu::device::batch_encoder::BatchEncoder;
 use crate::gpu::device::batch_slots::{BatchSlot, BatchSlots, SLOTS_MAX};
+use crate::gpu::device::binding_review::BindingReview;
+use crate::gpu::device::bound::Bound;
 use crate::gpu::device::device_objects::DeviceObjects;
 use crate::gpu::device::gpu_batch::GpuBatch;
 use crate::gpu::device::gpu_clock::GpuClock;
 use crate::gpu::device::gpu_desc::{BufferDesc, BufferMemory};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
-use crate::gpu::device::gpu_handles::{BufferHandle, GpuTicket};
+use crate::gpu::device::gpu_handles::{
+    BindingHandle, BufferHandle, GpuTicket, ImageHandle, SamplerHandle
+};
 use crate::gpu::device::gpu_opening::GpuOpening;
 use crate::gpu::device::gpu_survey::GpuInfo;
 use crate::gpu::device::staging_shelf::StagingShelf;
@@ -181,6 +185,23 @@ pub(crate) class DeviceCore {
             desc.bytes,
             desc.memory
         );
+    }
+
+    /** Bindings of `image` and `sampler` as the texture of a `Renderer`'s shaders. */
+    pub(crate) fn bindTexture(
+        mut self,
+        image : ImageHandle,
+        sampler : SamplerHandle
+    ) : BindingHandle ! GpuError {
+        self.checkOpen();
+        let one : Bound = Bound::texture(image, sampler);
+        DeviceCore::refuse(
+            "textureFrom",
+            BindingReview::textureProblem(self.objects, one, self.info.limits)
+        );
+        self.poll();
+        let list : Bound[] = [one];
+        return self.objects.bind(self.vulkan.ctx, list, self.subs.completed);
     }
 
     /** Destroy what was released and is no longer used. */

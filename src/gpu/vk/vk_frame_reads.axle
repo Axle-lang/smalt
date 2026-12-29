@@ -1,0 +1,106 @@
+// vk_frame_reads — what a frame reads of the things a program made on the device.
+//
+// The device's buffers and images can be written by work of the program's right before the frame,
+// so the frame has to wait for them, once, before its first render pass: inside one there can be
+// no such barrier. So the scene is gone through twice. The first time only gathers what is
+// read, and the second, which records the draws, asks for each descriptor set.
+//
+// Bindings that cannot be read any more — released, or with something in them that was — are not
+// gathered, and their draws are left out.
+
+use crate::gpu::device::bound::BoundShape;
+use crate::gpu::device::device_bindings::DeviceBindings;
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_handles::BindingHandle;
+use crate::gpu::device::input_review::InputReview;
+use crate::gpu::scene::{DrawItem, PassItem, Scene};
+use crate::gpu::vk::vk_textures::VkTextures;
+
+/** The bindings of the frame being made. */
+pub(crate) class VkFrameReads {
+    /** By number of the bindings: the last frame they were gathered for. */
+    seen : i64[];
+
+    /** The frame, counted from 1. */
+    frame : i64 = 0;
+
+    /** What this frame reads, each once. */
+    pub(crate) used  : BindingHandle[];
+    pub(crate) count : i64 = 0;
+
+    /** For no frame yet. */
+    constructor() {
+        self.seen = new i64[DeviceBindings::MAX as i64];
+        self.used = new BindingHandle[DeviceBindings::MAX as i64];
+    }
+
+    /** Gather what the shaders of `scene` read, for a new frame: bindings, and `textures`. */
+    pub(crate) fn gather(
+        mut self,
+        objects : DeviceObjects,
+        textures : VkTextures,
+        scene : Scene
+    ) : void {
+        self.frame += 1;
+        self.count = 0;
+        if (scene.hasBackground()) {
+            self.addPass(objects, textures, scene.background());
+        }
+        for (i of 0..scene.drawCount()) {
+            let draw : DrawItem = scene.item(i);
+            self.add(objects, draw.bindings);
+            self.add(objects, textures.givenOf(draw.texSlot));
+        }
+        for (i of 0..scene.passCount()) {
+            self.addPass(objects, textures, scene.passAt(i));
+        }
+    }
+
+    /** What full-screen draw `pass` reads. */
+    pub(file) fn addPass(
+        mut self,
+        objects : DeviceObjects,
+        textures : VkTextures,
+        pass : PassItem
+    ) : void {
+        self.add(objects, pass.bindings);
+        self.add(objects, textures.givenOf(pass.texSlot));
+    }
+
+    /** Whether `h` was gathered for this frame. */
+    pub(file) fn has(self, h : BindingHandle) : bool {
+        return self.seen[h.index as i64] == self.frame;
+    }
+
+    /** The frame reads `h`, if it can be read. */
+    pub(file) fn add(mut self, objects : DeviceObjects, h : BindingHandle) : void {
+        if (!objects.bindings.holds(h) || self.has(h)
+            || InputReview::released(h, objects).byteLength != 0) {
+            return;
+        }
+        self.seen[h.index as i64] = self.frame;
+        self.used[self.count] = h;
+        self.count += 1;
+    }
+
+    /** The `VkDescriptorSet` of `h`; 0 when it was not gathered, or is not of shape `wanted`. */
+    pub(crate) fn setOf(
+        self,
+        objects : DeviceObjects,
+        h : BindingHandle,
+        wanted : BoundShape
+    ) : i64 {
+        if (!objects.bindings.holds(h) || !self.has(h)
+            || objects.bindings.shapeOf(h).key != wanted.key) {
+            return 0;
+        }
+        return objects.bindings.setOf(h);
+    }
+
+    /** The frame was sent, as submission `serial`. */
+    pub(crate) fn sent(self, mut objects : DeviceObjects, serial : i64) : void {
+        for (i of 0..self.count) {
+            objects.noteBindings(self.used[i], serial);
+        }
+    }
+}

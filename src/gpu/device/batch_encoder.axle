@@ -6,9 +6,9 @@ use crate::gpu::device::barrier_plan::Barrier;
 use crate::gpu::device::batch_slots::BatchSlot;
 use crate::gpu::device::batch_uses::BatchUses;
 use crate::gpu::device::device_objects::DeviceObjects;
-use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
+use crate::gpu::device::gpu_batch::{BarrierMode, BatchOp, GpuBatch, OpKind};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
-use crate::gpu::device::gpu_handles::{BufferHandle, ImageHandle};
+use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, ImageHandle};
 use crate::gpu::device::gpu_lanes::GpuLanes;
 use crate::gpu::device::gpu_opening::GpuOpening;
 use crate::gpu::device::image_encoder::ImageEncoder;
@@ -80,6 +80,26 @@ pub(crate) class BatchEncoder {
         }
         self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.finish());
         GpuFaults::check(vulkan.ctx.table.endCommandBuffer(cb), "recording a batch");
+    }
+
+    /**
+     * Before draws made outside a batch: the barrier for what the first `count` of `bindings`
+     * give them, all of which is there.
+     */
+    pub(crate) fn beforeDraws(
+        mut self,
+        vulkan : GpuOpening,
+        mut cmd : VkCmd,
+        cb : i64,
+        objects : DeviceObjects,
+        bindings : BindingHandle[],
+        count : i64
+    ) : void {
+        self.uses.plan.begin();
+        for (i of 0..count) {
+            self.uses.drawBindings(objects, bindings[i]);
+        }
+        self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.step(BarrierMode::Auto));
     }
 
     /** What was just recorded was sent. */

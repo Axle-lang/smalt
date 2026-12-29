@@ -25,6 +25,9 @@ struct SamplerEntry {
 
     /** Whether it mixes texels. */
     pub mixes : bool = false;
+
+    /** Whether it answers a comparison, not a texel. */
+    pub compares : bool = false;
 }
 
 /** The samplers. */
@@ -57,6 +60,7 @@ pub(crate) class DeviceSamplers {
         self.entries[i] = SamplerEntry {
             sampler: Mem::qwordAt(ctx.scratch, 0),
             mixes: !desc.nearest,
+            compares: desc.shadow,
         };
         return SamplerHandle { index: index, gen: self.table.generation(index) };
     }
@@ -104,6 +108,11 @@ pub(crate) class DeviceSamplers {
     /** Whether `h` answers with a mix of texels. */
     pub(crate) fn mixes(self, h : SamplerHandle) : bool {
         return self.entries[h.index as i64].mixes;
+    }
+
+    /** Whether `h` answers how a depth compares, and no texel. */
+    pub(crate) fn compares(self, h : SamplerHandle) : bool {
+        return self.entries[h.index as i64].compares;
     }
 
     /** Let `h` go; it is destroyed when the submissions before `serial` are over. */

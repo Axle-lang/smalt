@@ -20,6 +20,7 @@ use crate::gpu::bc_image::BcImage;
 use crate::gpu::device::gpu_caps::Cap;
 use crate::gpu::device::gpu_device::GpuDevice;
 use crate::gpu::device::gpu_error::GpuError;
+use crate::gpu::device::gpu_handles::{ImageHandle, SamplerHandle};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::Scene;
@@ -224,8 +225,14 @@ trait GpuBackend {
      */
     fn takesCompressed(self) : bool;
 
-    /** Why the last `createCompressedTexture` answered -1, in words; empty after one that worked. */
+    /** Why the last `createCompressedTexture` or `createTextureFrom` answered -1, in words; empty after one that worked. */
     fn textureProblem(self) : string;
+
+    /**
+     * A texture that is `image` of the device's, sampled through `sampler`; the backend's slot,
+     * or -1 (and `textureProblem` says why).
+     */
+    fn createTextureFrom(mut self, image : ImageHandle, sampler : SamplerHandle) : i32;
 
     /** Release the texture in `slot`. Safe while frames that read it are in flight. */
     fn destroyTexture(mut self, slot : i32) : void;

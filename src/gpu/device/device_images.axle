@@ -228,7 +228,13 @@ pub(crate) class DeviceImages {
 
     /** The view of all of `h`. */
     pub(crate) fn wholeView(mut self, ctx : VkContext, h : ImageHandle) : i64 ! GpuError {
-        return self.viewOf(ctx, h, 0, self.descOf(h).mips);
+        let desc : ImageDesc = self.descOf(h);
+        return self.viewOf(ctx, h, 0, desc.mips, DeviceImages::viewTypeOf(desc));
+    }
+
+    /** The view of all of `h`, which is flat, as a list of layers however many it has. */
+    pub(crate) fn layeredView(mut self, ctx : VkContext, h : ImageHandle) : i64 ! GpuError {
+        return self.viewOf(ctx, h, 0, self.descOf(h).mips, VK_IMAGE_VIEW_TYPE_2D_ARRAY);
     }
 
     /** The view of level `mip` of `h`, with all its layers. */
@@ -238,7 +244,7 @@ pub(crate) class DeviceImages {
         h : ImageHandle,
         mip : i32
     ) : i64 ! GpuError {
-        return self.viewOf(ctx, h, mip, 1);
+        return self.viewOf(ctx, h, mip, 1, DeviceImages::viewTypeOf(self.descOf(h)));
     }
 
     /** The view of `part` alone, as a flat image: what is drawn into. */
@@ -266,19 +272,20 @@ pub(crate) class DeviceImages {
         return "";
     }
 
-    /** The view of the `mips` levels of `h` from `mip`, in its own shape. */
+    /** The view of the `mips` levels of `h` from `mip`, as a `viewType`. */
     pub(file) fn viewOf(
         mut self,
         ctx : VkContext,
         h : ImageHandle,
         mip : i32,
-        mips : i32
+        mips : i32,
+        viewType : i32
     ) : i64 ! GpuError {
         let desc : ImageDesc = self.descOf(h);
         return self.views.find(ctx, h.index, ViewSpec {
             image: self.at(h),
             format: ImageFormats::vulkan(desc.format),
-            viewType: DeviceImages::viewTypeOf(desc),
+            viewType: viewType,
             aspect: DeviceImages::aspectOf(desc.format),
             mip: mip,
             mips: mips,

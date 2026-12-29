@@ -195,6 +195,24 @@ A mesh shader also has the two vertex fields the built-in stages leave alone: th
 fourth component and bits 8–31 of the layer word (`MeshBuilder::vertexRaw(RawVertex { … })`
 writes them; bits 0–7 stay the texture layer).
 
+**What the program made on the device** is read as set 3. A shader says how many buffers and images
+it reads (`ShaderDesc.buffers`, then `images`), its GLSL declares them at bindings 0, 1, 2…, buffers
+first and `readonly`, and `scene.useBindings(h)` gives them — bindings of `renderer.device()`, taken
+like `setDrawUser` by what is added after it:
+
+```glsl
+layout(std430, set = 3, binding = 0) readonly buffer Heights { float heights[]; };
+```
+
+A kernel sent before the frame can fill them, and nothing is copied (`examples/compute_draw`). A draw
+whose shader is not given what it reads, or is given something that was released, is left out. The
+GPU has to take that many (`GpuLimits.buffers`, and four images more than `images`), or the shader is
+refused.
+
+**An image of the device is a texture** after `renderer.textureFrom(image, sampler)`, for the built-in
+shading and the program's alike, and shows what was last written to it. A flat image with one sample a
+texel will do, whatever its layers and levels; `textureProblem` says why another will not.
+
 **A pass** samples what came before it (`shaders/post.glsl`): `prevColor`, what the pass before
 drew (the 3-D frame, for the first); `baseColor`, the last pass added with `keep` (or the 3-D
 frame); `sceneDepth`, the 3-D frame's depth, 0 at the near plane and 1 at the far one — 1 where
@@ -222,9 +240,10 @@ a frame read back and checked.
  │ gpu/        renderer · scene · handle · mesh_builder · image · light · shader        │
  │             backend (trait GpuBackend)                                               │
  │   soft/     backend_soft          (the CPU rasteriser, behind the same trait)        │
- │   vk/       vk_backend · vk_frame_slots · vk_overlay · vk_pipelines · vk_textures    │
- │             vk_targets · vk_shaders · vk_uploads · vk_readback · vk_meshes · vk_msaa │
- │             vk_passes · vk_frame · spirv · vk_check (the headless test door)         │
+ │   vk/       vk_backend · vk_frame_slots · vk_frame_reads · vk_overlay · vk_pipelines │
+ │             vk_textures · vk_targets · vk_shaders · vk_uploads · vk_readback         │
+ │             vk_meshes · vk_msaa · vk_passes · vk_frame · spirv                       │
+ │             vk_check (the headless test door)                                        │
  │   present/  window_device · window_frames · vk_surface · vk_surface_query            │
  │             vk_swapchain · vk_semaphore_rest                                         │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
@@ -319,6 +338,7 @@ can predict it:
 | `Material::baked()` / `Material::voxel()`, `Scene::setSkyLight` | shades from vertex colour (and the sky colour) | switches the sun off for the draw; the sky colour is ignored — evenly lit |
 | `directLight` between 0 and 1 | scales the sun, highlight included | on below 0.5, off above |
 | A program's shaders (`uploadShader`) | yes | **none**: the handle is none, a mesh shader's draws take the built-in shading, a background or pass is not drawn |
+| Images of the device (`textureFrom`) | yes | **none**: there is no device |
 | `updateTexture`, `captureNext` | yes | yes |
 | Compressed textures (`uploadCompressedTexture`) | sampled as they are (with `textureCompressionBC`), levels from the data | layer 0, level 0 decoded to opaque RGB |
 
@@ -347,7 +367,8 @@ but read at measured offsets (`vk_out`).
 is `vk_backend`): wait for the slot's last submission → sweep the graveyard → acquire an
 image, waiting at most a tenth of a second (an out-of-date swapchain is rebuilt and the frame
 skipped — that is how a resize is absorbed) → write the frame block, stage the overlay and any
-texture updates → record (the uploads; the scene pass: background, opaque then blended draws;
+texture updates → record (the uploads; one barrier for what the shaders read of the program's own
+work, `vk_frame_reads`; the scene pass: background, opaque then blended draws;
 each program pass; the present pass: the last pass or a copy, then the overlay; a read-back when
 one was asked for) → submit → present. A steady frame allocates nothing; a swapchain rebuild
 (which remakes the targets with it) and an overlay that outgrew its texture (made with room to
@@ -418,8 +439,9 @@ All of it is Axle, plus `check_seam.sh`:
 | `examples/gpu_cube --gpu --smoke` / `--software --smoke` | A real device (or the CPU) opens, draws 120 frames with a mesh and a texture released and re-uploaded halfway — while the frames that drew them are in flight — reads one frame back, then the renderer is closed twice and a closed renderer is shown to refuse a frame and an upload. Exit code 0 when all held. |
 | `examples/bc_check` | Block-compressed upload: the BC1, BC2 and BC3 decoders against hand-computed blocks; the layout arithmetic and every refusal a `BcImage` makes; a BC1 array of 8 x 8, two layers and four levels uploaded and read back, every level and layer (nearest and linear, UNORM and sRGB) within 3 of what the blocks decode to; BC2 and BC3 colour and alpha read back through an alpha test; the textured cube against the same texture uploaded as RGBA8 (the maximum and mean per-channel difference are printed); and, with `--bench`, the upload times, the bytes sent and a 30-cycle memory loop that must stay flat. `--nofeature` runs the decode fallback on a GPU that has the feature, `--software` the CPU rasteriser. |
 | `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
+| `examples/compute_draw --smoke` | Kernels and frames on one device: a mesh raised by a buffer and coloured by an image that kernels rewrite before each frame, read back and compared with what the CPU computes; bindings remade while a frame reads them; a draw left out once its buffer is released; an image refused as a texture. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
-| `tools/vulkan_check.sh` | `device_check`, `gpu_shaders` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
+| `tools/vulkan_check.sh` | `device_check`, `gpu_shaders`, `compute_draw --smoke` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
 | `VkContext` at start-up | The record layouts again, on the machine that is about to use them, before any reaches a driver. |
 | `check_seam.sh` (`--selftest`) | The OS stays inside the port directories — an `extern "C" from`, a bare `extern "C" fn`, a `native fn` or an `@link` outside a port is refused, and so is a `use` that crosses into another port, or one in `gpu/device/` that reaches a window. |
 

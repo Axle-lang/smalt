@@ -140,11 +140,19 @@ pub(crate) class BarrierPlan {
 
     /** Start a batch. The barrier that puts it after the work before it. */
     pub(crate) fn start(mut self) : Barrier {
+        self.begin();
+        return self.explicit();
+    }
+
+    /**
+     * Start draws made outside a batch. Nothing puts them after the work before them but the
+     * barriers of their own steps.
+     */
+    pub(crate) fn begin(mut self) : void {
         self.nUses = 0;
         self.nChanges = 0;
         self.fresh = 0;
         self.hostWrites = 0;
-        return self.explicit();
     }
 
     /** The batch was sent: what it did can no longer be taken back. */
@@ -154,7 +162,8 @@ pub(crate) class BarrierPlan {
     }
 
     /**
-     * What was planned since the last `settle` will not be sent: its layout changes never happen.
+     * What was planned since the last `settle` will not be sent: its layout changes never happen,
+     * nor do its waits, and what those covered has to be waited for again.
      * There may be nothing of the kind, when a batch fails before it is recorded.
      */
     pub(crate) fn cancel(mut self) : void {
@@ -164,6 +173,9 @@ pub(crate) class BarrierPlan {
             self.writes[undone.resource as i64].layout = undone.from;
         }
         self.fresh = 0;
+        for (pair of 0..self.ordered.length) {
+            self.ordered[pair] = 0;
+        }
     }
 
     /** Resource `resource` is a new image: it holds nothing, in no layout. */

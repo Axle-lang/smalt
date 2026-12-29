@@ -112,7 +112,7 @@ pub(crate) class DeviceObjects {
     }
 
     /** `noteUse` for bindings and their buffers. The CPU never touches an image. */
-    pub(file) fn noteBindings(mut self, h : BindingHandle, serial : i64) : void {
+    pub(crate) fn noteBindings(mut self, h : BindingHandle, serial : i64) : void {
         self.bindings.markUse(h, serial);
         for (k of 0..self.bindings.shapeOf(h).count()) {
             self.noteBuffer(self.bindings.at(h, k).buffer, serial);

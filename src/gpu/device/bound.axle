@@ -30,6 +30,9 @@ pub struct Bound {
     /** The level, or `ALL_MIPS`. */
     pub(crate) mip : i32;
 
+    /** Whether an image of one layer is still seen as a list of layers: `sampler2DArray`. */
+    pub(crate) layered : bool = false;
+
     /** A buffer, whole. */
     pub static fn whole(buffer : BufferHandle) : Bound {
         return Bound {
@@ -44,6 +47,13 @@ pub struct Bound {
     /** An image with all its levels and layers, read through `sampler`. */
     pub static fn sampled(image : ImageHandle, sampler : SamplerHandle) : Bound {
         return Bound::sampledAt(image, sampler, ALL_MIPS);
+    }
+
+    /** `sampled`, as the shaders of a `Renderer` see their texture: a list of layers. */
+    pub(crate) static fn texture(image : ImageHandle, sampler : SamplerHandle) : Bound {
+        var one : Bound = Bound::sampled(image, sampler);
+        one.layered = true;
+        return one;
     }
 
     /** Level `mip` alone of an image, read through `sampler`: another can be written meanwhile. */
@@ -94,6 +104,15 @@ pub(crate) struct BoundShape {
         for (i of 0..access.length) {
             let kind : BoundKind = BoundShape::kindOf(access[i]);
             key = key | (((kind as i32) as i64) << ((i * 2) as i32));
+        }
+        return BoundShape { key: key };
+    }
+
+    /** The shape of `buffers` buffers and then `images` sampled images. */
+    pub(crate) static fn reading(buffers : i32, images : i32) : BoundShape {
+        var key : i64 = ((buffers + images) as i64) << 32;
+        for (i of buffers..(buffers + images)) {
+            key = key | (((BoundKind::Sampled as i32) as i64) << (i * 2));
         }
         return BoundShape { key: key };
     }

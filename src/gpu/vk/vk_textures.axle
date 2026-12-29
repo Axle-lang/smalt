@@ -57,6 +57,7 @@ use crate::gpu::bc_image::{BcFormat, BcImage};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::device::image_move::{ImageMove, ImageUse};
 use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::gpu_handles::BindingHandle;
 use crate::gpu::device::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
 use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::device::vk_graveyard::VkGraveyard;
@@ -97,6 +98,9 @@ pub(crate) class VkTextures {
     /** Per slot: 1 for a block-compressed texture (`createCompressed`), which an update in place cannot rewrite. */
     packed : i32[];
 
+    /** Per slot: the bindings of a texture that is an image of the device's; none otherwise. */
+    given : BindingHandle[];
+
     /** Live textures, each holding one descriptor set of the pool. */
     count : i32 = 0;
 
@@ -118,12 +122,14 @@ pub(crate) class VkTextures {
         self.sets = new i64[n];
         self.dims = new i32[n * 4];
         self.packed = new i32[n];
+        self.given = new BindingHandle[n];
         for (i of 0..(n * 4)) {
             self.dims[i] = 0;
         }
         for (i of 0..n) {
             self.live[i] = 0;
             self.packed[i] = 0;
+            self.given[i] = BindingHandle::none();
             self.images[i] = GpuImage::none();
             self.views[i] = 0;
             self.samplers[i] = 0;
@@ -141,12 +147,39 @@ pub(crate) class VkTextures {
         return -1;
     }
 
-    /** The descriptor set (set 1) that binds texture `slot`; 0 if the slot is not live. */
+    /**
+     * The descriptor set (set 1) that binds texture `slot`; 0 if the slot is not live, or is an
+     * image of the device's (`givenOf`).
+     */
     pub(crate) fn setOf(self, slot : i32) : i64 {
         if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
             return 0;
         }
         return self.sets[slot as i64];
+    }
+
+    /** Take a slot for a texture that is an image of the device's, bound as `given`; or -1. */
+    pub(crate) fn adopt(mut self, given : BindingHandle) : i32 {
+        let slot : i32 = self.freeSlot();
+        if (slot >= 0) {
+            self.live[slot as i64] = 1;
+            self.given[slot as i64] = given;
+        }
+        return slot;
+    }
+
+    /** The bindings of texture `slot`, when it is an image of the device's; none otherwise. */
+    pub(crate) fn givenOf(self, slot : i32) : BindingHandle {
+        if (slot < 0 || slot >= self.cap) {
+            return BindingHandle::none();
+        }
+        return self.given[slot as i64];
+    }
+
+    /** Free the slot of a texture that is an image of the device's. */
+    pub(crate) fn disown(mut self, slot : i32) : void {
+        self.live[slot as i64] = 0;
+        self.given[slot as i64] = BindingHandle::none();
     }
 
     /** The `VkImage` of texture `slot`; 0 if the slot is not live. */
@@ -163,7 +196,7 @@ pub(crate) class VkTextures {
      */
     pub(crate) fn takesUpdate(self, slot : i32, w : i32, h : i32, layers : i32) : bool {
         if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0
-            || self.packed[slot as i64] != 0) {
+            || self.packed[slot as i64] != 0 || !self.given[slot as i64].isNone()) {
             return false;
         }
         let at : i64 = (slot as i64) * 4;
@@ -685,7 +718,7 @@ pub(crate) class VkTextures {
     ) : void {
         for (i of 0..self.cap) {
             let s : i64 = i as i64;
-            if (self.live[s] != 0) {
+            if (self.live[s] != 0 && self.given[s].isNone()) {
                 Mem::putQword(ctx.scratch, CTX_SCRATCH_GRAVE, self.sets[s]);
                 ctx.table.freeDescriptorSets(
                     ctx.device,

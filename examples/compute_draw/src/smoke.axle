@@ -1,0 +1,122 @@
+// smoke — frames whose every pixel is known, read back and compared.
+
+use calx::{Mat4d, Vec3d};
+use smalt::{
+    Clock, Color, Events, GpuDevice, GpuError, ImageDesc, ImageFormat, ImageHandle, PlatformError,
+    Renderer, SamplerHandle, SamplingDesc, Scene, Window
+};
+
+use crate::options::Options;
+use crate::pixels::{Pixels, Shown};
+use crate::relief::Relief;
+use crate::waves::Waves;
+
+/** Frames drawn before one is read: a stale buffer would show an older time. */
+const FRAMES : i32 = 8;
+
+/** Seconds between two frames, enough for each to look different. */
+const STEP : f64 = 0.25;
+
+/** The checks of what a renderer draws from its device. */
+pub(crate) class Smoke {
+    waves  : Waves;
+    relief : Relief;
+    scene  : Scene;
+
+    /** Of `relief`, which shows `waves`, seen from straight above over black. */
+    constructor(own waves : Waves, own relief : Relief) {
+        self.waves = waves;
+        self.relief = relief;
+        self.scene = new Scene(1);
+        self.scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
+        self.scene.setClear(Color::black());
+    }
+
+    /** Run them all on `win`; how many claims failed. */
+    pub(crate) static fn run(
+        mut win : Window,
+        mut clock : Clock,
+        mut events : Events
+    ) : i32 ! PlatformError, GpuError {
+        let gfx = new Renderer(win, Options::renderer());
+        defer gfx.close();
+        println("renderer: ${gfx.backendName()}");
+        if (!gfx.isGpu()) {
+            println("compute_draw: no GPU, nothing to compute with");
+            return 0;
+        }
+        let gpu : GpuDevice = gfx.device();
+        let waves = new Waves(mut gpu);
+        let relief = new Relief(mut gfx, mut gpu, waves);
+        if (!relief.isReady()) {
+            println("FAIL the renderer refused the relief: ${gfx.textureProblem()}");
+            return 1;
+        }
+        let smoke = new Smoke(own waves, own relief);
+        for (i of 0..FRAMES) {
+            events.pump(mut win, mut clock);
+            smoke.step(mut gfx, mut gpu, win, (i as f64) * STEP);
+        }
+        return smoke.showsLatest(mut gfx, mut gpu, win) + smoke.leavesOut(mut gfx, mut gpu, win)
+            + Smoke::refusesNumbers(mut gfx, mut gpu);
+    }
+
+    /** One frame at `time`. The bindings are remade while the frame that reads them is drawn. */
+    fn step(
+        mut self,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        win : Window,
+        time : f64
+    ) : void ! GpuError {
+        self.waves.advance(mut gpu, time);
+        self.draw(mut gfx, win);
+        self.relief.rebind(mut gpu, self.waves);
+    }
+
+    /** Draw a frame of nothing but the relief. */
+    fn draw(mut self, mut gfx : Renderer, win : Window) : void {
+        self.scene.reset();
+        self.relief.addTo(mut self.scene, Mat4d::identity());
+        gfx.render(mut self.scene, win);
+    }
+
+    /** A frame has what the kernels sent right before it made; 1 when not. */
+    fn showsLatest(
+        mut self,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        win : Window
+    ) : i32 ! GpuError {
+        let time : f64 = (FRAMES as f64) * STEP;
+        gfx.captureNext();
+        self.step(mut gfx, mut gpu, win, time);
+        let claim : string = "a frame shows what the kernels sent right before it made";
+        return Pixels::expect(gfx.captured(), Shown::Relief, time, claim);
+    }
+
+    /** A draw that reads a released buffer is not made, and the frame is; 1 when not. */
+    fn leavesOut(mut self, mut gfx : Renderer, mut gpu : GpuDevice, win : Window) : i32 {
+        gpu.releaseBuffer(self.waves.heights);
+        gfx.captureNext();
+        self.draw(mut gfx, win);
+        let claim : string = "a draw whose buffer was released is left out";
+        return Pixels::expect(gfx.captured(), Shown::Nothing, 0.0, claim);
+    }
+
+    /** An image of whole numbers is refused as a texture, with a reason; 1 when not. */
+    static fn refusesNumbers(mut gfx : Renderer, mut gpu : GpuDevice) : i32 ! GpuError {
+        let numbers : ImageHandle = gpu.image(ImageDesc {
+            format: ImageFormat::R32Uint,
+            width: 4,
+            height: 4,
+        });
+        let sampler : SamplerHandle = gpu.sampler(SamplingDesc { nearest: true });
+        if (gfx.textureFrom(numbers, sampler).isNone() && gfx.textureProblem().byteLength != 0) {
+            println("ok   an image of whole numbers is no texture");
+            return 0;
+        }
+        println("FAIL an image of whole numbers was taken for a texture");
+        return 1;
+    }
+}

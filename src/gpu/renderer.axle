@@ -83,6 +83,7 @@ use crate::gpu::backend::{Backend, FramePixels, GpuBackend, OverlayView, Rendere
 use crate::gpu::bc_image::BcImage;
 use crate::gpu::device::gpu_device::GpuDevice;
 use crate::gpu::device::gpu_error::GpuError;
+use crate::gpu::device::gpu_handles::{ImageHandle, SamplerHandle};
 use crate::gpu::handle::{HandleTable, MeshHandle, ShaderHandle, TextureHandle};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
@@ -126,7 +127,7 @@ pub class Renderer : Closeable {
     reason : string = "";
     closed : bool = false;
 
-    /** Why the last `uploadCompressedTexture` gave none, in words. */
+    /** Why the last `uploadCompressedTexture` or `textureFrom` gave none, in words. */
     problem : string = "";
 
     /**
@@ -411,8 +412,37 @@ pub class Renderer : Closeable {
             self.problem = b.textureProblem();
             return TextureHandle::none();
         }
+        return self.nameTexture(slot);
+    }
+
+    /**
+     * Draw with an image of `device()` as a texture, sampled through `sampler`, without copying
+     * it: what kernels and draws put in it is what is seen, as of the work submitted before the
+     * frame. It is released like any texture, and the image stays the program's; once the image or
+     * the sampler is released, what is drawn with the texture is left out.
+     *
+     * None, with the reason in `textureProblem`, for a volume or a cube, an image with several
+     * samples a texel or whole numbers in it, a sampler that compares, and on the CPU.
+     */
+    pub fn textureFrom(mut self, image : ImageHandle, sampler : SamplerHandle) : TextureHandle {
+        if (self.closed) {
+            self.problem = "the renderer is closed";
+            return TextureHandle::none();
+        }
+        let b : GpuBackend = self.backends[0];
+        let slot : i32 = b.createTextureFrom(image, sampler);
+        if (slot < 0) {
+            self.problem = b.textureProblem();
+            return TextureHandle::none();
+        }
+        return self.nameTexture(slot);
+    }
+
+    /** The handle of the texture just made in the backend's `slot`; none, with the reason. */
+    pub(file) fn nameTexture(mut self, slot : i32) : TextureHandle {
         let index : i32 = self.textures.acquire(slot);
         if (index < 0) {
+            let b : GpuBackend = self.backends[0];
             b.destroyTexture(slot);
             self.problem = "no free texture handle (RendererDesc.maxTextures)";
             return TextureHandle::none();
@@ -433,7 +463,7 @@ pub class Renderer : Closeable {
         return b.takesCompressed();
     }
 
-    /** Why the last `uploadCompressedTexture` gave none, in words; empty after one that worked. */
+    /** Why the last `uploadCompressedTexture` or `textureFrom` gave none, in words; empty after one that worked. */
     pub fn textureProblem(self) : string {
         return self.problem;
     }

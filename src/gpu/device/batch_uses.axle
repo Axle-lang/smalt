@@ -137,7 +137,7 @@ pub(crate) class BatchUses {
     }
 
     /** What shaders that draw are given, which either of them may read. */
-    pub(file) fn drawBindings(mut self, objects : DeviceObjects, bindings : BindingHandle) : void {
+    pub(crate) fn drawBindings(mut self, objects : DeviceObjects, bindings : BindingHandle) : void {
         if (bindings.isNone()) {
             return;
         }

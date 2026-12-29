@@ -201,6 +201,11 @@ pub class GpuCheck {
         return BarrierCheck::countFor(script);
     }
 
+    /** Whether a frame waits for what a batch wrote, and for nothing twice. */
+    pub static fn drawsWait() : bool {
+        return BarrierCheck::drawsWait();
+    }
+
     /** What a kernel of these SPIR-V words would need that a GPU with only the core lacks, or "". */
     pub static fn kernelNeeds(code : i32[]) : string {
         return SpirvScan::lacking(code, code.length * 4, CapSet::core());

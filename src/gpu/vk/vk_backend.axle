@@ -49,19 +49,22 @@ use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, PassItem, Scene};
 use crate::gpu::shader::{ShaderDesc, ShaderKind};
+use crate::gpu::device::bound::BoundShape;
 use crate::gpu::device::device_core::DeviceCore;
 use crate::gpu::device::gpu_desc::GpuDesc;
 use crate::gpu::device::gpu_device::GpuDevice;
 use crate::gpu::device::gpu_error::GpuError;
+use crate::gpu::device::gpu_handles::{BindingHandle, ImageHandle, SamplerHandle};
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::vk::vk_frame::{DRAW_BYTES, VkFrame};
+use crate::gpu::vk::vk_frame_reads::VkFrameReads;
 use crate::gpu::vk::vk_frame_slots::VkFrameSlots;
 use crate::gpu::vk::vk_meshes::VkMeshes;
 use crate::gpu::vk::vk_overlay::VkOverlay;
 use crate::gpu::vk::vk_pipelines::VkPipelines;
 use crate::gpu::vk::vk_readback::{ReadSource, VkReadback};
-use crate::gpu::vk::vk_shaders::VkShaders;
+use crate::gpu::vk::vk_shaders::{ShaderInput, VkShaders};
 use crate::gpu::present::window_device::WindowDevice;
 use crate::gpu::present::window_frames::WindowFrames;
 use crate::gpu::vk::vk_targets::VkTargets;
@@ -97,6 +100,9 @@ const BLK_BYTES : i64 = 56;
 
 /** Shaders a program may have at once. */
 const VKB_SHADERS : i32 = 64;
+
+/** Sampled images every program's shader may read besides its own: its texture and the targets. */
+const VKB_OWN_SAMPLERS : i32 = 4;
 
 /** The frame being recorded: its command buffer, and its frame-in-flight slot. */
 struct FrameRec {
@@ -137,6 +143,7 @@ pub(crate) class VkBackend : GpuBackend {
     overlay  : VkOverlay;
     targets  : VkTargets;
     shaders  : VkShaders;
+    reads    : VkFrameReads;
     uploads  : VkUploads;
     readback : VkReadback;
 
@@ -151,10 +158,13 @@ pub(crate) class VkBackend : GpuBackend {
     curLayout : i64 = 0;
     curSet    : i64 = 0;
 
+    /** What the program's shader was given in the pass being recorded: set 3; 0 = nothing. */
+    curGiven : i64 = 0;
+
     /** Whether block-compressed textures are sampled as they are where the GPU can. */
     packs : bool = true;
 
-    /** Why the last compressed upload was refused, in words. */
+    /** Why the last compressed upload or image was refused as a texture, in words. */
     problem : string = "";
 
     released : bool = false;
@@ -179,6 +189,7 @@ pub(crate) class VkBackend : GpuBackend {
         self.overlay = new VkOverlay();
         self.targets = new VkTargets();
         self.shaders = new VkShaders(VKB_SHADERS);
+        self.reads = new VkFrameReads();
         self.uploads = new VkUploads();
         self.readback = new VkReadback();
         self.packs = desc.compressedTextures;
@@ -192,6 +203,7 @@ pub(crate) class VkBackend : GpuBackend {
         // makes nothing and `isReady` says so.
         self.pipes = new VkPipelines(
             ctx,
+            VkBackend::textureLayout(self.frames.core()),
             self.frames.pickFormat(),
             textureSlots + 1,
             desc.samples,
@@ -211,6 +223,15 @@ pub(crate) class VkBackend : GpuBackend {
         if (reason.byteLength != 0) {
             self.release();
             throw PlatformError(reason);
+        }
+    }
+
+    /** The device's own set layout for one sampled image; 0 when it could not be made. */
+    pub(file) static fn textureLayout(mut core : DeviceCore) : i64 {
+        try {
+            return core.objects.layouts.layoutFor(core.vulkan.ctx, BoundShape::reading(0, 1));
+        } catch e : GpuError {
+            return 0;
         }
     }
 
@@ -542,6 +563,30 @@ pub(crate) class VkBackend : GpuBackend {
         return slot;
     }
 
+    /** A texture that is an image of the device's; the slot or -1, with the reason. */
+    pub(crate) fn createTextureFrom(
+        mut self,
+        image : ImageHandle,
+        sampler : SamplerHandle
+    ) : i32 {
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            self.problem = "";
+            try {
+                let given : BindingHandle = core.bindTexture(image, sampler);
+                let slot : i32 = self.textures.adopt(given);
+                if (slot < 0) {
+                    core.objects.bindings.release(mut core.objects.layouts, given);
+                    self.problem = "no free texture slot (RendererDesc.maxTextures)";
+                }
+                return slot;
+            } catch e : GpuError {
+                self.problem = e.message;
+                return -1;
+            }
+        }
+    }
+
     /** Whether every BC format is sampled as it is. */
     pub(crate) fn takesCompressed(self) : bool {
         let formats : BcFormat[] = [BcFormat::Bc1, BcFormat::Bc2, BcFormat::Bc3];
@@ -571,6 +616,12 @@ pub(crate) class VkBackend : GpuBackend {
         synchronized (self.frames.screen.gpu) {
             let core = self.core();
             if (self.released) {
+                return;
+            }
+            let given : BindingHandle = self.textures.givenOf(slot);
+            if (!given.isNone()) {
+                core.objects.bindings.release(mut core.objects.layouts, given);
+                self.textures.disown(slot);
                 return;
             }
             self.uploads.forget(slot);
@@ -608,8 +659,32 @@ pub(crate) class VkBackend : GpuBackend {
             if (self.finished()) {
                 return -1;
             }
-            return self.shaders.create(self.ctx(), self.pipes, desc);
+            try {
+                let input : ShaderInput = self.inputOf(desc);
+                return self.shaders.create(self.ctx(), self.pipes, desc, input);
+            } catch e : GpuError {
+                return -1;
+            }
         }
+    }
+
+    /** What the stages of `desc` find in set 3; an error when the GPU does not take that much. */
+    pub(file) fn inputOf(mut self, desc : ShaderDesc) : ShaderInput ! GpuError {
+        if (desc.buffers <= 0 && desc.images <= 0) {
+            return ShaderInput { shape: BoundShape::reading(0, 0) };
+        }
+        let core = self.core();
+        let buffers : i32 = desc.buffers.max(0);
+        let images : i32 = desc.images.max(0);
+        DeviceCore::refuse(
+            "uploadShader",
+            core.info.limits.countProblem(buffers, images + VKB_OWN_SAMPLERS, 0)
+        );
+        let shape : BoundShape = BoundShape::reading(buffers, images);
+        return ShaderInput {
+            shape: shape,
+            layout: core.objects.layouts.layoutFor(core.vulkan.ctx, shape),
+        };
     }
 
     /** Release a shader: wait for the device, then destroy it (see `vk_shaders`). */
@@ -703,6 +778,7 @@ pub(crate) class VkBackend : GpuBackend {
             self.bindSet(rec, layout, 0, self.slots.sets[rec.f as i64]);
             self.curLayout = layout;
             self.curSet = 0;
+            self.curGiven = 0;
         }
     }
 
@@ -729,6 +805,42 @@ pub(crate) class VkBackend : GpuBackend {
         }
     }
 
+    /** The descriptor set of texture `slot`; 0 when there is none, or its image was released. */
+    pub(file) fn textureSet(self, slot : i32) : i64 {
+        let given : BindingHandle = self.textures.givenOf(slot);
+        if (given.isNone()) {
+            return self.textures.setOf(slot);
+        }
+        let core = self.core();
+        return self.reads.setOf(core.objects, given, BoundShape::reading(0, 1));
+    }
+
+    /** Whether the shader in `slot` can read all it wants of what `h` gives. */
+    pub(file) fn canGive(self, slot : i32, h : BindingHandle) : bool {
+        return self.shaders.shapeOf(slot).count() == 0 || self.givenSet(slot, h) != 0;
+    }
+
+    /** The descriptor set of `h` for the shader in `slot`; 0 when it cannot be given. */
+    pub(file) fn givenSet(self, slot : i32, h : BindingHandle) : i64 {
+        let core = self.core();
+        return self.reads.setOf(core.objects, h, self.shaders.shapeOf(slot));
+    }
+
+    /** Bind `h` as set 3 of `layout`, if the shader in `slot` has one, when it changed. */
+    pub(file) fn bindGiven(
+        mut self,
+        rec : FrameRec,
+        layout : i64,
+        slot : i32,
+        h : BindingHandle
+    ) : void {
+        let set : i64 = self.givenSet(slot, h);
+        if (set != 0 && set != self.curGiven) {
+            self.bindSet(rec, layout, 3, set);
+            self.curGiven = set;
+        }
+    }
+
     /** Push the `Draw` block written into `push`. */
     pub(file) fn pushDraw(mut self, rec : FrameRec, layout : i64) : void {
         self.ctx().table.cmdPushConstants(
@@ -747,21 +859,23 @@ pub(crate) class VkBackend : GpuBackend {
         let vb : i64 = self.meshes.vertexBuffer(it.meshSlot);
         let ib : i64 = self.meshes.indexBuffer(it.meshSlot);
         let count : i32 = self.meshes.indexCount(it.meshSlot);
-        let set : i64 = self.textures.setOf(it.texSlot);
+        let set : i64 = self.textureSet(it.texSlot);
         if (vb == 0 || ib == 0 || count <= 0 || set == 0) {
             return;
         }
         let blend : bool = it.material.opacity < 1.0;
         let cullNone : bool = !it.material.cullBackface;
-        var pipe : i64 = self.pipes.scenePipeline(blend, cullNone);
+        var layout : i64 = self.pipes.layout;
         if (self.shaders.holds(it.shaderSlot, ShaderKind::Mesh)) {
-            pipe = self.shaders.meshPipeline(it.shaderSlot, blend, cullNone);
+            if (!self.canGive(it.shaderSlot, it.bindings)) {
+                return;
+            }
+            layout = self.shaders.layoutOf(it.shaderSlot, layout);
+            self.bindPipe(rec, self.shaders.meshPipeline(it.shaderSlot, blend, cullNone), layout);
+            self.bindGiven(rec, layout, it.shaderSlot, it.bindings);
+        } else {
+            self.bindPipe(rec, self.pipes.scenePipeline(blend, cullNone), layout);
         }
-        if (pipe == 0) {
-            return;
-        }
-        let layout : i64 = self.pipes.layout;
-        self.bindPipe(rec, pipe, layout);
         self.bindTexture(rec, layout, set);
         VkFrame::writeDraw(self.push, it);
         self.pushDraw(rec, layout);
@@ -786,12 +900,14 @@ pub(crate) class VkBackend : GpuBackend {
 
     /** The background, behind every draw of the scene pass. */
     pub(file) fn recordBackground(mut self, rec : FrameRec, back : PassItem) : void {
-        let set : i64 = self.textures.setOf(back.texSlot);
-        if (!self.shaders.holds(back.shaderSlot, ShaderKind::Background) || set == 0) {
+        let set : i64 = self.textureSet(back.texSlot);
+        if (!self.shaders.holds(back.shaderSlot, ShaderKind::Background) || set == 0
+            || !self.canGive(back.shaderSlot, back.bindings)) {
             return;
         }
-        let layout : i64 = self.pipes.layout;
+        let layout : i64 = self.shaders.layoutOf(back.shaderSlot, self.pipes.layout);
         self.bindPipe(rec, self.shaders.backgroundPipeline(back.shaderSlot), layout);
+        self.bindGiven(rec, layout, back.shaderSlot, back.bindings);
         self.bindTexture(rec, layout, set);
         self.drawFullscreen(rec, back, layout);
     }
@@ -805,12 +921,13 @@ pub(crate) class VkBackend : GpuBackend {
         inputs : PassInputs
     ) : void {
         let pipe : i64 = self.shaders.passPipeline(pass.shaderSlot, toWindow);
-        let set : i64 = self.textures.setOf(pass.texSlot);
+        let set : i64 = self.textureSet(pass.texSlot);
         if (pipe == 0 || set == 0) {
             return;
         }
-        let layout : i64 = self.pipes.passLayout;
+        let layout : i64 = self.shaders.layoutOf(pass.shaderSlot, self.pipes.passLayout);
         self.bindPipe(rec, pipe, layout);
+        self.bindGiven(rec, layout, pass.shaderSlot, pass.bindings);
         self.bindTexture(rec, layout, set);
         self.bindSet(rec, layout, 2, self.targets.passSet(inputs.prev, inputs.kept));
         self.drawFullscreen(rec, pass, layout);
@@ -867,6 +984,7 @@ pub(crate) class VkBackend : GpuBackend {
         self.curPipe = 0;
         self.curLayout = 0;
         self.curSet = 0;
+        self.curGiven = 0;
     }
 
     /** The scene pass: the background, then every draw, into colour target 0 and the depth. */
@@ -897,14 +1015,20 @@ pub(crate) class VkBackend : GpuBackend {
         ctx.table.cmdEndRenderPass(rec.cb);
     }
 
+    /** Whether `pass` has its shader, and all that its shader reads. */
+    pub(file) fn canRun(self, pass : PassItem) : bool {
+        return self.shaders.holds(pass.shaderSlot, ShaderKind::Pass)
+            && self.canGive(pass.shaderSlot, pass.bindings);
+    }
+
     /**
      * Every pass of the program's but the last, each into the target its inputs leave
-     * free (`VkTargets::other`). A pass whose shader is gone is skipped.
+     * free (`VkTargets::other`). A pass that cannot run is skipped.
      */
     pub(file) fn recordPasses(mut self, rec : FrameRec, scene : Scene) : PassChain {
         var runnable : i32 = 0;
         for (i of 0..scene.passCount()) {
-            if (self.shaders.holds(scene.passAt(i).shaderSlot, ShaderKind::Pass)) {
+            if (self.canRun(scene.passAt(i))) {
                 runnable += 1;
             }
         }
@@ -916,7 +1040,7 @@ pub(crate) class VkBackend : GpuBackend {
         var seen : i32 = 0;
         for (i of 0..scene.passCount()) {
             let p : PassItem = scene.passAt(i);
-            if (self.shaders.holds(p.shaderSlot, ShaderKind::Pass)) {
+            if (self.canRun(p)) {
                 seen += 1;
                 if (seen == runnable) {
                     chain.last = p;
@@ -990,6 +1114,15 @@ pub(crate) class VkBackend : GpuBackend {
             self.overlay.recordUpload(ctx, mut core.cmd, self.textures, rec.cb, rec.f);
         }
         self.uploads.record(ctx, mut core.cmd, self.textures, rec.cb, rec.f);
+        self.reads.gather(core.objects, self.textures, scene);
+        core.encoder.beforeDraws(
+            core.vulkan,
+            mut core.cmd,
+            rec.cb,
+            core.objects,
+            self.reads.used,
+            self.reads.count
+        );
         self.recordScene(rec, scene);
         let chain : PassChain = self.recordPasses(rec, scene);
         self.recordPresent(rec, index, chain, drawOverlay);
@@ -1042,8 +1175,15 @@ pub(crate) class VkBackend : GpuBackend {
             if (self.isLost() || !VkErr::ok(self.ctx().table.resetCommandBuffer(cb, 0))) {
                 return false;
             }
-            return self.record(FrameRec { cb: cb, f: f }, index, scene, drawOverlay)
-                && self.frames.submit(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+            let core = self.core();
+            if (!self.record(FrameRec { cb: cb, f: f }, index, scene, drawOverlay)
+                || !self.frames.submit(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)) {
+                core.encoder.cancel();
+                return false;
+            }
+            core.encoder.settle();
+            self.reads.sent(mut core.objects, core.subs.sent());
+            return true;
         }
     }
 

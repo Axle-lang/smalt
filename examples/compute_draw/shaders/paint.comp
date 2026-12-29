@@ -1,0 +1,15 @@
+#version 450
+// The picture laid on the grid: red along x, green along y, a blue that comes and goes.
+// `Waves::colorAt` is the same on the CPU.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba8, set = 0, binding = 0) uniform writeonly image2D picture;
+layout(push_constant) uniform Push { float time; };
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(picture);
+    if (at.x < size.x && at.y < size.y) {
+        vec2 place = (vec2(at) + 0.5) / vec2(size);
+        imageStore(picture, at, vec4(place, 0.5 + 0.5 * sin(time), 1.0));
+    }
+}

@@ -1,0 +1,81 @@
+// pixels — frames read back, compared with what the CPU works out.
+
+use smalt::{Bmp, FramePixels};
+
+use crate::waves::Waves;
+
+/** How far a channel may be from what is expected: rounded twice, between corners of the grid. */
+const SLACK : f64 = 3.0;
+
+/** Pixels between two that are looked at. */
+const STRIDE : i32 = 7;
+
+/** What a frame should show. */
+pub(crate) enum Shown as i8 {
+    /** The relief seen from straight above. */
+    Relief = 0,
+
+    /** The picture alone, over the whole window. */
+    Picture = 1,
+
+    /** Nothing: black. */
+    Nothing = 2,
+}
+
+/** Looks over frames. */
+pub(crate) class Pixels {
+    /** Print `claim` and whether `px` is `shown` as it is at `time`; 1 when it is not. */
+    pub(crate) static fn expect(px : FramePixels, shown : Shown, time : f64, claim : string) : i32 {
+        let wrong : i32 = Pixels::countWrong(px, shown, time);
+        if (wrong == 0 && !px.isEmpty()) {
+            println("ok   ${claim}");
+            return 0;
+        }
+        println("FAIL ${claim} (${wrong} pixels are not as expected)");
+        Bmp::write("compute_draw.bmp", px.frame());
+        return 1;
+    }
+
+    /** How many of the pixels looked at are not what they should be. */
+    static fn countWrong(px : FramePixels, shown : Shown, time : f64) : i32 {
+        let frame = px.frame();
+        var wrong : i32 = 0;
+        var y : i32 = STRIDE;
+        while (y < px.h - STRIDE) {
+            var x : i32 = STRIDE;
+            while (x < px.w - STRIDE) {
+                let u : f64 = (x as f64 + 0.5) / (px.w as f64);
+                let v : f64 = (y as f64 + 0.5) / (px.h as f64);
+                if (!Pixels::isRight(frame.at(x, y), shown, u, v, time)) {
+                    wrong += 1;
+                }
+                x += STRIDE;
+            }
+            y += STRIDE;
+        }
+        return wrong;
+    }
+
+    /** Whether `word` is what is seen at (`u`, `v`) of the window, each 0 to 1 from the top left. */
+    static fn isRight(word : i32, shown : Shown, u : f64, v : f64, time : f64) : bool {
+        for (channel of 0..3) {
+            let got : f64 = ((word >> (16 - 8 * channel)) & 0xFF) as f64;
+            let want : f64 = 255.0 * Pixels::expected(channel, shown, u, v, time);
+            if ((got - want).abs() > SLACK) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Channel `channel` at (`u`, `v`) of the window. */
+    static fn expected(channel : i32, shown : Shown, u : f64, v : f64, time : f64) : f64 {
+        return match shown {
+            Shown::Nothing => 0.0,
+            Shown::Picture => Waves::colorAt(channel, u, v, time),
+            Shown::Relief => Waves::colorAt(channel, u, 1.0 - v, time)
+                * (0.6 + Waves::heightAt(u, 1.0 - v, time)),
+        };
+        // The grid goes up as rows of pixels go down.
+    }
+}
