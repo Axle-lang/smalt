@@ -77,6 +77,7 @@ use crate::io::{file, fmt, bmp, folder, sys_dir};
 use crate::kernel::{raw, blob, mem, store, codec, growing, scramble};
 use crate::platform::audio_format;
 use crate::platform::{sys_clock, sys_app, sys_screen, sys_blit, sys_audio, sys_gpu_loader};
+use crate::platform::retry_pace;
 use crate::render::color;
 use crate::render::rect;
 use crate::render::{device, vertex, texture, mesh, camera, frame, glyphs, text, surface, damage};

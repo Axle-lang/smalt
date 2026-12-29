@@ -148,6 +148,9 @@ purpose.
 
 ### 1.7 Audio
 
+- A device that goes away while the program runs is asked for again every second, and the
+  sounds wait for it meanwhile. A machine that had none at the start is
+  not asked again.
 - 32 simultaneous voices, fixed. A 33rd steals the least useful.
 - Everything is normalised at load to **mono 16-bit** at the device rate.
   A stereo file is downmixed by averaging; a positional source has no

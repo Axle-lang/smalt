@@ -1,0 +1,144 @@
+// pcm_device — the ALSA device, opened, asked for room, written to and recovered.
+//
+// `SysAudio` is the cycle every port presents; this is what the ALSA one does it with. It is
+// private to the port, because a `snd_pcm_t` and an underrun to clear are nothing Windows has.
+
+use crate::kernel::blob::Blob;
+use crate::kernel::raw::Raw;
+use crate::platform::audio_format::{AUDIO_BLOCK_FRAMES, AUDIO_CHANNELS, AUDIO_RATE};
+use crate::sys::alsa_lib::{
+    snd_pcm_avail_update, snd_pcm_close, snd_pcm_drop, snd_pcm_open, snd_pcm_prepare,
+    snd_pcm_recover, snd_pcm_set_params, snd_pcm_writei, SND_PCM_ACCESS_RW_INTERLEAVED,
+    SND_PCM_FORMAT_S16_LE, SND_PCM_NONBLOCK, SND_PCM_STREAM_PLAYBACK
+};
+
+/** The device name that reaches whatever sound system is running. */
+const AUDIO_DEVICE : string = "default";
+
+/** `snd_pcm_set_params`'s soft-resample flag, on. */
+const AUDIO_SOFT_RESAMPLE : i32 = 1;
+
+/** Microseconds in a second. */
+const PCM_MICROS_PER_SEC : i64 = 1000000;
+
+/** Blocks the device's own ring holds. */
+const PCM_RING_BLOCKS : i64 = 2;
+
+/** `snd_pcm_recover`'s silent flag: a stutter is not a log line. */
+const PCM_RECOVER_SILENT : i32 = 1;
+
+/** `-EAGAIN`. */
+const PCM_TRY_AGAIN : i32 = -11;
+
+/** The default output device. */
+pub(crate) class PcmDevice : Closeable {
+    // the snd_pcm_t* slot the open call writes through
+    handle : Blob = new Blob(8);
+
+    /** Whether there is a device now. */
+    pub(crate) opened : bool = false;
+
+    /** Not open yet. */
+    constructor() {}
+
+    /** The `snd_pcm_t`. */
+    pub(file) fn pcm(self) : ptr {
+        unsafe {
+            return Raw::at(*(self.handle.at() as ptr<i64>));
+        }
+    }
+
+    /** The device's queue depth, in microseconds. */
+    pub(file) static fn latencyUs() : i32 {
+        return (((AUDIO_BLOCK_FRAMES as i64) * PCM_RING_BLOCKS * PCM_MICROS_PER_SEC)
+            / (AUDIO_RATE as i64)) as i32;
+    }
+
+    /**
+     * Open the default device. `opened` says whether there is one.
+     *
+     * Non-blocking, because `reclaim` has to be able to answer "no
+     * room" rather than wait: the mixer polls this from its own
+     * thread and a blocking write would hold it there.
+     */
+    pub(crate) fn connect(mut self) : void {
+        if (snd_pcm_open(
+            self.handle.at(),
+            AUDIO_DEVICE,
+            SND_PCM_STREAM_PLAYBACK,
+            SND_PCM_NONBLOCK
+        )
+            != 0) {
+            return;
+        }
+        if (!self.configure()) {
+            snd_pcm_close(self.pcm());
+            return;
+        }
+        self.opened = true;
+    }
+
+    /**
+     * Give the open device its format, and make it ready; false when it refuses.
+     *
+     * Configured is not the same as ready: `prepare` is what puts the
+     * stream in the state where `avail_update` reports the ring's
+     * room instead of an error.
+     */
+    pub(file) fn configure(mut self) : bool {
+        let to : ptr = self.pcm();
+        let refused : i32 = snd_pcm_set_params(
+            to,
+            SND_PCM_FORMAT_S16_LE,
+            SND_PCM_ACCESS_RW_INTERLEAVED,
+            AUDIO_CHANNELS,
+            AUDIO_RATE,
+            AUDIO_SOFT_RESAMPLE,
+            PcmDevice::latencyUs()
+        );
+        return refused == 0 && snd_pcm_prepare(to) == 0;
+    }
+
+    /** Frames there is room for now, negative after an underrun or a suspend. */
+    pub(crate) fn room(self) : i64 {
+        return snd_pcm_avail_update(self.pcm());
+    }
+
+    /** Write a block's frames from `address`: how many were taken, or a negative error. */
+    pub(crate) fn write(self, address : i64) : i64 {
+        unsafe {
+            return snd_pcm_writei(self.pcm(), Raw::at(address), AUDIO_BLOCK_FRAMES as i64);
+        }
+    }
+
+    /**
+     * Clear `err`, an underrun or a suspend; false when the device stays stopped, which closes
+     * it. One that asks to be tried again (`-EAGAIN`) is not stopped for good. After a suspend
+     * ALSA waits in here for the device to wake up, for a second at a time.
+     */
+    pub(crate) fn recover(mut self, err : i64) : bool {
+        let answer : i32 = snd_pcm_recover(self.pcm(), err as i32, PCM_RECOVER_SILENT);
+        if (answer >= 0 || answer == PCM_TRY_AGAIN) {
+            return true;
+        }
+        snd_pcm_close(self.pcm());
+        self.opened = false;
+        return false;
+    }
+
+    /**
+     * Stop the device if there is one, and release everything.
+     *
+     * `snd_pcm_drop` first: closing a running stream is allowed and
+     * leaves whatever is queued to be played by a device the process no
+     * longer owns, which on the exit path is a tail of sound after the
+     * window is gone.
+     */
+    pub(crate) fn close(self) : void {
+        if (self.opened) {
+            snd_pcm_drop(self.pcm());
+            snd_pcm_close(self.pcm());
+        }
+        self.handle.close();
+    }
+}
