@@ -55,6 +55,7 @@ use crate::kernel::raw::Raw;
 use crate::video::sys_clipboard::SysClipboard;
 use crate::video::sys_cursor::SysCursor;
 use crate::video::sys_drain::SysDrain;
+use crate::video::win32::input_check::inputProblem;
 use crate::video::win_proc::{selfCheck, WinProcBlock};
 use crate::video::win_window::WinWindow;
 
@@ -255,7 +256,8 @@ pub(crate) class SysWindow : Closeable {
      * `SendMessageW` so the procedure runs synchronously with nobody at
      * the keyboard. That is the one part of the library a program cannot
      * exercise on its own, because those messages arrive from the OS and
-     * not from the frame loop.
+     * not from the frame loop. The last steps are the decoder's: see
+     * [`inputProblem`].
      *
      * The window is left as it was found — the close is recorded, not
      * obeyed — but the size *is* adopted, and one resize is left waiting
@@ -263,7 +265,11 @@ pub(crate) class SysWindow : Closeable {
      * during one.
      */
     pub(crate) fn selfCheck(mut self, width : i32, height : i32) : i32 {
-        return selfCheck(self.hwnd, mut self.proc, width, height);
+        let step : i32 = selfCheck(self.hwnd, mut self.proc, width, height);
+        if (step != 0) {
+            return step;
+        }
+        return inputProblem();
     }
 
     /** Destroy the window and release the procedure's block. */

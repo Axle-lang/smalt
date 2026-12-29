@@ -116,6 +116,7 @@ extension rather than a bug:
 | Text input (`EventKind::TextInput`) | `xkbcommon` for the keymap |
 | Cursor restoration after a hide | A `wl_cursor` theme |
 | Fractional scaling | `wp_fractional_scale_v1` |
+| A smooth wheel or a touchpad: every scroll event counts as a whole notch | Adding up `axis_value120`, or the distance `axis` gives |
 | Window placement, window position | Nothing — the protocol refuses both by design |
 
 `SysCursor::recentre` does nothing on Wayland and says so.

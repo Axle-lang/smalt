@@ -172,6 +172,18 @@ const WM_MBUTTONDOWN : i32 = 519;
 /** `WM_MBUTTONUP` (0x0208). */
 const WM_MBUTTONUP : i32 = 520;
 
+/** `WM_XBUTTONDOWN` (0x020B) — which side button is the high word of `wParam`. */
+const WM_XBUTTONDOWN : i32 = 523;
+
+/** `WM_XBUTTONUP` (0x020C). */
+const WM_XBUTTONUP : i32 = 524;
+
+/** `XBUTTON1` — the first side button, in the high word of `wParam`. */
+const XBUTTON1 : i32 = 1;
+
+/** `XBUTTON2` — the second side button, in the high word of `wParam`. */
+const XBUTTON2 : i32 = 2;
+
 /** `WM_MOUSEWHEEL` (0x020A) — the delta is the high word of `wParam`. */
 const WM_MOUSEWHEEL : i32 = 522;
 

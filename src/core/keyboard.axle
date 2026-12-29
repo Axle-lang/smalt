@@ -105,6 +105,14 @@ pub enum Scancode as i16 {
     RightAlt = 230,
 }
 
+/** The first half of a UTF-16 pair is 0xD800 to 0xDBFF, the second 0xDC00 to 0xDFFF. */
+const HIGH_SURROGATE : i32 = 55296;
+const LOW_SURROGATE  : i32 = 56320;
+const LAST_SURROGATE : i32 = 57343;
+
+/** The first character a pair spells, U+10000. */
+const FIRST_PAIRED : i32 = 65536;
+
 /**
  * Which keys are held, indexed by scancode — the counterpart of
  * every key that is held right now.
@@ -118,6 +126,9 @@ pub class KeyboardState {
 
     down : bool[] = new bool[KeyboardState::SLOTS];
 
+    /** The first half of a character typed in two UTF-16 units, 0 when none waits. */
+    firstHalf : i32 = 0;
+
     /** All keys released. */
     constructor() {
         self.releaseAll();
@@ -130,6 +141,26 @@ pub class KeyboardState {
             return false;
         }
         return self.down[idx];
+    }
+
+    /**
+     * The character that UTF-16 `unit` completes, 0 when it completes none: it is the first
+     * half of a pair, or a second half without its first.
+     */
+    pub(crate) fn joinUnit(mut self, unit : i32) : i32 {
+        let first : i32 = self.firstHalf;
+        self.firstHalf = 0;
+        if (unit < HIGH_SURROGATE || unit > LAST_SURROGATE) {
+            return unit;
+        }
+        if (unit < LOW_SURROGATE) {
+            self.firstHalf = unit;
+            return 0;
+        }
+        if (first == 0) {
+            return 0;
+        }
+        return FIRST_PAIRED + ((first - HIGH_SURROGATE) << 10) + (unit - LOW_SURROGATE);
     }
 
     /** Record `sc` as held. */

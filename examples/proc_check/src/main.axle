@@ -11,6 +11,10 @@
 // and it wrote through a raw pointer into a record both sides address for
 // themselves — followed by the event path that reads it.
 //
+// The same call then gives the port's input decoder what this machine may
+// have no hardware for: the side buttons, and on Win32 a smooth wheel and
+// a character in two halves.
+//
 // The window is hidden. None of these messages needs it visible, and two
 // of them (a focus edge on a window that never had focus, a resize with
 // no user dragging) are precisely what the polling this replaced could
@@ -107,6 +111,7 @@ fn run() : i32 ! PlatformError {
 
     if (code == 0) {
         println("window procedure: WM_SIZE, WM_KILLFOCUS, WM_SETFOCUS, WM_CLOSE all seen");
+        println("input decoder: right about what this machine may have no hardware for");
     }
 
     return code;

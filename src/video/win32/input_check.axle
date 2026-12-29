@@ -1,0 +1,111 @@
+// input_check — what the decoder makes of messages no test machine sends by itself.
+//
+// A mouse with a smooth wheel, two side buttons, a character outside the first 65 536: each
+// needs hardware or a person. The messages are given to `handle` here as Windows would post
+// them, with a queue of their own, so nothing reaches the program that asks.
+
+use crate::core::event::{Event, EventKind, EventQueue};
+use crate::core::keyboard::KeyboardState;
+use crate::core::mouse::{MouseButton, MouseState};
+use crate::kernel::raw::Raw;
+use crate::video::win32::msg_decode::handle;
+use crate::video::win_const::{
+    WHEEL_DELTA, WM_CHAR, WM_MOUSEWHEEL, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
+    XBUTTON2
+};
+
+/** U+1F600 and the two UTF-16 units that spell it. */
+const SMILE : i32 = 128512;
+const SMILE_FIRST : i64 = 55357;
+const SMILE_LAST : i64 = 56832;
+
+/** A decoder and what it answered, away from any window. */
+class InputCheck {
+    queue : EventQueue = new EventQueue();
+    keys  : KeyboardState = new KeyboardState();
+    mouse : MouseState = new MouseState();
+
+    /** Nothing sent yet. */
+    constructor() {}
+
+    /** Decode one message. */
+    pub(file) fn send(mut self, message : i32, wp : i64) : void {
+        handle(Raw::nil(), message, wp, 0, 0, mut self.queue, mut self.keys, mut self.mouse);
+    }
+
+    /** Turn the wheel by `delta`, in 120ths of a notch. */
+    pub(file) fn turn(mut self, delta : i32) : void {
+        self.send(WM_MOUSEWHEEL, ((delta as i64) & 0xFFFF) << 16);
+    }
+
+    /** Whether the only event waiting is a wheel's, of `notches`. */
+    pub(file) fn turned(mut self, notches : i32) : bool {
+        let e : Event = self.queue.next();
+        return e.kind == EventKind::MouseWheel && e.wheel == notches && !self.queue.hasNext();
+    }
+
+    /** Whether quarters of a notch add up to one, and a change of direction starts again. */
+    pub(file) fn wheelAddsUp(mut self) : bool {
+        let quarter : i32 = WHEEL_DELTA / 4;
+        for (i of 0..3) {
+            self.turn(quarter);
+        }
+        if (self.queue.hasNext()) {
+            return false;
+        }
+        self.turn(quarter);
+        if (!self.turned(1)) {
+            return false;
+        }
+        self.turn(quarter * 3);
+        self.turn(-WHEEL_DELTA);
+        return self.turned(-1);
+    }
+
+    /** Whether side button `number` goes down and up as `name`. */
+    pub(file) fn clicks(mut self, number : i32, name : MouseButton) : bool {
+        self.send(WM_XBUTTONDOWN, (number as i64) << 16);
+        let down : Event = self.queue.next();
+        let held : bool = self.mouse.isDown(name);
+        self.send(WM_XBUTTONUP, (number as i64) << 16);
+        let up : Event = self.queue.next();
+        return held && !self.mouse.anyDown()
+            && down.kind == EventKind::MouseButtonDown && down.button == name
+            && up.kind == EventKind::MouseButtonUp && up.button == name;
+    }
+
+    /** Whether both side buttons arrive under their own names. */
+    pub(file) fn sideButtonsArrive(mut self) : bool {
+        return self.clicks(XBUTTON1, MouseButton::X1) && self.clicks(XBUTTON2, MouseButton::X2);
+    }
+
+    /** Whether two halves make one character, and a lone half none. */
+    pub(file) fn pairsJoin(mut self) : bool {
+        self.send(WM_CHAR, SMILE_LAST);
+        self.send(WM_CHAR, SMILE_FIRST);
+        if (self.queue.hasNext()) {
+            return false;
+        }
+        self.send(WM_CHAR, SMILE_LAST);
+        let typed : Event = self.queue.next();
+        return typed.kind == EventKind::TextInput && typed.text == SMILE && !self.queue.hasNext();
+    }
+}
+
+/**
+ * 0 when the decoder is right, else 7 for the wheel, 8 for the side buttons, 9 for text: the
+ * numbers after those of `win_proc`'s own steps.
+ */
+pub(crate) fn inputProblem() : i32 {
+    let check = new InputCheck();
+    if (!check.wheelAddsUp()) {
+        return 7;
+    }
+    if (!check.sideButtonsArrive()) {
+        return 8;
+    }
+    if (!check.pairsJoin()) {
+        return 9;
+    }
+    return 0;
+}
