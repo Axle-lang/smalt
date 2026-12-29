@@ -29,9 +29,6 @@
 // Host-visible memory is requested *coherent* by the callers, so nothing here
 // flushes or invalidates: a write is visible to the next submit.
 //
-// A piece whose return finds its block's free list full is leaked (`leakedBytes`): a block
-// with a leaked piece never empties, and so is never given back.
-//
 // # Windows of mutation
 //
 // One thread at a time: for a `Renderer` the one that owns the window, for a `GpuDevice`
@@ -136,9 +133,6 @@ pub(crate) class GpuHeap {
 
     /** One past the highest block index in use. */
     high : i32 = 0;
-
-    /** Bytes released into a block whose free list had no slot left (see the header). */
-    pub(crate) leakedBytes : i64 = 0;
 
     /** A heap over the memory types `ctx` reported. */
     constructor(ctx : VkContext) {
@@ -273,10 +267,11 @@ pub(crate) class GpuHeap {
         dedicated : bool
     ) : i32 {
         let slot : i32 = self.freeSlot();
-        if (slot < 0 || !self.blocks[slot as i64].ranges.open(size)) {
+        if (slot < 0) {
             return -1;
         }
         let block : HeapBlock = self.blocks[slot as i64];
+        block.ranges.open(size);
         var info = VkInit::memoryAllocateInfo();
         info.allocationSize = size;
         info.memoryTypeIndex = kind.memType;
@@ -343,10 +338,7 @@ pub(crate) class GpuHeap {
             return;
         }
         let block : HeapBlock = self.blocks[a.block as i64];
-        if (!block.ranges.give(a.offset, a.size)) {
-            self.leakedBytes += a.size;
-            return;
-        }
+        block.ranges.give(a.offset, a.size);
         if (block.ranges.isEmpty() && !self.keeps(a.block)) {
             self.dropBlock(ctx, a.block);
         }

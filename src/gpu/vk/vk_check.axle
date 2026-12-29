@@ -184,6 +184,12 @@ pub class GpuCheck {
         return check.run(steps);
     }
 
+    /** Whether one block of memory can have `gaps` gaps at once and lose none (`heap_check`). */
+    pub static fn heapGaps(gaps : i32) : bool {
+        let check = new HeapCheck(1);
+        return check.keepsGaps(gaps);
+    }
+
     /**
      * Whether `rounds` random batches of `commands` commands, from `seed`, each get every
      * barrier they need, as judged by `barrier_check`.

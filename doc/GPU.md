@@ -388,7 +388,8 @@ the driver will not give a 64 MiB block for is retried with a block its own size
 refused is remembered as full until memory of it is given back. Which bytes of a
 block are free is `heap_ranges`, which needs no device: `gpu_check` runs random traffic through it
 and looks at every invariant — no overlap, alignment, free neighbours merged, `freeBytes` the sum
-of the free ranges — at each step.
+of the free ranges — at each step. The list of free ranges grows as needed, so a block that is cut
+up finely loses nothing.
 
 **Work is numbered.** Every submission gets a serial (`vk_submissions`), and since one queue
 finishes them in order, one number says what is done. It is what a frame slot waits for before it
