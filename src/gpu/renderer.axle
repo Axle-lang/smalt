@@ -526,7 +526,7 @@ pub class Renderer : Closeable {
         return ShaderHandle { index: index, gen: self.shaders.generation(index) };
     }
 
-    /** Release a shader; it waits for the GPU to finish with it. A stale or none handle is ignored. */
+    /** Release a shader. A stale or none handle is ignored. */
     pub fn releaseShader(mut self, handle : ShaderHandle) : void {
         if (self.closed) {
             return;

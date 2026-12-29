@@ -69,7 +69,7 @@ pub(crate) class Smoke {
         return failed + PictureSmoke::run(mut win, mut clock, mut events);
     }
 
-    /** One frame at `time`. The bindings are remade while the frame that reads them is drawn. */
+    /** One frame at `time`; then the bindings and the shader are remade while it is drawn. */
     fn step(
         mut self,
         mut gfx : Renderer,
@@ -80,6 +80,7 @@ pub(crate) class Smoke {
         self.waves.advance(mut gpu, time);
         self.draw(mut gfx, win);
         self.relief.rebind(mut gpu, self.waves);
+        self.relief.reshade(mut gfx);
     }
 
     /** Draw a frame of nothing but the relief. */

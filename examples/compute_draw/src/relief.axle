@@ -22,16 +22,21 @@ pub(crate) class Relief {
     /** To draw `waves`, which are on `gpu`, with `gfx`, whose device `gpu` is. */
     constructor(mut gfx : Renderer, mut gpu : GpuDevice, waves : Waves) ! GpuError {
         self.grid = gfx.uploadMesh(Relief::flatGrid());
-        self.shader = gfx.uploadShader(ShaderDesc {
+        self.shader = gfx.uploadShader(Relief::shading());
+        self.picture = gfx.textureFrom(waves.picture, gpu.sampler(SamplingDesc { nearest: false }));
+        self.heights = gpu.bind([waves.heights]);
+    }
+
+    /** The shader. It reads a buffer of the program's, so its layout is its own. */
+    static fn shading() : ShaderDesc {
+        return ShaderDesc {
             kind: ShaderKind::Mesh,
             vert: Shaders::reliefVertex(),
             vertBytes: Shaders::reliefVertexBytes(),
             frag: Shaders::reliefFragment(),
             fragBytes: Shaders::reliefFragmentBytes(),
             buffers: 1,
-        });
-        self.picture = gfx.textureFrom(waves.picture, gpu.sampler(SamplingDesc { nearest: false }));
-        self.heights = gpu.bind([waves.heights]);
+        };
     }
 
     /** Whether the renderer took all of it. */
@@ -43,6 +48,12 @@ pub(crate) class Relief {
     pub(crate) fn rebind(mut self, mut gpu : GpuDevice, waves : Waves) : void ! GpuError {
         gpu.releaseBindings(self.heights);
         self.heights = gpu.bind([waves.heights]);
+    }
+
+    /** Draw with the shader made anew; frames still on their way have the old one. */
+    pub(crate) fn reshade(mut self, mut gfx : Renderer) : void {
+        gfx.releaseShader(self.shader);
+        self.shader = gfx.uploadShader(Relief::shading());
     }
 
     /** Add the relief to `scene`, placed by `model`. */

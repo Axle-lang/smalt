@@ -13,12 +13,12 @@
 // One that reads what the program made on the device (`ShaderDesc.buffers`, `images`) finds it in
 // set 3, and has a pipeline layout of its own for it. Sets 0 to 2 are the same for all.
 //
-// A shader is released rarely — a program uploads its few at start-up — so releasing
-// one waits for the device to go idle and destroys it on the spot, rather than teaching
-// the graveyard two more kinds of object.
+// A released shader's pipelines and layout go to the graveyard, as frames in flight draw with
+// them; its modules are only read while pipelines are made, and go at once.
 
 use crate::gpu::shader::{ShaderDesc, ShaderKind};
 use crate::gpu::device::bound::BoundShape;
+use crate::gpu::device::device_core::DeviceCore;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::vk::vk_pipelines::{MeshStages, PipeSpec, VkPipelines};
 
@@ -224,7 +224,24 @@ pub(crate) class VkShaders {
         return pipe != 0;
     }
 
-    /** Destroy all that `slot` holds at once — the caller has waited for the device. */
+    /** Release the shader in `slot`, if it holds one; frames in flight may still draw with it. */
+    pub(crate) fn retire(mut self, mut core : DeviceCore, slot : i32) : void {
+        if (!self.isLive(slot)) {
+            return;
+        }
+        core.makeRoom(SHADER_PIPES + 1);
+        let serial : i64 = core.subs.next();
+        for (k of 0..SHADER_PIPES) {
+            let at : i64 = (slot * SHADER_PIPES + k) as i64;
+            core.grave.buryPipeline(self.pipes[at], serial);
+            self.pipes[at] = 0;
+        }
+        core.grave.buryPipelineLayout(self.entries[slot as i64].layout, serial);
+        self.entries[slot as i64].layout = 0;
+        self.destroy(core.vulkan.ctx, slot);
+    }
+
+    /** Destroy all that `slot` holds at once: no frame in flight draws with it. */
     pub(crate) fn destroy(mut self, ctx : VkContext, slot : i32) : void {
         if (!self.isLive(slot)) {
             return;

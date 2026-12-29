@@ -664,15 +664,13 @@ pub(crate) class VkBackend : GpuBackend {
         };
     }
 
-    /** Release a shader: wait for the device, then destroy it (see `vk_shaders`). */
+    /** Release a shader; safe while frames that drew with it are in flight. */
     pub(crate) fn destroyShader(mut self, slot : i32) : void {
         synchronized (self.frames.screen.gpu) {
-            let ctx = self.ctx();
-            if (self.released) {
-                return;
+            let core = self.core();
+            if (!self.released) {
+                self.shaders.retire(mut core, slot);
             }
-            self.frames.note(ctx.waitIdle());
-            self.shaders.destroy(ctx, slot);
         }
     }
 
