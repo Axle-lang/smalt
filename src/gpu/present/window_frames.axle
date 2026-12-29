@@ -5,10 +5,11 @@
 //   rebuild     when the window changed, a swapchain that fits it
 //   awaitSlot   the GPU is done with the frame two before this one
 //   acquire     the window's next image
-//   submit      the commands that draw into it, which wait for the image to be free
-//   present     the image goes to the screen, once those commands are over
+//   readBack    last of the commands that draw into it: a copy for the CPU, if one was asked for
+//   submit      those commands, which wait for the image to be free
+//   present     the image goes to the screen, once they are over; a copy is waited for
 //
-// The renderer's backend and `Presenter` record what is in between. A frame whose image was
+// The renderer's backend and `GpuPresenter` record the rest, into `commands`. A frame whose image was
 // acquired and that is not drawn after all has to say so with `abandon`.
 //
 // Two frames are in flight, so the CPU records one while the GPU runs the other; what a frame
@@ -28,8 +29,10 @@
 use crate::gpu::device::device_core::DeviceCore;
 use crate::gpu::device::gpu_error::{GpuError, GpuFaults};
 use crate::gpu::device::gpu_handles::GpuTicket;
-use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::image_move::ImageUse;
 use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::frame_pixels::FramePixels;
+use crate::gpu::present::vk_readback::{ReadSource, VkReadback};
 use crate::gpu::present::vk_swapchain::{SwapRequest, VkSwapchain};
 use crate::gpu::present::window_device::WindowDevice;
 use crate::kernel::mem::Mem;
@@ -38,6 +41,7 @@ use crate::sys::vk::vk_const::{
     VK_ERROR_OUT_OF_DATE_KHR, VK_NOT_READY, VK_SUBOPTIMAL_KHR, VK_SUCCESS, VK_TIMEOUT
 };
 use crate::sys::vk::vk_types::{VkInit, VkPresentInfoKHR, VkSubmitInfo};
+use crate::video::window::Window;
 
 /** Frames in flight at once: one being recorded while one runs. */
 pub(crate) const FRAMES_IN_FLIGHT : i32 = 2;
@@ -59,23 +63,24 @@ const FRAME_PATIENCE : i32 = 1000;
 const ARG_WAIT : i64 = 0;
 const ARG_STAGE : i64 = 8;
 
-/** The command buffer of a submit. */
-const ARG_COMMANDS : i64 = 16;
-
 /** The signal semaphore of a submit, which the present waits on. */
-const ARG_SIGNAL : i64 = 24;
+const ARG_SIGNAL : i64 = 16;
 
 /** The swapchain a present targets, and the image index acquire writes and present reads. */
-const ARG_SWAPCHAIN : i64 = 32;
-const ARG_INDEX : i64 = 40;
+const ARG_SWAPCHAIN : i64 = 24;
+const ARG_INDEX : i64 = 32;
+
+/** The command buffer of each slot. */
+const ARG_COMMANDS : i64 = 40;
 
 /** Bytes in `block`. */
-const ARG_BYTES : i64 = 48;
+const ARG_BYTES : i64 = 56;
 
 /** The frames of one window. */
 pub(crate) class WindowFrames {
     pub(crate) screen : WindowDevice;
     pub(crate) swap   : VkSwapchain;
+    readback          : VkReadback;
 
     /** By slot: the semaphore its acquire signals, and the serial of its last submission. */
     free : i64[];
@@ -104,6 +109,7 @@ pub(crate) class WindowFrames {
     constructor(own screen : WindowDevice, w : i32, h : i32, vsync : bool) {
         self.screen = screen;
         self.swap = new VkSwapchain();
+        self.readback = new VkReadback();
         self.free = new i64[FRAMES_IN_FLIGHT as i64];
         self.sent = new i64[FRAMES_IN_FLIGHT as i64];
         self.block = Mem::takeZeroed(ARG_BYTES);
@@ -117,14 +123,22 @@ pub(crate) class WindowFrames {
         return self.screen.core();
     }
 
-    /** Choose the colour format of the images; it, or 0 when the window offers none. */
-    pub(crate) fn pickFormat(mut self) : i32 {
-        return self.swap.pickFormat(self.core().vulkan.ctx, self.screen.surface);
+    /**
+     * Choose the colour format of the images, one that encodes to sRGB if `encodes`; it, or 0
+     * when the window offers none.
+     */
+    pub(crate) fn pickFormat(mut self, encodes : bool) : i32 {
+        return self.swap.pickFormat(self.core().vulkan.ctx, self.screen.surface, encodes);
     }
 
-    /** Make each slot's semaphore; whether there was memory for all. */
+    /** Make each slot's command buffer and semaphore; whether there was memory for all. */
     pub(crate) fn make(mut self) : bool {
-        let ctx = self.core().vulkan.ctx;
+        let core = self.core();
+        let ctx = core.vulkan.ctx;
+        if (self.block == 0
+            || !core.cmd.allocate(ctx, FRAMES_IN_FLIGHT, self.block + ARG_COMMANDS)) {
+            return false;
+        }
         for (i of 0..self.free.length) {
             let r : i32 = ctx.table.createSemaphore(
                 ctx.device,
@@ -136,7 +150,7 @@ pub(crate) class WindowFrames {
             }
             self.free[i] = Mem::qwordAt(ctx.scratch, 0);
         }
-        return self.block != 0;
+        return true;
     }
 
     /** Whether no frame will be shown any more: the device or the surface is gone. */
@@ -180,8 +194,13 @@ pub(crate) class WindowFrames {
     }
 
     /** Whether the window has any area to show a frame in. */
-    pub(crate) fn hasArea(self) : bool {
+    pub(file) fn hasArea(self) : bool {
         return self.w > 0 && self.h > 0;
+    }
+
+    /** Whether a frame shown now in `win`, the window they are of, could be seen. */
+    pub(crate) fn isVisible(self, win : Window) : bool {
+        return win.isOpen() && !win.minimised() && self.hasArea();
     }
 
     /** Whether the window's size has moved away from the swapchain's. */
@@ -200,8 +219,8 @@ pub(crate) class WindowFrames {
     }
 
     /**
-     * A swapchain for the window as it is, drawn into in render pass `pass`; what the driver
-     * answered. The device is idle when this returns `VK_SUCCESS`.
+     * A swapchain for the window as it is, drawn into in render pass `pass`, or copied into for
+     * 0; what the driver answered. The device is idle when this returns `VK_SUCCESS`.
      */
     pub(crate) fn rebuild(mut self, pass : i64) : i32 {
         if (!self.hasArea()) {
@@ -248,7 +267,7 @@ pub(crate) class WindowFrames {
     }
 
     /** Wait until the frame just submitted is over; false when the device was lost. */
-    pub(crate) fn awaitLast(mut self) : bool {
+    pub(file) fn awaitLast(mut self) : bool {
         return self.waitFor(self.sent[(self.count % (FRAMES_IN_FLIGHT as i64))]);
     }
 
@@ -295,12 +314,48 @@ pub(crate) class WindowFrames {
         self.note(r);
     }
 
+    /** The command buffer of the frame being made: beginning it empties it. */
+    pub(crate) fn commands(self) : i64 {
+        return Mem::qwordOf(self.block + ARG_COMMANDS, self.slot() as i64);
+    }
+
+    /** Have the next frame shown read back: `captured` then has it. */
+    pub(crate) fn captureNext(mut self) : void {
+        self.readback.wanted = true;
+    }
+
+    /** What was last read back; empty when nothing was. */
+    pub(crate) fn captured(self) : FramePixels {
+        return self.readback.view();
+    }
+
     /**
-     * Send `commands`, which draw into the image acquired and first touch it at stage `stage`;
+     * If this frame is to be read back and can be, record the copy of window image `index`, last
+     * used as `from`; whether it was. The image is then ready to be shown.
+     */
+    pub(crate) fn readBack(mut self, index : i32, from : ImageUse) : bool {
+        let core = self.core();
+        return self.readback.record(
+            core.vulkan.ctx,
+            mut core.heap,
+            mut core.cmd,
+            self.commands(),
+            ReadSource {
+                image: self.swap.readable ? self.swap.image(index) : 0,
+                w: self.swap.w,
+                h: self.swap.h,
+                format: self.swap.format,
+                from: from,
+            }
+        );
+    }
+
+    /**
+     * Send `commands()`, which draw into the image acquired and first touch it at stage `stage`;
      * whether they were sent.
      */
-    pub(crate) fn submit(mut self, commands : i64, stage : i32) : bool {
-        Mem::putQword(self.block, ARG_COMMANDS, commands);
+    pub(crate) fn submit(mut self, stage : i32) : bool {
+        let commands : i64 = self.block + ARG_COMMANDS + (self.slot() as i64) * 8;
         Mem::putQword(
             self.block,
             ARG_SIGNAL,
@@ -308,7 +363,7 @@ pub(crate) class WindowFrames {
         );
         var info : VkSubmitInfo = self.waiting(stage);
         info.commandBufferCount = 1;
-        info.pCommandBuffers = Raw::at(self.block + ARG_COMMANDS);
+        info.pCommandBuffers = Raw::at(commands);
         info.signalSemaphoreCount = 1;
         info.pSignalSemaphores = Raw::at(self.block + ARG_SIGNAL);
         if (!self.send(info)) {
@@ -346,8 +401,20 @@ pub(crate) class WindowFrames {
         return true;
     }
 
-    /** Show the image once its commands are over; whether it was. */
+    /**
+     * Show the image once its commands are over; whether it was. A frame that is read back is
+     * waited for: the one wait for the GPU a frame can ask for.
+     */
     pub(crate) fn present(mut self) : bool {
+        let shown : bool = self.queueImage();
+        if (self.readback.isPending() && self.awaitLast()) {
+            self.readback.finish();
+        }
+        return shown;
+    }
+
+    /** Give the image to the queue, to be shown; whether it took it. */
+    pub(file) fn queueImage(mut self) : bool {
         Mem::putQword(self.block, ARG_SWAPCHAIN, self.swap.handle);
         var info : VkPresentInfoKHR = VkInit::presentInfo();
         info.waitSemaphoreCount = 1;
@@ -376,7 +443,9 @@ pub(crate) class WindowFrames {
 
     /** Destroy all of it, the device last: whatever else was made on it is gone, and it is idle. */
     pub(crate) fn release(mut self) : void {
-        let ctx : VkContext = self.core().vulkan.ctx;
+        let core = self.core();
+        let ctx = core.vulkan.ctx;
+        self.readback.release(ctx, mut core.heap);
         self.swap.release(ctx, self.screen.surface);
         for (i of 0..self.free.length) {
             if (self.free[i] != 0) {

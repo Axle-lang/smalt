@@ -79,11 +79,12 @@
 // is the shape used here rather than a field type nothing else exercises.
 
 use crate::core::error::PlatformError;
-use crate::gpu::backend::{Backend, FramePixels, GpuBackend, OverlayView, RendererDesc};
+use crate::gpu::backend::{Backend, GpuBackend, OverlayView, RendererDesc};
 use crate::gpu::bc_image::BcImage;
 use crate::gpu::device::gpu_device::GpuDevice;
 use crate::gpu::device::gpu_error::GpuError;
 use crate::gpu::device::gpu_handles::{ImageHandle, SamplerHandle};
+use crate::gpu::frame_pixels::FramePixels;
 use crate::gpu::handle::{HandleTable, MeshHandle, ShaderHandle, TextureHandle};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
@@ -463,7 +464,10 @@ pub class Renderer : Closeable {
         return b.takesCompressed();
     }
 
-    /** Why the last `uploadCompressedTexture` or `textureFrom` gave none, in words; empty after one that worked. */
+    /**
+     * Why the last `uploadCompressedTexture` or `textureFrom` gave none, in words; empty after
+     * one that worked.
+     */
     pub fn textureProblem(self) : string {
         return self.problem;
     }

@@ -42,7 +42,7 @@ use std::numeric::math;
 
 use crate::audio::{clip, mixer, bank};
 use crate::core::{error, init, timer, pool, event, keyboard, mouse, pump};
-use crate::gpu::{backend, renderer};
+use crate::gpu::{frame_pixels, backend, renderer};
 use crate::gpu::{handle, light, image, bc_image, bc_decode, mesh_builder, scene, shader};
 use crate::gpu::soft::backend_soft;
 use crate::gpu::device::{vk_error, vk_names, vk_limits, vk_features, vk_instance, vk_adapter};
@@ -66,11 +66,11 @@ use crate::gpu::device::{raster_desc, target_desc, draw_desc, pass_shape, raster
 use crate::gpu::device::{device_passes, device_rasters, raster_encoder};
 use crate::gpu::device::{target_frame, target_clears};
 use crate::gpu::device::{input_review, raster_review, target_review, draw_review};
-use crate::gpu::present::{window_device, window_frames};
+use crate::gpu::present::{window_device, window_frames, vk_readback, gpu_presenter};
 use crate::gpu::present::{vk_surface, vk_surface_query, vk_semaphore_rest, vk_swapchain};
 use crate::gpu::vk::{spirv, vk_frame, vk_frame_reads, vk_frame_slots, vk_backend, vk_check};
 use crate::gpu::vk::{vk_pipelines, vk_textures, vk_meshes, vk_overlay};
-use crate::gpu::vk::{vk_targets, vk_shaders, vk_uploads, vk_readback, vk_msaa, vk_passes};
+use crate::gpu::vk::{vk_targets, vk_shaders, vk_uploads, vk_msaa, vk_passes};
 use crate::io::{file, fmt, bmp, folder, sys_dir};
 use crate::kernel::{raw, blob, mem, store, codec, growing, scramble};
 use crate::platform::audio_format;

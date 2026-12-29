@@ -72,7 +72,11 @@ pub(crate) class GpuSurvey : QueueFilter {
     }
 
     /** From now on, take only queue families that `filter` takes too. */
-    pub(crate) fn keepOnly(mut self, table : VkTable, mut filter : QueueFilter) : void ! PlatformError {
+    pub(crate) fn keepOnly(
+        mut self,
+        table : VkTable,
+        mut filter : QueueFilter
+    ) : void ! PlatformError {
         for (i of 0..self.physicals.length) {
             let families : VkFamily[] = VkAdapter::familiesOf(table, self.physicals[i]);
             var taken : i32 = 0;

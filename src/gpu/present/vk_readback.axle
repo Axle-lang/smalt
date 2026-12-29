@@ -1,37 +1,37 @@
 // vk_readback — the frame the window was shown, copied back to the CPU.
 //
-// `Renderer::captureNext` asks for the next frame's pixels: a screenshot, a test that
-// compares two renderers, a capture a program writes to a file. The frame's commands
-// then end with a copy of the window's image into a host-visible buffer — after the
-// present pass, before the present — and once that frame's fence has been waited on,
+// `captureNext`, of a `Renderer` or a `GpuPresenter`, asks for the next frame's pixels: a
+// screenshot, a test that compares two renderers, a capture a program writes to a file. The
+// frame's commands then end with a copy of the window's image into a host-visible buffer —
+// after what drew it, before the present — and once that frame's fence has been waited on,
 // the pixels are converted into a block of `0x00RRGGBB` words, row 0 at the top: the
 // layout of a `Frame`, so `Bmp::write` takes them as they are.
 //
 // It costs a wait for the GPU, once, on the frame asked for; every other frame records
-// nothing. A swapchain the surface would not make readable (`VkSwapchain::readable`), or
+// nothing. `WindowFrames` does the waiting. A swapchain the surface would not make readable (`VkSwapchain::readable`), or
 // one whose format is not one of the four 8-bit RGBA / BGRA ones, captures nothing, and
 // says so by an empty view.
 //
-//     image   PRESENT_SRC   -> TRANSFER_SRC   (after the present pass hands it to transfer)
+//     image   as it was drawn -> TRANSFER_SRC
 //     copy into the buffer
 //     image   TRANSFER_SRC  -> PRESENT_SRC    (before the presentation engine reads it)
 //     buffer  transfer write -> host read      (a fence's wait makes nothing visible to
 //                                              the host by itself)
 
-use crate::gpu::backend::FramePixels;
 use crate::gpu::device::image_move::{ImageMove, ImageUse};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::frame_pixels::FramePixels;
 use crate::kernel::mem::Mem;
+use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
     VK_ACCESS_HOST_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
     VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB,
     VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
     VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
 };
-use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{VkBufferImageCopy, VkExtent3D, VkImageSubresourceLayers, VkOffset3D};
 
 /** The image a frame was drawn into, its size and its format. */
@@ -40,6 +40,9 @@ pub(crate) struct ReadSource {
     pub(crate) w      : i32;
     pub(crate) h      : i32;
     pub(crate) format : i32;
+
+    /** How it was drawn: what the copy waits for. */
+    pub(crate) from : ImageUse;
 }
 
 /** How the bytes of a texel the copy can take are ordered: nothing else is read back. */
@@ -82,8 +85,8 @@ pub(crate) class VkReadback {
     }
 
     /**
-     * Record, at the end of a frame (its image just out of the present pass), the image's
-     * copy into the buffer — when one was asked for and the buffer can be had.
+     * Record, at the end of a frame, the copy of its image into the buffer and the image's way to
+     * the screen — when a copy was asked for and the buffer can be had; whether it was.
      */
     pub(crate) fn record(
         mut self,
@@ -92,37 +95,54 @@ pub(crate) class VkReadback {
         mut cmd : VkCmd,
         cb : i64,
         src : ReadSource
-    ) : void {
-        self.pending = false;
-        let image : i64 = src.image;
-        let w : i32 = src.w;
-        let h : i32 = src.h;
+    ) : bool {
         let order : TexelOrder = VkReadback::orderOf(src.format);
-        if (!self.wanted || image == 0 || w <= 0 || h <= 0 || order == TexelOrder::Unreadable) {
-            return;
+        self.pending = self.wanted && src.image != 0 && src.w > 0 && src.h > 0
+            && order != TexelOrder::Unreadable
+            && self.hasRoom(ctx, mut heap, (src.w as i64) * (src.h as i64) * 4);
+        if (self.pending) {
+            self.bgra = order == TexelOrder::Bgra;
+            self.copyW = src.w;
+            self.copyH = src.h;
+            self.copy(ctx, mut cmd, cb, src);
         }
-        let bytes : i64 = (w as i64) * (h as i64) * 4;
-        if (self.bufferBytes < bytes) {
+        return self.pending;
+    }
+
+    /** Have a buffer of `bytes` bytes at least; whether there is one. The last copy is over. */
+    pub(file) fn hasRoom(mut self, ctx : VkContext, mut heap : GpuHeap, bytes : i64) : bool {
+        if (self.bufferBytes >= bytes) {
+            return true;
+        }
+        VkMem::destroyBuffer(ctx, mut heap, self.buffer);
+        self.buffer = VkMem::makeBuffer(
+            ctx,
+            mut heap,
+            bytes,
+            VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            MemUse::Readback
+        );
+        self.bufferBytes = bytes;
+        if (self.buffer.isNone() || self.buffer.mapped() == 0) {
             VkMem::destroyBuffer(ctx, mut heap, self.buffer);
-            self.buffer = VkMem::makeBuffer(
-                ctx,
-                mut heap,
-                bytes,
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                MemUse::Readback
-            );
+            self.buffer = GpuBuffer::none();
             self.bufferBytes = 0;
-            if (self.buffer.isNone() || self.buffer.mapped() == 0) {
-                VkMem::destroyBuffer(ctx, mut heap, self.buffer);
-                self.buffer = GpuBuffer::none();
-                return;
-            }
-            self.bufferBytes = bytes;
+            return false;
         }
-        let color : i32 = VK_IMAGE_ASPECT_COLOR_BIT;
+        return true;
+    }
+
+    /** The copy itself, and the barriers around it. */
+    pub(file) fn copy(
+        mut self,
+        ctx : VkContext,
+        mut cmd : VkCmd,
+        cb : i64,
+        src : ReadSource
+    ) : void {
         cmd.imageBarrier(ctx, cb, ImageMove {
-            image: image,
-            from: ImageUse::drawnForWindow(),
+            image: src.image,
+            from: src.from,
             to: ImageUse::copiedFrom(),
         });
         self.copyArr[0] = VkBufferImageCopy {
@@ -130,24 +150,24 @@ pub(crate) class VkReadback {
             bufferRowLength: 0,
             bufferImageHeight: 0,
             imageSubresource: VkImageSubresourceLayers {
-                aspectMask: color,
+                aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
                 mipLevel: 0,
                 baseArrayLayer: 0,
                 layerCount: 1,
             },
             imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-            imageExtent: VkExtent3D { width: w, height: h, depth: 1 },
+            imageExtent: VkExtent3D { width: src.w, height: src.h, depth: 1 },
         };
         ctx.table.cmdCopyImageToBuffer(
             cb,
-            image,
+            src.image,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             self.buffer.buffer,
             1,
             VkAddr::bufferImageCopy(self.copyArr)
         );
         cmd.imageBarrier(ctx, cb, ImageMove {
-            image: image,
+            image: src.image,
             from: ImageUse::copiedFrom(),
             to: ImageUse::shown(),
         });
@@ -159,10 +179,6 @@ pub(crate) class VkReadback {
             VK_PIPELINE_STAGE_TRANSFER_BIT,
             VK_PIPELINE_STAGE_HOST_BIT
         );
-        self.bgra = order == TexelOrder::Bgra;
-        self.pending = true;
-        self.copyW = w;
-        self.copyH = h;
     }
 
     /** Whether the frame just submitted copies itself out, and so has to be waited for. */

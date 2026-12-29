@@ -21,11 +21,11 @@ use crate::gpu::device::gpu_caps::Cap;
 use crate::gpu::device::gpu_device::GpuDevice;
 use crate::gpu::device::gpu_error::GpuError;
 use crate::gpu::device::gpu_handles::{ImageHandle, SamplerHandle};
+use crate::gpu::frame_pixels::FramePixels;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::Scene;
 use crate::gpu::shader::ShaderDesc;
-use crate::render::frame::Frame;
 use crate::video::window::Window;
 
 /** Which way of drawing a `Renderer` should use. */
@@ -142,34 +142,6 @@ pub struct OverlayView {
     pub used : bool = false;
 }
 
-/** A frame's pixels, read back: `0x00RRGGBB` words, row 0 at the top — a `Frame`'s layout. */
-pub struct FramePixels {
-    /** Address of the first word; 0 when nothing was read. */
-    pub base : i64 = 0;
-
-    /** Width in pixels. */
-    pub w : i32 = 0;
-
-    /** Height in pixels. */
-    pub h : i32 = 0;
-
-    /** Whether there are pixels to read. */
-    pub fn isEmpty(self) : bool {
-        return self.base == 0 || self.w <= 0 || self.h <= 0;
-    }
-
-    /**
-     * The pixels as a `Frame` — what `Bmp::write` takes. Valid while the pixels are; an
-     * empty capture is a frame of no pixels, which draws nothing and writes no file.
-     */
-    pub fn frame(self) : Frame {
-        if (self.isEmpty()) {
-            return Frame::over(0, 0, 0);
-        }
-        return Frame::over(self.base, self.w, self.h);
-    }
-}
-
 /** One way of drawing a scene. */
 trait GpuBackend {
     /** A short description of what is drawing — "vulkan: <device kind>" or "software". */
@@ -225,7 +197,10 @@ trait GpuBackend {
      */
     fn takesCompressed(self) : bool;
 
-    /** Why the last `createCompressedTexture` or `createTextureFrom` answered -1, in words; empty after one that worked. */
+    /**
+     * Why the last `createCompressedTexture` or `createTextureFrom` answered -1, in words; empty
+     * after one that worked.
+     */
     fn textureProblem(self) : string;
 
     /**

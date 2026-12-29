@@ -57,8 +57,8 @@ use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
     VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_HOST_MEMORY, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D,
-    VK_SHARING_MODE_EXCLUSIVE, VK_SUCCESS
+    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_SHARING_MODE_EXCLUSIVE, VK_SUCCESS
 };
 use crate::sys::vk::vk_types::{
     VkExtent2D, VkFramebufferCreateInfo, VkInit, VkSwapchainCreateInfoKHR
@@ -76,7 +76,7 @@ pub(crate) struct SwapRequest {
     /** Whether presents wait for the display. */
     pub vsync : bool;
 
-    /** The `VkRenderPass` the framebuffers are for. */
+    /** The `VkRenderPass` that draws into the images; 0 when they are copied into instead. */
     pub pass : i64;
 }
 
@@ -156,11 +156,17 @@ pub(crate) class VkSwapchain {
 
     /**
      * Choose the colour format and colour space to build with, and keep both; the format,
-     * or 0 when the surface lists none. Run once, before the swapchain exists, because the
+     * or 0 when the surface lists none that will do. `encodes` asks for one that encodes to sRGB
+     * what is written to it. A renderer runs it once, before the swapchain exists, because the
      * render pass — and so every pipeline — is built for the format.
      */
-    pub(crate) fn pickFormat(mut self, ctx : VkContext, surface : VkSurface) : i32 {
-        let picked : SurfaceFormat = SurfaceFormat::pick(ctx, surface);
+    pub(crate) fn pickFormat(
+        mut self,
+        ctx : VkContext,
+        surface : VkSurface,
+        encodes : bool
+    ) : i32 {
+        let picked : SurfaceFormat = SurfaceFormat::pick(ctx, surface, encodes);
         self.format = picked.format;
         self.colorSpace = picked.space;
         return picked.format;
@@ -174,7 +180,8 @@ pub(crate) class VkSwapchain {
      *
      * Uses the format `pickFormat` chose. `VK_ERROR_INITIALIZATION_FAILED` when no
      * format was picked, when a swapchain is still built (`recreate` tears the old one
-     * down first), or when the driver made more images than the tables hold.
+     * down first), when images to copy into are not to be had, or when the driver made more
+     * images than the tables hold.
      */
     pub(crate) fn build(
         mut self,
@@ -190,8 +197,10 @@ pub(crate) class VkSwapchain {
         if (shape.result != VK_SUCCESS) {
             return shape.result;
         }
-        let mode : i32 = PresentMode::pick(ctx, surface, req.vsync);
-        var r : i32 = self.create(ctx, surface, shape, mode, old);
+        if (req.pass == 0 && !shape.writable) {
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        var r : i32 = self.create(ctx, surface, shape, req, old);
         if (r == VK_SUCCESS) {
             r = self.readImages(ctx, surface);
         }
@@ -204,13 +213,25 @@ pub(crate) class VkSwapchain {
         return r;
     }
 
-    /** Create the `VkSwapchainKHR` of `shape`; what the driver answered. */
+    /** What the images are for: drawn or copied into, as `req` says, and read if they can be. */
+    pub(file) static fn usageOf(req : SwapRequest, shape : SurfaceShape) : i32 {
+        var usage : i32 = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (req.pass == 0) {
+            usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        }
+        if (shape.readable) {
+            usage = usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        }
+        return usage;
+    }
+
+    /** Create the `VkSwapchainKHR` of `shape`, for `req`; what the driver answered. */
     pub(file) fn create(
         mut self,
         ctx : VkContext,
         surface : VkSurface,
         shape : SurfaceShape,
-        mode : i32,
+        req : SwapRequest,
         old : i64
     ) : i32 {
         var info : VkSwapchainCreateInfoKHR = VkInit::swapchainCreateInfo();
@@ -220,14 +241,11 @@ pub(crate) class VkSwapchain {
         info.imageColorSpace = self.colorSpace;
         info.imageExtent = VkExtent2D { width: shape.w, height: shape.h };
         info.imageArrayLayers = 1;
-        info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        if (shape.readable) {
-            info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-        }
+        info.imageUsage = VkSwapchain::usageOf(req, shape);
         info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.preTransform = shape.transform;
         info.compositeAlpha = shape.alpha;
-        info.presentMode = mode;
+        info.presentMode = PresentMode::pick(ctx, surface, req.vsync);
         info.clipped = 1;
         info.oldSwapchain = old;
         let r : i32 = surface.table.createSwapchainKHR(ctx.device, info, Raw::at(ctx.scratch));
@@ -271,10 +289,13 @@ pub(crate) class VkSwapchain {
         return VK_SUCCESS;
     }
 
-    /** Make every image's view, framebuffer in `pass`, and semaphore; the first error. */
+    /** Make every image's semaphore and, when `pass` draws into it, framebuffer; the first error. */
     pub(file) fn makePerImage(mut self, ctx : VkContext, pass : i64) : i32 {
-        for (i of 0..self.count) {
-            let r : i32 = self.makeOne(ctx, pass, i as i64);
+        for (i of 0..(self.count as i64)) {
+            var r : i32 = self.makeSemaphore(ctx, i);
+            if (r == VK_SUCCESS && pass != 0) {
+                r = self.makeFrame(ctx, pass, i);
+            }
             if (r != VK_SUCCESS) {
                 return r;
             }
@@ -282,8 +303,21 @@ pub(crate) class VkSwapchain {
         return VK_SUCCESS;
     }
 
-    /** `makePerImage` for image `k`. */
-    pub(file) fn makeOne(mut self, ctx : VkContext, pass : i64, k : i64) : i32 {
+    /** The semaphore that says image `k` is drawn. */
+    pub(file) fn makeSemaphore(mut self, ctx : VkContext, k : i64) : i32 {
+        let r : i32 = ctx.table.createSemaphore(
+            ctx.device,
+            VkInit::semaphoreCreateInfo(),
+            Raw::at(ctx.scratch)
+        );
+        if (VkErr::ok(r)) {
+            self.done[k] = Mem::qwordAt(ctx.scratch, 0);
+        }
+        return r;
+    }
+
+    /** The view of image `k`, and its framebuffer in `pass`. */
+    pub(file) fn makeFrame(mut self, ctx : VkContext, pass : i64, k : i64) : i32 {
         self.views[k] = VkMem::makeView(
             ctx,
             self.images[k],
@@ -306,21 +340,11 @@ pub(crate) class VkSwapchain {
         info.width = self.w;
         info.height = self.h;
         info.layers = 1;
-        var r : i32 = ctx.table.createFramebuffer(ctx.device, info, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return r;
+        let r : i32 = ctx.table.createFramebuffer(ctx.device, info, Raw::at(ctx.scratch));
+        if (VkErr::ok(r)) {
+            self.frames[k] = Mem::qwordAt(ctx.scratch, 0);
         }
-        self.frames[k] = Mem::qwordAt(ctx.scratch, 0);
-        r = ctx.table.createSemaphore(
-            ctx.device,
-            VkInit::semaphoreCreateInfo(),
-            Raw::at(ctx.scratch)
-        );
-        if (!VkErr::ok(r)) {
-            return r;
-        }
-        self.done[k] = Mem::qwordAt(ctx.scratch, 0);
-        return VK_SUCCESS;
+        return r;
     }
 
     /**

@@ -11,7 +11,8 @@ use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
 use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, ImageHandle};
 use crate::gpu::device::gpu_lanes::GpuLanes;
 use crate::gpu::device::gpu_opening::GpuOpening;
-use crate::gpu::device::image_encoder::ImageEncoder;
+use crate::gpu::device::image_encoder::{ImageEncoder, StretchTarget};
+use crate::gpu::device::image_part::ImagePart;
 use crate::gpu::device::layout_moves::LayoutMoves;
 use crate::gpu::device::pipeline_binder::{PipelineBinder, PipelineInput};
 use crate::gpu::device::raster_encoder::RasterEncoder;
@@ -100,6 +101,22 @@ pub(crate) class BatchEncoder {
             self.uses.drawBindings(objects, bindings[i]);
         }
         self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.step(BarrierMode::Auto));
+    }
+
+    /** Outside a batch: copy `image`, once what writes it is over, over all of `into`. */
+    pub(crate) fn stretch(
+        mut self,
+        vulkan : GpuOpening,
+        mut cmd : VkCmd,
+        cb : i64,
+        objects : DeviceObjects,
+        image : ImageHandle,
+        into : StretchTarget
+    ) : void {
+        self.uses.plan.begin();
+        self.uses.copied(objects, ImagePart::first(image), false);
+        self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.step(BarrierMode::Auto));
+        self.images.stretch(vulkan, cb, objects.images, image, into);
     }
 
     /** What was just recorded was sent. */

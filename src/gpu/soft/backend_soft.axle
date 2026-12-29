@@ -37,12 +37,13 @@
 // a path whose purpose is "it still works" is the right trade for not having a
 // second free list to get wrong.
 
-use crate::gpu::backend::{FramePixels, GpuBackend, OverlayView};
+use crate::gpu::backend::{GpuBackend, OverlayView};
 use crate::gpu::bc_decode::BcDecode;
 use crate::gpu::bc_image::BcImage;
 use crate::gpu::device::gpu_device::GpuDevice;
 use crate::gpu::device::gpu_error::{GpuError, GpuFault};
 use crate::gpu::device::gpu_handles::{ImageHandle, SamplerHandle};
+use crate::gpu::frame_pixels::FramePixels;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};

@@ -4,7 +4,9 @@
 // into a buffer, the other paints an image. A mesh shader then reads the heights, and the image
 // is the grid's texture; neither is copied. Drag to turn around it, Escape to quit.
 //
-//     compute_draw [--smoke] [--software-vulkan] [--validate]
+//     compute_draw [--picture] [--smoke] [--software-vulkan] [--validate]
+//
+// With `--picture` there is no renderer: a `GpuPresenter` shows the image as it is.
 //
 // With `--smoke` it draws a few frames from straight above, where every pixel is known, reads
 // them back and compares them with what the CPU works out. The exit code is the number of claims
@@ -47,6 +49,10 @@ fn run() : i32 ! PlatformError, GpuError {
     defer events.close();
     if (Options::has("--smoke")) {
         return Smoke::run(mut win, mut clock, mut events);
+    }
+    if (Options::has("--picture")) {
+        Viewer::showPicture(mut win, mut clock, mut events);
+        return 0;
     }
     let gfx = new Renderer(win, Options::renderer());
     defer gfx.close();

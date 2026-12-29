@@ -7,17 +7,18 @@ use smalt::{
 };
 
 use crate::options::Options;
+use crate::picture_smoke::PictureSmoke;
 use crate::pixels::{Pixels, Shown};
 use crate::relief::Relief;
 use crate::waves::Waves;
 
 /** Frames drawn before one is read: a stale buffer would show an older time. */
-const FRAMES : i32 = 8;
+pub(crate) const FRAMES : i32 = 8;
 
 /** Seconds between two frames, enough for each to look different. */
-const STEP : f64 = 0.25;
+pub(crate) const STEP : f64 = 0.25;
 
-/** The checks of what a renderer draws from its device. */
+/** The checks of what a renderer draws from its device, and then of a presenter. */
 pub(crate) class Smoke {
     waves  : Waves;
     relief : Relief;
@@ -57,8 +58,12 @@ pub(crate) class Smoke {
             events.pump(mut win, mut clock);
             smoke.step(mut gfx, mut gpu, win, (i as f64) * STEP);
         }
-        return smoke.showsLatest(mut gfx, mut gpu, win) + smoke.leavesOut(mut gfx, mut gpu, win)
+        let failed : i32 = smoke.showsLatest(mut gfx, mut gpu, win)
+            + smoke.leavesOut(mut gfx, mut gpu, win)
             + Smoke::refusesNumbers(mut gfx, mut gpu);
+        // A window has one of the two at a time.
+        gfx.close();
+        return failed + PictureSmoke::run(mut win, mut clock, mut events);
     }
 
     /** One frame at `time`. The bindings are remade while the frame that reads them is drawn. */

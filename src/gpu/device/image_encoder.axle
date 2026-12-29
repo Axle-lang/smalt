@@ -11,13 +11,21 @@ use crate::gpu::device::image_desc::ImageDesc;
 use crate::gpu::device::image_part::{ImageColor, ImagePart};
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
-    VK_FILTER_LINEAR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+    VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
 };
 use crate::sys::vk::vk_raster_types::VkImageCopy;
 use crate::sys::vk::vk_types::{
     VkBufferImageCopy, VkClearValue, VkExtent3D, VkImageBlit, VkImageSubresourceLayers,
     VkImageSubresourceRange, VkOffset3D
 };
+
+/** A `VkImage` that is not the program's, of `w` by `h`, to be copied over whole. */
+pub(crate) struct StretchTarget {
+    pub image : i64;
+    pub w     : i32;
+    pub h     : i32;
+}
 
 /** Records commands on images. */
 pub(crate) class ImageEncoder {
@@ -131,6 +139,32 @@ pub(crate) class ImageEncoder {
         );
     }
 
+    /** Copy the first level and layer of `image` over all of `into`, stretched to fit. */
+    pub(crate) fn stretch(
+        mut self,
+        vulkan : GpuOpening,
+        cb : i64,
+        images : DeviceImages,
+        image : ImageHandle,
+        into : StretchTarget
+    ) : void {
+        let origin : VkOffset3D = VkOffset3D { x: 0, y: 0, z: 0 };
+        let corner : VkOffset3D = ImageEncoder::cornerOf(images, image, 0);
+        self.blit[0] = VkImageBlit {
+            srcSubresource: ImageEncoder::layersOf(images, image, 0, 0, 1),
+            srcOffsets0: origin,
+            srcOffsets1: corner,
+            dstSubresource: ImageEncoder::layersOf(images, image, 0, 0, 1),
+            dstOffsets0: origin,
+            dstOffsets1: VkOffset3D { x: into.w, y: into.h, z: 1 },
+        };
+        var filter : i32 = VK_FILTER_NEAREST;
+        if (images.canMix(image) && (into.w != corner.x || into.h != corner.y)) {
+            filter = VK_FILTER_LINEAR;
+        }
+        self.recordBlit(vulkan, cb, images.at(image), into.image, filter);
+    }
+
     /** Level `mip` of every layer of `image`, averaged from the level before it. */
     pub(crate) fn shrink(
         mut self,
@@ -149,15 +183,27 @@ pub(crate) class ImageEncoder {
             dstOffsets0: VkOffset3D { x: 0, y: 0, z: 0 },
             dstOffsets1: ImageEncoder::cornerOf(images, image, mip),
         };
+        self.recordBlit(vulkan, cb, images.at(image), images.at(image), VK_FILTER_LINEAR);
+    }
+
+    /** Record `blit`, from the `VkImage` `source` to `target`. */
+    pub(file) fn recordBlit(
+        self,
+        vulkan : GpuOpening,
+        cb : i64,
+        source : i64,
+        target : i64,
+        filter : i32
+    ) : void {
         vulkan.ctx.table.cmdBlitImage(
             cb,
-            images.at(image),
+            source,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            images.at(image),
+            target,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             1,
             VkAddr::imageBlit(self.blit),
-            VK_FILTER_LINEAR
+            filter
         );
     }
 

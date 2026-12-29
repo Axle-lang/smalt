@@ -286,7 +286,7 @@ pub(crate) class VkPipelines {
             let f : i32 = candidates[i];
             let need : i32 = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
                 | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-            if ((ctx.formatFeatures(f) & need) == need) {
+            if (ctx.formatDoes(f, need)) {
                 return f;
             }
         }
@@ -302,7 +302,7 @@ pub(crate) class VkPipelines {
             | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-        if ((ctx.formatFeatures(VK_FORMAT_R16G16B16A16_SFLOAT) & need) == need) {
+        if (ctx.formatDoes(VK_FORMAT_R16G16B16A16_SFLOAT, need)) {
             return VK_FORMAT_R16G16B16A16_SFLOAT;
         }
         return colorFormat;

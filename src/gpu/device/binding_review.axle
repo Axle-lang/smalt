@@ -6,7 +6,7 @@ use crate::gpu::device::bound::{ALL_MIPS, Bound, BoundKind};
 use crate::gpu::device::device_objects::DeviceObjects;
 use crate::gpu::device::gpu_limits::GpuLimits;
 use crate::gpu::device::image_desc::{ImageDesc, ImageShape};
-use crate::gpu::device::image_format::ImageFormats;
+use crate::gpu::device::image_review::ImageReview;
 
 /** Looks over what is to be bound. */
 pub(crate) class BindingReview {
@@ -97,16 +97,10 @@ pub(crate) class BindingReview {
         if (desc.shape != ImageShape::Flat) {
             return "a volume or a cube is not a texture: give it to a shader of your own";
         }
-        if (desc.samples > 1) {
-            return "the image has several samples a texel: resolve it into another";
-        }
-        if (ImageFormats::isWhole(desc.format)) {
-            return "the shaders read fractions, and the texels are whole numbers";
-        }
         if (objects.samplers.compares(one.sampler)) {
             return "the sampler compares depths (SamplingDesc.shadow)";
         }
-        return "";
+        return ImageReview::colorProblem(desc);
     }
 
     /** What of `one` was released, or "". */

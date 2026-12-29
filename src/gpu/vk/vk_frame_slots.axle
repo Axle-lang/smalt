@@ -1,11 +1,10 @@
 // vk_frame_slots — what each frame in flight has of its own.
 //
 // The CPU records frame N + 1 while the GPU runs frame N, so whatever a frame writes and
-// the GPU reads exists once per frame in flight: the command buffer, and the uniform block
-// with the descriptor set that names it. `WindowFrames` says whose turn it is, and that the
-// GPU has finished with it.
+// the GPU reads exists once per frame in flight: the uniform block, with the descriptor
+// set that names it. `WindowFrames` has the command buffers, says whose turn it is, and that
+// the GPU has finished with it.
 
-use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::device::vk_heap::GpuHeap;
@@ -30,9 +29,6 @@ pub(crate) class VkFrameSlots {
 
     ubos : GpuBuffer[];
 
-    /** The command buffers, 8 bytes each: Vulkan writes them there. */
-    cbs : i64 = 0;
-
     /** Empty slots; `make` fills them. */
     constructor() {
         let n : i64 = FRAMES_IN_FLIGHT as i64;
@@ -42,7 +38,6 @@ pub(crate) class VkFrameSlots {
             self.sets[i] = 0;
             self.ubos[i] = GpuBuffer::none();
         }
-        self.cbs = Mem::takeZeroed(n * 8);
     }
 
     /** Make every slot's objects; false when one could not be had. `release` frees what was. */
@@ -50,12 +45,8 @@ pub(crate) class VkFrameSlots {
         mut self,
         ctx : VkContext,
         mut heap : GpuHeap,
-        cmd : VkCmd,
         pipes : VkPipelines
     ) : bool {
-        if (self.cbs == 0 || !cmd.allocate(ctx, FRAMES_IN_FLIGHT, self.cbs)) {
-            return false;
-        }
         for (i of 0..FRAMES_IN_FLIGHT) {
             let k : i64 = i as i64;
             if (!self.makeBlock(ctx, mut heap, k) || !self.makeSet(ctx, pipes, k)) {
@@ -115,19 +106,14 @@ pub(crate) class VkFrameSlots {
         return true;
     }
 
-    /** Slot `k`'s command buffer. */
-    pub(crate) fn commands(self, k : i64) : i64 {
-        return Mem::qwordOf(self.cbs, k);
-    }
-
     /** The address slot `k`'s uniform block is written at. */
     pub(crate) fn blockAt(self, k : i64) : i64 {
         return self.ubos[k].mapped();
     }
 
     /**
-     * Destroy what was made: teardown, on an idle device. The command buffers and the
-     * descriptor sets go with their pools.
+     * Destroy what was made: teardown, on an idle device. The descriptor sets go with their
+     * pool.
      */
     pub(crate) fn release(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
         for (i of 0..FRAMES_IN_FLIGHT) {
@@ -135,7 +121,5 @@ pub(crate) class VkFrameSlots {
             VkMem::destroyBuffer(ctx, mut heap, self.ubos[k]);
             self.ubos[k] = GpuBuffer::none();
         }
-        Mem::release(self.cbs);
-        self.cbs = 0;
     }
 }

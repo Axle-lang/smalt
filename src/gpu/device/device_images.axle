@@ -118,7 +118,7 @@ pub(crate) class DeviceImages {
 
     /** Whether the GPU of `ctx` has all the `VkFormatFeatureFlags` `need` for `format`. */
     pub(file) static fn does(ctx : VkContext, format : ImageFormat, need : i32) : bool {
-        return (ctx.formatFeatures(ImageFormats::vulkan(format)) & need) == need;
+        return ctx.formatDoes(ImageFormats::vulkan(format), need);
     }
 
     /** Whether the GPU of `ctx` can make a level of `format` from a larger one. */

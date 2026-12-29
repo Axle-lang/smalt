@@ -3,12 +3,12 @@
 // **Format**: `B8G8R8A8_UNORM` in the sRGB-nonlinear colour space when the surface offers
 // it — the common one, and the byte order `Image` and the CPU renderer already use, so the
 // two backends show the same colours — otherwise the surface's first format and colour
-// space. It is picked once, before the render pass is built for it, and every rebuild
-// reuses it. **Composite alpha**: opaque when offered, else the lowest mode the surface
-// supports. **Present mode**:
-// with `vsync` the first-in-first-out queue every driver must have; without, `IMMEDIATE`
-// (tears, lowest latency) then `MAILBOX` (no tear, newest frame wins) if offered, then
-// FIFO. **Image count**: one more than the minimum, clamped to the maximum, so the program
+// space. A renderer picks it once, before the render pass is built for it, and every rebuild
+// reuses it. `GpuPresenter` asks for one that encodes to sRGB when what it shows is encoded so.
+// **Composite alpha**: opaque when offered, else the lowest mode the surface supports.
+// **Present mode**: with `vsync` the first-in-first-out queue every driver must have; without,
+// `IMMEDIATE` (tears, lowest latency) then `MAILBOX` (no tear, newest frame wins) if offered,
+// then FIFO. **Image count**: one more than the minimum, clamped to the maximum, so the program
 // is never made to wait for the presentation engine to release an image it has just asked
 // for. **Extent**: the surface's, or — when the window system leaves it to the program
 // (Wayland reports 0xFFFFFFFF) — the window's size clamped into the allowed range.
@@ -23,7 +23,8 @@ use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
     VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-    VK_ERROR_OUT_OF_HOST_MEMORY, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_ERROR_OUT_OF_HOST_MEMORY, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM,
+    VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
     VK_NOT_READY, VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR,
     VK_PRESENT_MODE_MAILBOX_KHR, VK_SUCCESS
 };
@@ -48,8 +49,12 @@ pub(crate) struct SurfaceFormat {
     /** The `VkColorSpaceKHR`. */
     pub space : i32 = 0;
 
-    /** The pair for the surface; see the header. */
-    pub(crate) static fn pick(ctx : VkContext, surface : VkSurface) : SurfaceFormat {
+    /** The pair for the surface, whose format encodes to sRGB if `encodes`; see the header. */
+    pub(crate) static fn pick(
+        ctx : VkContext,
+        surface : VkSurface,
+        encodes : bool
+    ) : SurfaceFormat {
         let list : i64 = Mem::takeZeroed((QUERY_MAX as i64) * VKO_SURFACE_FORMAT_KHR_BYTES + 8);
         if (list == 0) {
             return SurfaceFormat { format: 0, space: 0 };
@@ -66,7 +71,11 @@ pub(crate) struct SurfaceFormat {
         if (!VkErr::ok(r)) {
             return SurfaceFormat { format: 0, space: 0 };
         }
-        return SurfaceFormat::choose(list, Mem::dwordAt(countAt, 0).min(QUERY_MAX));
+        let count : i32 = Mem::dwordAt(countAt, 0).min(QUERY_MAX);
+        if (encodes) {
+            return SurfaceFormat::chooseEncoded(list, count);
+        }
+        return SurfaceFormat::choose(list, count);
     }
 
     /** The usual pair when it is among the `n` at `list`, else the first. */
@@ -90,6 +99,17 @@ pub(crate) struct SurfaceFormat {
             return usual;
         }
         return first;
+    }
+
+    /** The first of the `n` at `list` that encodes to sRGB, or none. */
+    pub(file) static fn chooseEncoded(list : i64, n : i32) : SurfaceFormat {
+        for (i of 0..n) {
+            let one : SurfaceFormat = SurfaceFormat::at(list, i);
+            if (one.format == VK_FORMAT_B8G8R8A8_SRGB || one.format == VK_FORMAT_R8G8B8A8_SRGB) {
+                return one;
+            }
+        }
+        return SurfaceFormat { format: 0, space: 0 };
     }
 
     /** Entry `i` of the `VkSurfaceFormatKHR`s at `list`. */
@@ -170,8 +190,9 @@ pub(crate) struct SurfaceShape {
     /** The composite alpha mode. */
     pub alpha : i32 = 0;
 
-    /** Whether the images can be copied out of. */
+    /** Whether the images can be copied out of, and into. */
     pub readable : bool = false;
+    pub writable : bool = false;
 
     /** The shape for a window of `winW` x `winH`, with at most `most` images. */
     pub(crate) static fn read(
@@ -221,6 +242,7 @@ pub(crate) struct SurfaceShape {
                 VKO_SURFACE_CAPABILITIES_KHR_SUPPORTED_COMPOSITE_ALPHA
             )),
             readable: (usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0,
+            writable: (usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0,
         };
     }
 

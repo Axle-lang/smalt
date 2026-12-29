@@ -90,7 +90,6 @@ pub class VkTable {
     pDestroyCommandPool : ptr = Raw::nil();
     pAllocateCommandBuffers : ptr = Raw::nil();
     pFreeCommandBuffers : ptr = Raw::nil();
-    pResetCommandBuffer : ptr = Raw::nil();
     pBeginCommandBuffer : ptr = Raw::nil();
     pEndCommandBuffer : ptr = Raw::nil();
     pCreateSemaphore : ptr = Raw::nil();
@@ -286,7 +285,6 @@ pub class VkTable {
         self.pDestroyCommandPool = self.need(instance, "vkDestroyCommandPool");
         self.pAllocateCommandBuffers = self.need(instance, "vkAllocateCommandBuffers");
         self.pFreeCommandBuffers = self.need(instance, "vkFreeCommandBuffers");
-        self.pResetCommandBuffer = self.need(instance, "vkResetCommandBuffer");
         self.pBeginCommandBuffer = self.need(instance, "vkBeginCommandBuffer");
         self.pEndCommandBuffer = self.need(instance, "vkEndCommandBuffer");
     }
@@ -804,14 +802,6 @@ pub class VkTable {
         unsafe {
             let f : extern "C" (i64, i64, i32, ptr) => void = self.pFreeCommandBuffers as extern "C" (i64, i64, i32, ptr) => void;
             f(device, commandPool, commandBufferCount, pCommandBuffers);
-        }
-    }
-
-    /** `VkResult vkResetCommandBuffer(VkCommandBuffer commandBuffer, VkCommandBufferResetFlags flags)`. */
-    pub fn resetCommandBuffer(self, commandBuffer : i64, flags : i32) : i32 {
-        unsafe {
-            let f : extern "C" (i64, i32) => i32 = self.pResetCommandBuffer as extern "C" (i64, i32) => i32;
-            return f(commandBuffer, flags);
         }
     }
 

@@ -87,7 +87,7 @@ pub(crate) class VkCmd {
         return VkErr::ok(r);
     }
 
-    /** Begin recording a command buffer for a single submission; whether it began. */
+    /** Empty a command buffer and begin recording it, for one submission; whether it began. */
     pub(crate) fn begin(self, ctx : VkContext, cb : i64) : bool {
         var info : VkCommandBufferBeginInfo = VkInit::commandBufferBeginInfo();
         info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;

@@ -254,7 +254,12 @@ pub(crate) class BatchUses {
     }
 
     /** `part` is copied from, or written over whole. */
-    pub(file) fn copied(mut self, objects : DeviceObjects, part : ImagePart, writes : bool) : void {
+    pub(crate) fn copied(
+        mut self,
+        objects : DeviceObjects,
+        part : ImagePart,
+        writes : bool
+    ) : void {
         var layout : i32 = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         if (writes) {
             layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;

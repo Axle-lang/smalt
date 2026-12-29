@@ -225,7 +225,7 @@ pub(crate) class VkContext {
         }
     }
 
-    /** Pick the best GPU with a queue `filter` takes. On failure the context is still to be closed. */
+    /** Pick the best GPU with a queue `filter` takes. On failure, `close` is still to be called. */
     pub(crate) fn pickAdapter(mut self, mut filter : QueueFilter) : void ! PlatformError {
         let found : VkAdapter = VkAdapter::pick(
             self.table,
@@ -279,10 +279,15 @@ pub(crate) class VkContext {
     }
 
     /** The optimal-tiling features the device gives `format` (`VkFormatProperties`). */
-    pub(crate) fn formatFeatures(self, format : i32) : i32 {
+    pub(file) fn formatFeatures(self, format : i32) : i32 {
         let out : i64 = self.scratch + CTX_SCRATCH_FORMAT;
         self.table.getPhysicalDeviceFormatProperties(self.physical, format, Raw::at(out));
         return Mem::dwordAt(out, VKO_FORMAT_PROPERTIES_OPTIMAL_TILING_FEATURES);
+    }
+
+    /** Whether the device gives `format` all the `VkFormatFeatureFlags` of `need`. */
+    pub(crate) fn formatDoes(self, format : i32, need : i32) : bool {
+        return (self.formatFeatures(format) & need) == need;
     }
 
     /**
@@ -296,7 +301,7 @@ pub(crate) class VkContext {
         }
         let need : i32 = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-        return (self.formatFeatures(format) & need) == need;
+        return self.formatDoes(format, need);
     }
 
     /** The `propertyFlags` of memory type `i`. */

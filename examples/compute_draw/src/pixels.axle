@@ -10,6 +10,9 @@ const SLACK : f64 = 3.0;
 /** Pixels between two that are looked at. */
 const STRIDE : i32 = 7;
 
+/** What sRGB makes of half the light of white. */
+const HALF_ENCODED : f64 = 0.7354;
+
 /** What a frame should show. */
 pub(crate) enum Shown as i8 {
     /** The relief seen from straight above. */
@@ -20,6 +23,9 @@ pub(crate) enum Shown as i8 {
 
     /** Nothing: black. */
     Nothing = 2,
+
+    /** Half the light of white everywhere, encoded in sRGB. */
+    HalfLight = 3,
 }
 
 /** Looks over frames. */
@@ -68,14 +74,14 @@ pub(crate) class Pixels {
         return true;
     }
 
-    /** Channel `channel` at (`u`, `v`) of the window. */
+    /** Channel `channel` at (`u`, `v`) of the window. The grid goes up as rows of pixels go down. */
     static fn expected(channel : i32, shown : Shown, u : f64, v : f64, time : f64) : f64 {
         return match shown {
             Shown::Nothing => 0.0,
+            Shown::HalfLight => HALF_ENCODED,
             Shown::Picture => Waves::colorAt(channel, u, v, time),
             Shown::Relief => Waves::colorAt(channel, u, 1.0 - v, time)
                 * (0.6 + Waves::heightAt(u, 1.0 - v, time)),
         };
-        // The grid goes up as rows of pixels go down.
     }
 }

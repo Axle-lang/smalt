@@ -2,7 +2,7 @@
 //
 // A window's surface is made from the instance and decides which GPU will do, so it comes in the
 // middle of opening the device; and it goes before the instance does. Both orders are here, for
-// the two that show something: `Renderer`'s backend and `Presenter`.
+// the two that show something: `Renderer`'s backend and `GpuPresenter`.
 
 use crate::core::error::PlatformError;
 use crate::gpu::device::device_core::DeviceCore;
@@ -50,7 +50,7 @@ pub(crate) class WindowDevice {
         }
     }
 
-    /** Pick a GPU that can present to `surface`, and make its device; on an error both are closed. */
+    /** The device of a GPU that can present to `surface`; on an error both are closed. */
     pub(file) static fn choose(
         mut vulkan : GpuOpening,
         mut surface : VkSurface,

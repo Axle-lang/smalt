@@ -33,6 +33,14 @@ pub(crate) struct ImageUse {
         };
     }
 
+    /** A window's image just acquired: what copies into it waits, as a copy, for it to be free. */
+    pub(crate) static fn acquired() : ImageUse {
+        return ImageUse {
+            layout: VK_IMAGE_LAYOUT_UNDEFINED,
+            stage: VK_PIPELINE_STAGE_TRANSFER_BIT,
+        };
+    }
+
     /** Sampled by fragment shaders. */
     pub(crate) static fn sampled() : ImageUse {
         return ImageUse {

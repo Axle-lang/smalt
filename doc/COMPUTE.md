@@ -5,8 +5,8 @@ needs no `Platform`, no display and no renderer, and a program that uses only th
 of the window system. What is built from it — a solver, a matcher, a sort — is the program's; smalt
 provides the parts and knows none of the uses.
 
-> **Status.** Computing, images and drawing work on Vulkan 1.0 and later, on a device of their own or on
-> a `Renderer`'s.
+> **Status.** Computing, images and drawing work on Vulkan 1.0 and later, on a device of their own, on
+> a `Renderer`'s, or shown in a window by a `GpuPresenter`.
 
 ## A whole program
 
@@ -202,6 +202,29 @@ Work and frames run in the order they are sent, so what is submitted before a `r
 frame is drawn, with no wait on the CPU. The frame reads it without a copy: buffers and images through
 `scene.useBindings`, in shaders of the program's; images as textures, after `renderer.textureFrom`
 ([`GPU.md`](GPU.md#a-programs-own-shading)). `examples/compute_draw` does both.
+
+## In a window, without a renderer
+
+A program that makes its whole picture itself needs a window and nothing else of `Renderer`:
+
+```rs
+let screen = new GpuPresenter(win, GpuDesc { need: [Cap::Draw] }, true);   // true: at the display's pace
+defer screen.close();
+let gpu = screen.device();
+
+gpu.submit(work);                                 // draws or computes `picture`
+screen.show(picture, win);
+```
+
+`show` copies the first level and layer of the image over all of the window, stretched to fit, after
+the work sent before it. It follows the window's size, and answers false when there is nothing to
+show in: a minimised window, or one between two sizes. Texels are shown as they are, 0 black and 1
+white; an sRGB image goes through a window that encodes the same way. Depths, whole numbers, volumes
+and images of several samples are refused.
+
+`captureNext` and `captured` read back what was shown, as a `Renderer`'s do. A window has one
+presenter or one renderer at a time, on the window's thread; the device is for any thread, and is
+closed by the presenter. `examples/compute_draw --picture` is one.
 
 ## Errors
 

@@ -2,7 +2,7 @@
 
 use std::sys::process::{argAt, argc};
 
-use smalt::{Backend, RendererDesc};
+use smalt::{Backend, Cap, GpuDesc, RendererDesc};
 
 /** What was asked for. */
 pub(crate) class Options {
@@ -27,6 +27,16 @@ pub(crate) class Options {
             appName: "compute_draw",
             backend: software ? Backend::Gpu : Backend::Auto,
             softwareVulkan: software,
+            validation: Options::has("--validate"),
+        };
+    }
+
+    /** The device to open when there is no renderer. */
+    pub(crate) static fn device() : GpuDesc {
+        return GpuDesc {
+            appName: "compute_draw",
+            need: [Cap::Draw],
+            software: Options::has("--software-vulkan"),
             validation: Options::has("--validate"),
         };
     }

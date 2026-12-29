@@ -238,14 +238,14 @@ a frame read back and checked.
    your game                                  uses: Renderer Scene MeshBuilder Image Material ...
  ┌──────────────────────────────────────────────────────────────────────────────────────┐
  │ gpu/        renderer · scene · handle · mesh_builder · image · light · shader        │
- │             backend (trait GpuBackend)                                               │
+ │             backend (trait GpuBackend) · frame_pixels                                │
  │   soft/     backend_soft          (the CPU rasteriser, behind the same trait)        │
  │   vk/       vk_backend · vk_frame_slots · vk_frame_reads · vk_overlay · vk_pipelines │
- │             vk_textures · vk_targets · vk_shaders · vk_uploads · vk_readback         │
- │             vk_meshes · vk_msaa · vk_passes · vk_frame · spirv                       │
+ │             vk_textures · vk_targets · vk_shaders · vk_uploads · vk_meshes           │
+ │             vk_msaa · vk_passes · vk_frame · spirv                                   │
  │             vk_check (the headless test door)                                        │
  │   present/  window_device · window_frames · vk_surface · vk_surface_query            │
- │             vk_swapchain · vk_semaphore_rest                                         │
+ │             vk_swapchain · vk_semaphore_rest · vk_readback · gpu_presenter           │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
  │             vk_mem · vk_heap · heap_ranges · heap_check · image_move                 │
@@ -308,7 +308,7 @@ none.
 | Resolved mesh / texture / shader slot of each draw, background and pass | `DrawItem.meshSlot` / `.texSlot` / `.shaderSlot`, `PassItem` | `Renderer::render` | inside `render()`, before the backend call | the backend |
 | A program shader's modules and pipelines | `VkShaders` slot | `VkShaders` (upload / release; a release waits for the device to go idle) | any time, single thread | `VkBackend` when recording |
 | New texels for a texture | `VkUploads` queue | `Renderer::updateTexture` (copied to the CPU at once, to the slot's staging buffer once its submission is waited on) | recorded ahead of the next frame's scene pass | that frame's draws |
-| A frame read back | `VkReadback` | `captureNext` arms it; the frame's commands copy the window's image; its fence's wait converts it | until the next `captureNext` | `captured()` |
+| A frame read back | `VkReadback`, of `WindowFrames` | `captureNext` arms it; the frame's commands copy the window's image; `present` waits for them and converts it | until the next `captureNext` | `captured()` |
 | Draw order (opaque in submission order, then blended far to near) | `Scene.order` | `Scene::prepare`, called by `Renderer::render` | inside `render()` | the backend |
 | Which backend slot a handle names | `HandleTable` | `Renderer` (upload / release) | any time, single thread | `Renderer` |
 | A mesh's GPU buffers | `VkMeshes` slot | `VkMeshes::create` / `update` | `update` writes a *new* pair and buries the old | `VkBackend::recordDraw` |
@@ -439,7 +439,7 @@ All of it is Axle, plus `check_seam.sh`:
 | `examples/gpu_cube --gpu --smoke` / `--software --smoke` | A real device (or the CPU) opens, draws 120 frames with a mesh and a texture released and re-uploaded halfway — while the frames that drew them are in flight — reads one frame back, then the renderer is closed twice and a closed renderer is shown to refuse a frame and an upload. Exit code 0 when all held. |
 | `examples/bc_check` | Block-compressed upload: the BC1, BC2 and BC3 decoders against hand-computed blocks; the layout arithmetic and every refusal a `BcImage` makes; a BC1 array of 8 x 8, two layers and four levels uploaded and read back, every level and layer (nearest and linear, UNORM and sRGB) within 3 of what the blocks decode to; BC2 and BC3 colour and alpha read back through an alpha test; the textured cube against the same texture uploaded as RGBA8 (the maximum and mean per-channel difference are printed); and, with `--bench`, the upload times, the bytes sent and a 30-cycle memory loop that must stay flat. `--nofeature` runs the decode fallback on a GPU that has the feature, `--software` the CPU rasteriser. |
 | `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
-| `examples/compute_draw --smoke` | Kernels and frames on one device: a mesh raised by a buffer and coloured by an image that kernels rewrite before each frame, read back and compared with what the CPU computes; bindings remade while a frame reads them; a draw left out once its buffer is released; an image refused as a texture. |
+| `examples/compute_draw --smoke` | Kernels and frames on one device: a mesh raised by a buffer and coloured by an image that kernels rewrite before each frame, read back and compared with what the CPU computes; bindings remade while a frame reads them; a draw left out once its buffer is released; an image refused as a texture. Then, with no renderer, what a `GpuPresenter` shows: an image stretched over the window and released right after, one in sRGB, one refused. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
 | `tools/vulkan_check.sh` | `device_check`, `gpu_shaders`, `compute_draw --smoke` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
 | `VkContext` at start-up | The record layouts again, on the machine that is about to use them, before any reaches a driver. |
