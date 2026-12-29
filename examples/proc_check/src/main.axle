@@ -73,7 +73,7 @@ fn run() : i32 ! PlatformError {
     // Half one: the procedure ran and recorded what it was sent.
     let step = win.selfCheckProc(RESIZE_W, RESIZE_H);
     if (step != 0) {
-        println("the window procedure did not record message ${step}");
+        println("the platform's event path failed at step ${step}");
         code = 2;
     }
 

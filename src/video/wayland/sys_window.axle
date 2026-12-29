@@ -63,6 +63,7 @@ use crate::sys::xdg_shell::XDG_TOPLEVEL_SET_TITLE;
 use crate::video::sys_clipboard::SysClipboard;
 use crate::video::sys_cursor::SysCursor;
 use crate::video::sys_drain::SysDrain;
+use crate::video::wayland::button_check::buttonsHold;
 use crate::video::wayland::wl_win_events::onSyncDone;
 use crate::video::wayland::wl_win_state::{WlCallbackListener, WlWinState};
 use crate::video::wayland::wl_window_ops::{createWindow, destroyWindow, initState, syncRoundTrip};
@@ -338,15 +339,16 @@ pub(crate) class SysWindow : Closeable {
      *      the table built in [`crate::sys::xdg_shell`], so it is the
      *      hand-built half of the vocabulary answering rather than
      *      `libwayland`'s own.
+     *   3. The decoder names the buttons this machine's mouse may not
+     *      have: see [`buttonsHold`].
      *
-     * A bare commit would prove neither: a compositor configures a
+     * A bare commit would prove neither 1 nor 2: a compositor configures a
      * surface when its state changes and answers a redundant commit with
      * silence, which is a working event path reporting nothing.
      *
-     * The other three steps the Win32 and X11 paths check are not
-     * provokable here — a focus edge and a close are the compositor's to
-     * send, and it sends them when a person acts. So this claims nothing
-     * about them. It leaves one resize pending, as the other two paths
+     * The focus and close steps the Win32 and X11 paths check are not
+     * provokable here — both are the compositor's to send, and it sends
+     * them when a person acts. So this claims nothing about them. It leaves one resize pending, as the other two paths
      * do, so the caller's next pump has a `WindowResized` to deliver.
      */
     pub(crate) fn selfCheck(mut self, width : i32, height : i32) : i32 {
@@ -367,8 +369,8 @@ pub(crate) class SysWindow : Closeable {
             (*st).pendingW = width;
             (*st).pendingH = height;
             (*st).sizePending = 1;
-            return 0;
         }
+        return buttonsHold() ? 0 : 3;
     }
 
     /**

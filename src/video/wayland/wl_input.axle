@@ -50,12 +50,14 @@ const RING_POINTER_IN : i32 = 7;
 const RING_POINTER_OUT : i32 = 8;
 
 /** `wl_keyboard.key`'s state: pressed, as against released. */
-const KEY_PRESSED : i32 = 1;
+pub(crate) const KEY_PRESSED : i32 = 1;
 
 /** evdev button codes, which is what a `wl_pointer.button` carries. */
 const BTN_LEFT : i32 = 272;
 const BTN_RIGHT : i32 = 273;
 const BTN_MIDDLE : i32 = 274;
+pub(crate) const BTN_SIDE : i32 = 275;
+pub(crate) const BTN_EXTRA : i32 = 276;
 
 /**
  * `wl_pointer.axis` — the vertical scroll axis.
@@ -454,8 +456,19 @@ fn emitKey(state : i32, code : i32, stamp : i64, mut queue : EventQueue, mut key
  * The position is the pointer's last known one rather than the event's:
  * a `wl_pointer.button` carries no coordinates, because the motion that
  * put the pointer there was its own event.
+ *
+ * A button the library has no name for is dropped.
  */
-fn emitButton(state : i32, code : i32, stamp : i64, mut queue : EventQueue, mut mouse : MouseState) : void {
+pub(crate) fn emitButton(
+    state : i32,
+    code : i32,
+    stamp : i64,
+    mut queue : EventQueue,
+    mut mouse : MouseState
+) : void {
+    if (!isButton(code)) {
+        return;
+    }
     let b = buttonOf(code);
     let x = mouse.posX();
     let y = mouse.posY();
@@ -487,11 +500,18 @@ fn emitMotion(x : i32, y : i32, stamp : i64, mut queue : EventQueue, mut mouse :
     queue.push(Event { kind: EventKind::MouseMotion, timestamp: stamp, x: x, y: y });
 }
 
-/** The evdev button code a `wl_pointer.button` carries. */
+/** Whether [`buttonOf`] has a name for an evdev button code: the five it knows follow each other. */
+fn isButton(code : i32) : bool {
+    return code >= BTN_LEFT && code <= BTN_EXTRA;
+}
+
+/** The mouse button an evdev button code names. */
 fn buttonOf(code : i32) : MouseButton {
     return match code {
         BTN_RIGHT => MouseButton::Right,
         BTN_MIDDLE => MouseButton::Middle,
+        BTN_SIDE => MouseButton::X1,
+        BTN_EXTRA => MouseButton::X2,
         _ => MouseButton::Left,
     };
 }

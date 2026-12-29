@@ -1,0 +1,26 @@
+// button_check — the buttons a two-button test machine has not got.
+//
+// The codes are given to `emitButton` as a compositor would send them, with a queue of their
+// own, so nothing reaches the program that asks.
+
+use crate::core::event::{Event, EventKind, EventQueue};
+use crate::core::mouse::{MouseButton, MouseState};
+use crate::video::wayland::wl_input::{BTN_EXTRA, BTN_SIDE, KEY_PRESSED, emitButton};
+
+/** `BTN_TASK`: a button the library has no name for. */
+const UNNAMED : i32 = 279;
+
+/** Press the button of evdev `code`; the event that came of it, `EventKind::None` for none. */
+fn press(code : i32) : Event {
+    let queue = new EventQueue();
+    let mouse = new MouseState();
+    emitButton(KEY_PRESSED, code, 0, mut queue, mut mouse);
+    return queue.next();
+}
+
+/** Whether both side buttons are themselves, and one without a name is not another. */
+pub(crate) fn buttonsHold() : bool {
+    return press(BTN_SIDE).button == MouseButton::X1
+        && press(BTN_EXTRA).button == MouseButton::X2
+        && press(UNNAMED).kind == EventKind::None;
+}
