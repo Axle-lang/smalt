@@ -1,0 +1,170 @@
+// mesh_copies — geometry on its way to memory only the GPU reaches.
+//
+// A mesh the CPU cannot write in place is written into a staging buffer, and copied from there
+// by the next frame's own commands, ahead of its first pass: however many meshes a program
+// remakes between two frames, they cost one barrier and no submission of their own.
+//
+// A program that loads a world without drawing would hold all of it twice until its first
+// frame. So past `COPIES_BYTES_MOST` bytes, or `COPIES_MOST` meshes, those waiting are sent by
+// themselves (`flush`).
+//
+// A mesh released or replaced before its copy was recorded must be forgotten first (`forget`):
+// its buffers are then free as soon as the frames before are over, and nothing may name them.
+
+use crate::gpu::device::device_core::DeviceCore;
+use crate::gpu::device::upload_lane::UploadLane;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, VkMem};
+use crate::kernel::growing::longerArray;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_ACCESS_INDEX_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_SUCCESS
+};
+use crate::sys::vk::vk_types::VkBufferCopy;
+
+/** Meshes that wait for a frame at once. */
+const COPIES_MOST : i64 = 1024;
+
+/** Bytes that wait for a frame at once, but for a mesh that is larger by itself. */
+const COPIES_BYTES_MOST : i64 = 67108864;
+
+/** One mesh to copy: its vertices are at the start of `staging`, and its indices follow. */
+pub(crate) struct MeshCopy {
+    pub staging     : GpuBuffer;
+    pub vertices    : i64;
+    pub vertexBytes : i64;
+    pub indices     : i64;
+    pub indexBytes  : i64;
+}
+
+/** The copies waiting for a frame. */
+pub(crate) class MeshCopies {
+    waiting : MeshCopy[];
+    count   : i64 = 0;
+    bytes   : i64 = 0;
+
+    /** The region of the copy being recorded: the driver reads it by address. */
+    region : VkBufferCopy[];
+
+    lane : UploadLane = new UploadLane();
+
+    /** Nothing waiting. */
+    constructor() {
+        self.waiting = new MeshCopy[0];
+        self.region = new VkBufferCopy[1];
+    }
+
+    /** Whether nothing waits. */
+    pub(crate) fn isEmpty(self) : bool {
+        return self.count == 0;
+    }
+
+    /** Whether no more should wait before those that do are sent. */
+    pub(crate) fn isCrowded(self) : bool {
+        return self.count >= COPIES_MOST || self.bytes >= COPIES_BYTES_MOST;
+    }
+
+    /** Have the next frame make `copy`, whose staging buffer is let go afterwards. */
+    pub(crate) fn add(mut self, copy : MeshCopy) : void {
+        if (self.count == self.waiting.length) {
+            self.waiting = longerArray<MeshCopy>(self.waiting, self.count);
+        }
+        self.waiting[self.count] = copy;
+        self.count += 1;
+        self.bytes += copy.vertexBytes + copy.indexBytes;
+    }
+
+    /** Forget the copy into the vertex buffer `vertices`, if it waits: its mesh is going away. */
+    pub(crate) fn forget(mut self, ctx : VkContext, mut heap : GpuHeap, vertices : i64) : void {
+        for (i of 0..self.count) {
+            let copy : MeshCopy = self.waiting[i];
+            if (copy.vertices == vertices) {
+                VkMem::destroyBuffer(ctx, mut heap, copy.staging);
+                self.bytes -= copy.vertexBytes + copy.indexBytes;
+                self.count -= 1;
+                self.waiting[i] = self.waiting[self.count];
+                return;
+            }
+        }
+    }
+
+    /**
+     * Record every waiting copy into `cb`, and what makes the draws after it wait. They go on
+     * waiting until `settle`: commands that are never sent have copied nothing.
+     */
+    pub(crate) fn record(mut self, mut core : DeviceCore, cb : i64) : void {
+        if (self.count == 0) {
+            return;
+        }
+        for (i of 0..self.count) {
+            let copy : MeshCopy = self.waiting[i];
+            let from : i64 = copy.staging.buffer;
+            self.copyPart(core, cb, from, 0, copy.vertices, copy.vertexBytes);
+            self.copyPart(core, cb, from, copy.vertexBytes, copy.indices, copy.indexBytes);
+        }
+        core.cmd.memoryBarrier(
+            core.vulkan.ctx,
+            cb,
+            VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_VERTEX_INPUT_BIT
+        );
+    }
+
+    /** Record the copy of `bytes` bytes of `from`, at byte `at`, to the start of `to`. */
+    pub(file) fn copyPart(
+        mut self,
+        core : DeviceCore,
+        cb : i64,
+        from : i64,
+        at : i64,
+        to : i64,
+        bytes : i64
+    ) : void {
+        self.region[0] = VkBufferCopy { srcOffset: at, dstOffset: 0, size: bytes };
+        core.vulkan.compute.cmdCopyBuffer(cb, from, to, 1, VkAddr::bufferCopy(self.region));
+    }
+
+    /** The recorded copies left with the last submission: what they read goes once it is over. */
+    pub(crate) fn settle(mut self, mut core : DeviceCore) : void {
+        if (self.count == 0) {
+            return;
+        }
+        core.makeRoom(self.count as i32);
+        for (i of 0..self.count) {
+            core.grave.buryBuffer(self.waiting[i].staging, core.subs.next());
+        }
+        self.count = 0;
+        self.bytes = 0;
+    }
+
+    /** Send the waiting copies now, by themselves; the `VkResult` of what failed, if any. */
+    pub(crate) fn flush(mut self, mut core : DeviceCore) : i32 {
+        if (self.count == 0) {
+            return VK_SUCCESS;
+        }
+        if (!self.lane.makeWay(mut core, self.bytes)) {
+            return self.lane.lastError;
+        }
+        let cb : i64 = self.lane.commands(core);
+        if (cb != 0) {
+            self.record(mut core, cb);
+            if (self.lane.send(mut core, GpuBuffer::none())) {
+                self.settle(mut core);
+            }
+        }
+        return self.lane.lastError;
+    }
+
+    /** Destroy the staging buffers that still wait. Only after the device has gone idle. */
+    pub(crate) fn release(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
+        for (i of 0..self.count) {
+            VkMem::destroyBuffer(ctx, mut heap, self.waiting[i].staging);
+        }
+        self.count = 0;
+        self.bytes = 0;
+    }
+}

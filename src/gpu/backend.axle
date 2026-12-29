@@ -85,6 +85,13 @@ pub struct RendererDesc {
     pub compressedTextures : bool = true;
 
     /**
+     * Write meshes straight into the GPU's own memory, when the CPU can reach it (an integrated
+     * GPU, a resizable BAR). False sends them through a staging buffer, as is done on a device
+     * without such memory — a way to test that path.
+     */
+    pub mappedMeshes : bool = true;
+
+    /**
      * Samples per pixel for the 3-D scene (multisample anti-aliasing): 1 is off (the
      * default), 2, 4 or 8 ask for that many, and the GPU backend takes the largest count the
      * device supports that does not exceed the request (`Renderer::sampleCount` says what

@@ -8,7 +8,8 @@
 //   * a quad in the middle is drawn with a mesh shader that reads what the built-in
 //     stages leave alone: the draw's `user` vector, the layer word's upper bits and the
 //     normal's fourth byte (`MeshBuilder::vertexRaw`), and a texture uploaded just before the
-//     frame, which its vertex stage samples;
+//     frame, which its vertex stage samples. It is remade every frame, twice, and another mesh
+//     is uploaded and released at once: only the last one asked for may show;
 //   * two passes run over the frame: the first inverts it, the second keeps the inverted
 //     colour where the scene drew (depth below 1) and the scene's own colour where only
 //     the background is — reading the previous pass, the kept colour and the depth.
@@ -17,14 +18,18 @@
 // colour inverted. Exit code: the number of pixels that were not; 0 is green. On a
 // machine with no GPU it says so and exits 0 — the CPU fallback runs no SPIR-V.
 //
+// `--staged` sends the meshes through staging buffers even where the CPU can write the GPU's
+// memory (`RendererDesc.mappedMeshes`).
+//
 // Shaders: `shaders/`, compiled into `src/shaders.axle` by `build_shaders.sh`.
 
 use std::sys::process::{argc, argAt};
 use calx::{Mat4d, Vec2d, Vec3d, Vec4d};
 use smalt::{
     Platform, PlatformError, Clock, Events, Renderer, RendererDesc, Backend, Scene, MeshBuilder,
-    Image, SamplerDesc, Material, ShaderDesc, ShaderKind, ShaderHandle,
-    FramePixels, Bmp, RawVertex};
+    MeshHandle, Image, SamplerDesc, Material, ShaderDesc, ShaderKind, ShaderHandle, FramePixels,
+    Bmp, RawVertex
+};
 
 use crate::shaders::Shaders;
 
@@ -83,6 +88,7 @@ fn rendererDesc() : RendererDesc {
         backend: backend,
         softwareVulkan: cpuVulkan,
         validation: hasFlag("--validate"),
+        mappedMeshes: !hasFlag("--staged"),
     };
 }
 
@@ -112,15 +118,26 @@ fn corner(x : f64, y : f64) : RawVertex {
     };
 }
 
-/** The quad in the middle of the frame. */
-fn quad() : MeshBuilder {
+/** A quad around the middle of the frame, whose sides are `2 * half`. */
+fn quad(half : f64) : MeshBuilder {
     let b = new MeshBuilder(4, 6);
-    let a = b.vertexRaw(corner(-0.5, -0.5));
-    let c = b.vertexRaw(corner(0.5, -0.5));
-    let d = b.vertexRaw(corner(0.5, 0.5));
-    let e = b.vertexRaw(corner(-0.5, 0.5));
+    let a = b.vertexRaw(corner(-half, -half));
+    let c = b.vertexRaw(corner(half, -half));
+    let d = b.vertexRaw(corner(half, half));
+    let e = b.vertexRaw(corner(-half, half));
     b.quad(a, c, d, e);
     return b;
+}
+
+/**
+ * Remake `mesh`, wrong and then right, and upload another that is released at once: what of
+ * this never reaches a frame must leave no trace in one. Whether all of it was taken.
+ */
+fn remake(mut gfx : Renderer, mesh : MeshHandle) : bool {
+    let brief = gfx.uploadMesh(quad(1.0));
+    let taken : bool = !brief.isNone();
+    gfx.releaseMesh(brief);
+    return taken && gfx.updateMesh(mesh, quad(1.0)) && gfx.updateMesh(mesh, quad(0.5));
 }
 
 /** Whether channel `got` is within `SLACK` of `want`. */
@@ -208,7 +225,7 @@ fn run() : i32 ! PlatformError {
         nearest: true,
         mipmaps: false,
     });
-    let mesh = gfx.uploadMesh(quad());
+    let mesh = gfx.uploadMesh(quad(0.5));
     var flat = Material::baked();
     flat.cullBackface = false;
 
@@ -221,6 +238,10 @@ fn run() : i32 ! PlatformError {
     for (n of 0..FRAMES) {
         events.pump(mut win, mut clock);
         gfx.updateTexture(backTex, solid2(backColor(n)));
+        if (!remake(mut gfx, mesh)) {
+            println("gpu_shaders: a mesh was refused at frame ${n}");
+            fails += 1;
+        }
         scene.reset();
         scene.useShader(tint);
         scene.setDrawUser(Vec4d::make(QUAD_R, QUAD_G, QUAD_B, 1.0));

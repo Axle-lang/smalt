@@ -58,6 +58,9 @@ pub(crate) enum MemUse as i8 {
     /** Written and read by the GPU only: device-local, not mapped. */
     Device = 0,
 
+    /** Written by the CPU, read by the GPU often: mapped and device-local, or none at all. */
+    Direct = 4,
+
     /** Written by the CPU, read by the GPU every frame: mapped, device-local if it can be. */
     Stream = 1,
 
@@ -216,7 +219,7 @@ pub(crate) class VkMem {
         if (first >= 0) {
             alloc = heap.alloc(ctx, first, 1, need, align);
         }
-        if (!alloc.isNone() || kind == MemUse::Device) {
+        if (!alloc.isNone() || kind == MemUse::Device || kind == MemUse::Direct) {
             return alloc;
         }
         // The kind it prefers is missing or exhausted: any mapped coherent memory will do.
@@ -229,7 +232,7 @@ pub(crate) class VkMem {
 
     /** The memory type in `bits` a buffer of `kind` prefers, or -1. */
     pub(file) static fn firstType(heap : GpuHeap, kind : MemUse, bits : i32) : i32 {
-        if (kind == MemUse::Stream) {
+        if (kind == MemUse::Stream || kind == MemUse::Direct) {
             return heap.pick(bits, VKM_MAPPED | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
         }
         if (kind == MemUse::Staging) {

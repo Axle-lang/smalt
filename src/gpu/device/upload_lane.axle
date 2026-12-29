@@ -41,7 +41,7 @@ pub(crate) class UploadLane {
     /** The command buffer being sent: the driver reads it by address. */
     sending : i64[];
 
-    /** The `VkResult` of the last step that failed, `VK_SUCCESS` when none has since `begin`. */
+    /** The `VkResult` of the last step that failed, `VK_SUCCESS` when none has since `makeWay`. */
     pub(crate) lastError : i32 = 0;
 
     /** Nothing sent. */
@@ -52,12 +52,10 @@ pub(crate) class UploadLane {
 
     /** A mapped buffer of `bytes` bytes to copy from; none, with why in `lastError` if known. */
     pub(crate) fn begin(mut self, mut core : DeviceCore, bytes : i64) : GpuBuffer {
-        self.lastError = VK_SUCCESS;
         if (!self.makeWay(mut core, bytes)) {
             return GpuBuffer::none();
         }
         let ctx = core.vulkan.ctx;
-        core.grave.sweep(ctx, mut core.heap, core.subs.completed);
         let staging : GpuBuffer = VkMem::makeBuffer(
             ctx,
             mut core.heap,
@@ -69,12 +67,15 @@ pub(crate) class UploadLane {
             VkMem::destroyBuffer(ctx, mut core.heap, staging);
             return GpuBuffer::none();
         }
-        self.slots[self.turn].bytes = bytes;
         return staging;
     }
 
-    /** Wait until the next slot is free and `bytes` more may be on their way; whether they may. */
-    pub(file) fn makeWay(mut self, mut core : DeviceCore, bytes : i64) : bool {
+    /**
+     * Wait until an upload of `bytes` bytes may be on its way, and count it; whether it may.
+     * What the uploads that are over read is given back, as no frame may come to do it.
+     */
+    pub(crate) fn makeWay(mut self, mut core : DeviceCore, bytes : i64) : bool {
+        self.lastError = VK_SUCCESS;
         var ok : bool = self.note(core.subs.poll(core.vulkan.ctx));
         for (i of 0..LANE_SLOTS) {
             let oldest : LaneSlot = self.slots[(self.turn + i) % LANE_SLOTS];
@@ -83,6 +84,8 @@ pub(crate) class UploadLane {
                 ok = self.note(core.subs.wait(core.vulkan.ctx, oldest.serial, forever));
             }
         }
+        self.slots[self.turn].bytes = bytes;
+        core.grave.sweep(core.vulkan.ctx, mut core.heap, core.subs.completed);
         return ok;
     }
 
@@ -102,7 +105,7 @@ pub(crate) class UploadLane {
         return bytes;
     }
 
-    /** The commands of the upload `begin` made way for, recording; 0 on failure. */
+    /** The commands of the upload way was made for, recording; 0 on failure. */
     pub(crate) fn commands(mut self, core : DeviceCore) : i64 {
         let ctx = core.vulkan.ctx;
         if (self.slots[self.turn].commands == 0 && core.cmd.allocate(ctx, 1, ctx.scratch)) {
@@ -115,7 +118,7 @@ pub(crate) class UploadLane {
         return cb;
     }
 
-    /** Send the commands, which read `staging`; whether they left. `staging` is let go then. */
+    /** Send the commands; whether they left. `staging`, which they read, is then let go, if any. */
     pub(crate) fn send(mut self, mut core : DeviceCore, staging : GpuBuffer) : bool {
         let ctx = core.vulkan.ctx;
         self.sending[0] = self.slots[self.turn].commands;
