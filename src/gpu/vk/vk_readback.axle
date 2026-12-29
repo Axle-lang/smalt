@@ -19,17 +19,17 @@
 //                                              the host by itself)
 
 use crate::gpu::backend::FramePixels;
+use crate::gpu::device::image_move::{ImageMove, ImageUse};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::kernel::mem::Mem;
 use crate::sys::vk::vk_const::{
-    VK_ACCESS_HOST_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-    VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM,
-    VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
+    VK_ACCESS_HOST_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB,
+    VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
 };
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{VkBufferImageCopy, VkExtent3D, VkImageSubresourceLayers, VkOffset3D};
@@ -120,21 +120,11 @@ pub(crate) class VkReadback {
             self.bufferBytes = bytes;
         }
         let color : i32 = VK_IMAGE_ASPECT_COLOR_BIT;
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            color,
-            0,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            0,
-            VK_ACCESS_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT
-        );
+        cmd.imageBarrier(ctx, cb, ImageMove {
+            image: image,
+            from: ImageUse::drawnForWindow(),
+            to: ImageUse::copiedFrom(),
+        });
         self.copyArr[0] = VkBufferImageCopy {
             bufferOffset: 0,
             bufferRowLength: 0,
@@ -156,21 +146,11 @@ pub(crate) class VkReadback {
             1,
             VkAddr::bufferImageCopy(self.copyArr)
         );
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            color,
-            0,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_ACCESS_TRANSFER_READ_BIT,
-            0,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
-        );
+        cmd.imageBarrier(ctx, cb, ImageMove {
+            image: image,
+            from: ImageUse::copiedFrom(),
+            to: ImageUse::shown(),
+        });
         cmd.memoryBarrier(
             ctx,
             cb,

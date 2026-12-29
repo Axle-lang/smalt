@@ -19,18 +19,20 @@
 // is a pipeline barrier naming the stages that must finish and the ones that must wait,
 // and getting any of the four masks wrong is the kind of bug that works on the machine it
 // was written on. `imageBarrier` is the one place the record is filled; the callers say
-// the transition and the masks.
+// what the image was used for and what it is about to be (`image_move`).
 //
 // The one-element array a barrier is passed through is kept for the pool's life, so a
 // per-frame barrier allocates nothing.
 
+use crate::gpu::device::image_move::ImageMove;
 use crate::gpu::device::vk_context::{CTX_SCRATCH_CMD, VkContext};
 use crate::gpu::device::vk_error::VkErr;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
     VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, VK_QUEUE_FAMILY_IGNORED, VK_SUCCESS
+    VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_QUEUE_FAMILY_IGNORED, VK_SUCCESS
 };
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
@@ -155,46 +157,28 @@ pub(crate) class VkCmd {
         return result;
     }
 
-    /**
-     * Record a layout transition of `mips` levels from `baseMip` and `layers` layers of
-     * a colour or depth image, with the stage and access masks that make it safe.
-     */
-    pub(crate) fn imageBarrier(
-        mut self,
-        ctx : VkContext,
-        cb : i64,
-        image : i64,
-        aspect : i32,
-        baseMip : i32,
-        mips : i32,
-        layers : i32,
-        oldLayout : i32,
-        newLayout : i32,
-        srcAccess : i32,
-        dstAccess : i32,
-        srcStage : i32,
-        dstStage : i32
-    ) : void {
+    /** Record `move`: what it waits for, and the layout its image is in afterwards. */
+    pub(crate) fn imageBarrier(mut self, ctx : VkContext, cb : i64, move : ImageMove) : void {
         var b : VkImageMemoryBarrier = VkInit::imageMemoryBarrier();
-        b.srcAccessMask = srcAccess;
-        b.dstAccessMask = dstAccess;
-        b.oldLayout = oldLayout;
-        b.newLayout = newLayout;
+        b.srcAccessMask = move.from.writes;
+        b.dstAccessMask = move.to.reads | move.to.writes;
+        b.oldLayout = move.from.layout;
+        b.newLayout = move.to.layout;
         b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = image;
+        b.image = move.image;
         b.subresourceRange = VkImageSubresourceRange {
-            aspectMask: aspect,
-            baseMipLevel: baseMip,
-            levelCount: mips,
+            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            baseMipLevel: 0,
+            levelCount: move.mips,
             baseArrayLayer: 0,
-            layerCount: layers,
+            layerCount: move.layers,
         };
         self.change[0] = b;
         ctx.table.cmdPipelineBarrier(
             cb,
-            srcStage,
-            dstStage,
+            move.from.stage,
+            move.to.stage,
             0,
             0,
             Raw::nil(),

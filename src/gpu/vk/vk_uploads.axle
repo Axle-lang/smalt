@@ -16,6 +16,7 @@
 // An update to a texture that is updated again before the next frame replaces it.
 
 use crate::gpu::image::Image;
+use crate::gpu::device::image_move::{ImageMove, ImageUse};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::vk::vk_frame::FRAMES_IN_FLIGHT;
@@ -24,10 +25,8 @@ use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::gpu::vk::vk_textures::VkTextures;
 use crate::kernel::mem::Mem;
 use crate::sys::vk::vk_const::{
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
 };
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{VkBufferImageCopy, VkExtent3D, VkImageSubresourceLayers, VkOffset3D};
@@ -182,21 +181,12 @@ pub(crate) class VkUploads {
             let k : i64 = i as i64;
             let image : i64 = textures.imageOf(self.slots[k]);
             if (image != 0) {
-                cmd.imageBarrier(
-                    ctx,
-                    cb,
-                    image,
-                    color,
-                    0,
-                    1,
-                    self.layers[k],
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    0,
-                    VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT
-                );
+                cmd.imageBarrier(ctx, cb, ImageMove {
+                    image: image,
+                    layers: self.layers[k],
+                    from: ImageUse::sampled(),
+                    to: ImageUse::copiedTo(),
+                });
                 self.copyArr[0] = VkBufferImageCopy {
                     bufferOffset: self.offsets[k],
                     bufferRowLength: 0,
@@ -222,21 +212,12 @@ pub(crate) class VkUploads {
                     1,
                     VkAddr::bufferImageCopy(self.copyArr)
                 );
-                cmd.imageBarrier(
-                    ctx,
-                    cb,
-                    image,
-                    color,
-                    0,
-                    1,
-                    self.layers[k],
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_ACCESS_SHADER_READ_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                );
+                cmd.imageBarrier(ctx, cb, ImageMove {
+                    image: image,
+                    layers: self.layers[k],
+                    from: ImageUse::copiedTo(),
+                    to: ImageUse::sampled(),
+                });
             }
         }
         self.count = 0;

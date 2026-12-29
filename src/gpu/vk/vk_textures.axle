@@ -55,6 +55,7 @@
 
 use crate::gpu::bc_image::{BcFormat, BcImage};
 use crate::gpu::image::{Image, SamplerDesc};
+use crate::gpu::device::image_move::{ImageMove, ImageUse};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
 use crate::gpu::device::vk_error::VkErr;
@@ -65,16 +66,14 @@ use crate::gpu::vk::vk_pipelines::VkPipelines;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_FORMAT_BC1_RGBA_SRGB_BLOCK,
-    VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_SRGB_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK,
-    VK_FORMAT_BC3_SRGB_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
-    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_FILTER_LINEAR,
-    VK_FILTER_NEAREST, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_FORMAT_BC1_RGBA_SRGB_BLOCK, VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_SRGB_BLOCK,
+    VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK,
+    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
+    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-    VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_SUCCESS, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
+    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+    VK_SUCCESS, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
     VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST
 };
 use crate::sys::vk::vk_addr::VkAddr;
@@ -254,21 +253,13 @@ pub(crate) class VkTextures {
         mips : i32,
         layers : i32
     ) : void {
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            VK_IMAGE_ASPECT_COLOR_BIT,
-            0,
-            mips,
-            layers,
-            VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            0,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT
-        );
+        cmd.imageBarrier(ctx, cb, ImageMove {
+            image: image,
+            mips: mips,
+            layers: layers,
+            from: ImageUse::unused(),
+            to: ImageUse::copiedTo(),
+        });
     }
 
     /** Barrier: the copies into `image` finish before any fragment shader samples it. */
@@ -281,21 +272,13 @@ pub(crate) class VkTextures {
         mips : i32,
         layers : i32
     ) : void {
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            VK_IMAGE_ASPECT_COLOR_BIT,
-            0,
-            mips,
-            layers,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-        );
+        cmd.imageBarrier(ctx, cb, ImageMove {
+            image: image,
+            mips: mips,
+            layers: layers,
+            from: ImageUse::copiedTo(),
+            to: ImageUse::sampled(),
+        });
     }
 
     /**

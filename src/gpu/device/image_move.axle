@@ -1,0 +1,90 @@
+// image_move — a colour image going from one use to the next.
+//
+// The renderer moves its own images by hand: it knows what each was used for and what comes
+// next, and says so with the uses named here. The images a program makes on a `GpuDevice` are
+// `barrier_plan`'s, which works the same thing out by itself.
+
+use crate::sys::vk::vk_const::{
+    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT
+};
+
+/** What an image is used for: its layout then, the stage that uses it, and how. */
+pub(crate) struct ImageUse {
+    /** The `VkImageLayout`. */
+    pub layout : i32;
+
+    /** The `VkPipelineStageFlags`. */
+    pub stage : i32;
+
+    /** The `VkAccessFlags` it is read and written with. */
+    pub reads  : i32 = 0;
+    pub writes : i32 = 0;
+
+    /** Nothing yet: it holds nothing worth keeping. */
+    pub(crate) static fn unused() : ImageUse {
+        return ImageUse {
+            layout: VK_IMAGE_LAYOUT_UNDEFINED,
+            stage: VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        };
+    }
+
+    /** Sampled by fragment shaders. */
+    pub(crate) static fn sampled() : ImageUse {
+        return ImageUse {
+            layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            stage: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            reads: VK_ACCESS_SHADER_READ_BIT,
+        };
+    }
+
+    /** Copied into. */
+    pub(crate) static fn copiedTo() : ImageUse {
+        return ImageUse {
+            layout: VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            stage: VK_PIPELINE_STAGE_TRANSFER_BIT,
+            writes: VK_ACCESS_TRANSFER_WRITE_BIT,
+        };
+    }
+
+    /** Copied from. */
+    pub(crate) static fn copiedFrom() : ImageUse {
+        return ImageUse {
+            layout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            stage: VK_PIPELINE_STAGE_TRANSFER_BIT,
+            reads: VK_ACCESS_TRANSFER_READ_BIT,
+        };
+    }
+
+    /** A window's image just drawn: the pass that drew it is what a copy waits for. */
+    pub(crate) static fn drawnForWindow() : ImageUse {
+        return ImageUse {
+            layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            stage: VK_PIPELINE_STAGE_TRANSFER_BIT,
+        };
+    }
+
+    /** Shown in a window. A semaphore does the waiting, so no stage has to. */
+    pub(crate) static fn shown() : ImageUse {
+        return ImageUse {
+            layout: VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+            stage: VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        };
+    }
+}
+
+/** An image and its two uses. */
+pub(crate) struct ImageMove {
+    /** The `VkImage`, and how much of it from the first level and layer. */
+    pub image  : i64;
+    pub mips   : i32 = 1;
+    pub layers : i32 = 1;
+
+    /** The use that is over, and the one that begins. */
+    pub from : ImageUse;
+    pub to   : ImageUse;
+}

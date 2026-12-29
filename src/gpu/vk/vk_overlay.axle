@@ -31,6 +31,7 @@
 
 use crate::gpu::backend::OverlayView;
 use crate::gpu::image::SamplerDesc;
+use crate::gpu::device::image_move::{ImageMove, ImageUse};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::vk::vk_frame::FRAMES_IN_FLIGHT;
@@ -41,10 +42,8 @@ use crate::gpu::vk::vk_textures::VkTextures;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_BIND_POINT_GRAPHICS,
-    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_BIND_POINT_GRAPHICS
 };
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
@@ -177,21 +176,11 @@ pub(crate) class VkOverlay {
     ) : void {
         let image : i64 = textures.imageOf(self.slot);
         let color : i32 = VK_IMAGE_ASPECT_COLOR_BIT;
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            color,
-            0,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            0,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT
-        );
+        cmd.imageBarrier(ctx, cb, ImageMove {
+            image: image,
+            from: ImageUse::sampled(),
+            to: ImageUse::copiedTo(),
+        });
         // The buffer holds the whole layer row by row; only what fits the texture is copied.
         self.copyArr[0] = VkBufferImageCopy {
             bufferOffset: 0,
@@ -218,21 +207,11 @@ pub(crate) class VkOverlay {
             1,
             VkAddr::bufferImageCopy(self.copyArr)
         );
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            color,
-            0,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-        );
+        cmd.imageBarrier(ctx, cb, ImageMove {
+            image: image,
+            from: ImageUse::copiedTo(),
+            to: ImageUse::sampled(),
+        });
     }
 
     /**

@@ -227,7 +227,7 @@ a frame read back and checked.
  │   present/  vk_surface · vk_surface_query · vk_swapchain · vk_semaphore_rest         │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
- │             vk_mem · vk_heap · heap_ranges · heap_check                              │
+ │             vk_mem · vk_heap · heap_ranges · heap_check · image_move                 │
  │             pass_builder · pipeline_builder                                          │
  │             and what `GpuDevice` adds, in COMPUTE.md                                 │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
