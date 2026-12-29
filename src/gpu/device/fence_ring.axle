@@ -1,0 +1,143 @@
+// fence_ring — the fences that say which submissions are over, used in turn.
+//
+// A submission has slot `serial % SIZE`, so that its fence is found by arithmetic. A fence is
+// reset immediately before the submission that signals it, never earlier: work given up on
+// before it was sent leaves no fence that nothing will ever signal.
+//
+// # Lending
+//
+// Everything here is done under the device's lock, but for one thing: a thread that waits for
+// long must let the others work meanwhile. It is lent the fence under the lock, waits for it
+// without, and gives it back. Vulkan lets any number of threads wait for a fence, but not reset or
+// destroy one that is waited for, so those two take back what was lent first. The work is over
+// by then, which wakes whoever still waits: it is never long.
+
+use std::concurrent::Semaphore;
+
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::VK_SUCCESS;
+use crate::sys::vk::vk_types::VkInit;
+
+/** The fences of one queue. */
+pub(crate) class FenceRing {
+    /** Slots, which is submissions that can be unfinished at once. */
+    pub static SIZE : i64 = 64;
+
+    /** The fences, `SIZE` handles that Vulkan reads in place; 0 until a slot is first used. */
+    fences : i64;
+
+    /** Whether slot `i`'s fence was handed to a submission since it was last reset. */
+    spent : bool[];
+
+    /** How many times slot `i`'s fence was lent since it was last taken back. */
+    lent : i32[];
+
+    /** One permit for each time slot `i`'s fence was given back. */
+    returned : Semaphore[];
+
+    /** No fence yet. */
+    constructor() {
+        self.fences = Mem::takeZeroed(FenceRing::SIZE * 8);
+        self.spent = new bool[FenceRing::SIZE];
+        self.lent = new i32[FenceRing::SIZE];
+        self.returned = new Semaphore[FenceRing::SIZE];
+        for (i of 0..FenceRing::SIZE) {
+            self.spent[i] = false;
+            self.lent[i] = 0;
+            self.returned[i] = new Semaphore(0);
+        }
+    }
+
+    /** Whether it can be used: false when there was no memory for the handles. */
+    pub(crate) fn isReady(self) : bool {
+        return self.fences != 0;
+    }
+
+    /** The slot of submission `serial`. */
+    pub(crate) static fn slotOf(serial : i64) : i64 {
+        return serial % FenceRing::SIZE;
+    }
+
+    /** `VkFence` of slot `slot`. */
+    pub(crate) fn at(self, slot : i64) : i64 {
+        return Mem::qwordOf(self.fences, slot);
+    }
+
+    /** Make slot `slot`'s fence unsignalled: create it, or reset it if it was used. */
+    pub(crate) fn prepare(mut self, ctx : VkContext, slot : i64) : i32 {
+        if (self.at(slot) == 0) {
+            return self.create(ctx, slot);
+        }
+        if (!self.spent[slot]) {
+            return VK_SUCCESS;
+        }
+        self.takeBack(slot);
+        let r : i32 = ctx.table.resetFences(ctx.device, 1, self.address(slot));
+        if (VkErr::ok(r)) {
+            self.spent[slot] = false;
+        }
+        return r;
+    }
+
+    /** Slot `slot`'s fence went with a submission, which will signal it. */
+    pub(crate) fn spend(mut self, slot : i64) : void {
+        self.spent[slot] = true;
+    }
+
+    /** Wait for slot `slot`'s fence, `ns` nanoseconds at most: under the lock, or on loan. */
+    pub(crate) fn wait(self, ctx : VkContext, slot : i64, ns : i64) : i32 {
+        return ctx.table.waitForFences(ctx.device, 1, self.address(slot), 1, ns);
+    }
+
+    /** Lend slot `slot`'s fence: until `giveBack`, it can be waited for without the lock. */
+    pub(crate) fn lend(mut self, slot : i64) : void {
+        self.lent[slot] += 1;
+    }
+
+    /** Give slot `slot`'s fence back. The one call that does not want the lock. */
+    pub(crate) fn giveBack(self, slot : i64) : void {
+        self.returned[slot].release();
+    }
+
+    /** Wait until slot `slot`'s fence, which is signalled, was given back each time it was lent. */
+    pub(file) fn takeBack(mut self, slot : i64) : void {
+        while (self.lent[slot] > 0) {
+            try {
+                self.returned[slot].acquire();
+                self.lent[slot] -= 1;
+            } catch e : InterruptedException {
+                // Someone may still be waiting for the fence: there is no other safe answer.
+            }
+        }
+    }
+
+    /** Create slot `slot`'s fence, unsignalled. */
+    pub(file) fn create(self, ctx : VkContext, slot : i64) : i32 {
+        let info = VkInit::fenceCreateInfo();
+        let r : i32 = ctx.table.createFence(ctx.device, info, Raw::at(ctx.scratch));
+        if (VkErr::ok(r)) {
+            Mem::putQwordOf(self.fences, slot, Mem::qwordAt(ctx.scratch, 0));
+        }
+        return r;
+    }
+
+    /** Where slot `slot`'s handle is, for a call that takes an array of them. */
+    pub(file) fn address(self, slot : i64) : ptr {
+        return Raw::at(self.fences + slot * 8);
+    }
+
+    /** Destroy the fences: teardown, on an idle device. */
+    pub(crate) fn destroy(mut self, ctx : VkContext) : void {
+        for (i of 0..FenceRing::SIZE) {
+            if (self.at(i) != 0) {
+                self.takeBack(i);
+                ctx.table.destroyFence(ctx.device, self.at(i));
+            }
+        }
+        Mem::release(self.fences);
+        self.fences = 0;
+    }
+}
