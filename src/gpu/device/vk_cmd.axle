@@ -24,7 +24,7 @@
 // The one-element array a barrier is passed through is kept for the pool's life, so a
 // per-frame barrier allocates nothing.
 
-use crate::gpu::device::image_move::ImageMove;
+use crate::gpu::device::image_move::{ImageMove, ImageUse};
 use crate::gpu::device::vk_context::{CTX_SCRATCH_CMD, VkContext};
 use crate::gpu::device::vk_error::VkErr;
 use crate::kernel::mem::Mem;
@@ -32,12 +32,13 @@ use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
     VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_QUEUE_FAMILY_IGNORED, VK_SUCCESS
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_SUCCESS
 };
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_types::{
-    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPoolCreateInfo,
-    VkImageMemoryBarrier, VkImageSubresourceRange, VkInit, VkMemoryBarrier, VkSubmitInfo
+    VkBufferImageCopy, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
+    VkCommandPoolCreateInfo, VkExtent3D, VkImageMemoryBarrier, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkInit, VkMemoryBarrier, VkOffset3D, VkSubmitInfo
 };
 
 /** The command pool and the helpers that record into it. */
@@ -187,6 +188,57 @@ pub(crate) class VkCmd {
             1,
             VkAddr::imageMemoryBarrier(self.change)
         );
+    }
+
+    /** Level `mip` of `layers` layers, `w` by `h`, whose texels start at byte `at` of a buffer. */
+    pub(crate) static fn levelAt(
+        at : i64,
+        mip : i32,
+        layers : i32,
+        w : i32,
+        h : i32
+    ) : VkBufferImageCopy {
+        return VkBufferImageCopy {
+            bufferOffset: at,
+            bufferRowLength: 0,
+            bufferImageHeight: 0,
+            imageSubresource: VkImageSubresourceLayers {
+                aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                mipLevel: mip,
+                baseArrayLayer: 0,
+                layerCount: layers,
+            },
+            imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            imageExtent: VkExtent3D { width: w, height: h, depth: 1 },
+        };
+    }
+
+    /**
+     * Record the copy of `regions` of `buffer` into the image of `move`, between its two uses: it
+     * waits for the first, and the second waits for it.
+     */
+    pub(crate) fn fillImage(
+        mut self,
+        ctx : VkContext,
+        cb : i64,
+        buffer : i64,
+        regions : VkBufferImageCopy[],
+        move : ImageMove
+    ) : void {
+        var before : ImageMove = copy move;
+        before.to = ImageUse::copiedTo();
+        self.imageBarrier(ctx, cb, before);
+        ctx.table.cmdCopyBufferToImage(
+            cb,
+            buffer,
+            move.image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            regions.length as i32,
+            VkAddr::bufferImageCopy(regions)
+        );
+        var after : ImageMove = copy move;
+        after.from = ImageUse::copiedTo();
+        self.imageBarrier(ctx, cb, after);
     }
 
     /**

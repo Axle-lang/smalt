@@ -44,6 +44,7 @@ use crate::gpu::device::gpu_device::GpuDevice;
 use crate::gpu::device::gpu_error::{GpuError, GpuFault};
 use crate::gpu::device::gpu_handles::{ImageHandle, SamplerHandle};
 use crate::gpu::frame_pixels::FramePixels;
+use crate::gpu::free_slot::firstFree;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
@@ -138,32 +139,12 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
         self.device.resize(w, h);
     }
 
-    /** The first free mesh slot, or -1. */
-    pub(file) fn freeMeshSlot(self) : i32 {
-        for (i of 0..self.meshCap) {
-            if (self.meshLive[i as i64] == 0) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    /** The first free texture slot, or -1. */
-    pub(file) fn freeTextureSlot(self) : i32 {
-        for (i of 0..self.texCap) {
-            if (self.texLive[i as i64] == 0) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     /** Convert `mesh` to a CPU mesh and keep it. */
     pub(crate) fn createMesh(mut self, mesh : MeshBuilder) : i32 {
         if (mesh.isEmpty()) {
             return -1;
         }
-        let slot : i32 = self.freeMeshSlot();
+        let slot : i32 = firstFree(self.meshLive);
         if (slot < 0) {
             return -1;
         }
@@ -194,7 +175,7 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
 
     /** Keep layer 0 of `image` as a CPU texture; the sampler choices do not apply. */
     pub(crate) fn createTexture(mut self, image : Image, sampler : SamplerDesc) : i32 {
-        let slot : i32 = self.freeTextureSlot();
+        let slot : i32 = firstFree(self.texLive);
         if (slot < 0) {
             return -1;
         }
@@ -218,7 +199,7 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
      */
     pub(crate) fn createCompressedTexture(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
         self.problem = "";
-        let slot : i32 = self.freeTextureSlot();
+        let slot : i32 = firstFree(self.texLive);
         if (slot < 0) {
             self.problem = "no free texture slot";
             return -1;

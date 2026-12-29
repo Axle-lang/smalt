@@ -1,0 +1,100 @@
+// texture_shape — what a texture is on the GPU, and where a buffer of its texels has each level.
+
+use crate::gpu::bc_image::{BcFormat, BcImage};
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::image::{Image, SamplerDesc};
+use crate::sys::vk::vk_const::{
+    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_BC1_RGBA_SRGB_BLOCK,
+    VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_SRGB_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK,
+    VK_FORMAT_BC3_SRGB_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK
+};
+use crate::sys::vk::vk_types::VkBufferImageCopy;
+
+/** The format, the size and the levels of a texture. */
+pub(crate) struct TextureShape {
+    /** The `VkFormat`. */
+    pub format : i32;
+
+    pub width  : i32;
+    pub height : i32;
+    pub layers : i32;
+    pub mips   : i32;
+
+    /** Whether its texels are in compressed blocks, which an update in place cannot rewrite. */
+    pub packed : bool = false;
+
+    /** `img`, with the whole chain of levels when `desc` wants one. */
+    pub(crate) static fn ofImage(img : Image, desc : SamplerDesc) : TextureShape {
+        return TextureShape {
+            format: desc.srgb ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM,
+            width: img.width(),
+            height: img.height(),
+            layers: img.layerCount(),
+            mips: desc.mipmaps ? Image::mipLevels(img.width(), img.height()) : 1,
+        };
+    }
+
+    /** `img`, with the levels it holds when `desc` wants them, and the first alone otherwise. */
+    pub(crate) static fn ofBlocks(img : BcImage, desc : SamplerDesc) : TextureShape {
+        return TextureShape {
+            format: TextureShape::bcFormat(img.format(), desc.srgb),
+            width: img.width(),
+            height: img.height(),
+            layers: img.layerCount(),
+            mips: desc.mipmaps ? img.levelCount() : 1,
+            packed: true,
+        };
+    }
+
+    /** The Vulkan format of a block-compressed texture: the UNORM one or, with `srgb`, the sRGB one. */
+    pub(crate) static fn bcFormat(format : BcFormat, srgb : bool) : i32 {
+        if (format == BcFormat::Bc1) {
+            return srgb ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        }
+        if (format == BcFormat::Bc2) {
+            return srgb ? VK_FORMAT_BC2_SRGB_BLOCK : VK_FORMAT_BC2_UNORM_BLOCK;
+        }
+        return srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+    }
+
+    /** Whether a device whose images have sides of `most` texels at most can hold it. */
+    pub(crate) fn fits(self, most : i32) : bool {
+        return self.width <= most && self.height <= most;
+    }
+
+    /** One region a level, for texels of four bytes: levels one after another, layers within. */
+    pub(crate) fn texelRegions(self) : VkBufferImageCopy[] {
+        let regions : VkBufferImageCopy[] = new VkBufferImageCopy[self.mips as i64];
+        var at : i64 = 0;
+        for (m of 0..self.mips) {
+            let region : VkBufferImageCopy = self.regionOf(m, at);
+            regions[m as i64] = region;
+            let texels : i64 = (region.imageExtent.width as i64)
+                * (region.imageExtent.height as i64);
+            at += texels * (self.layers as i64) * 4;
+        }
+        return regions;
+    }
+
+    /**
+     * One region a level, for the blocks of `img`, from where it keeps each level.
+     *
+     * A region's extent is the level's size in texels, not rounded up to blocks: a level of 2 x 2
+     * texels is copied as 2 x 2, which Vulkan takes where the extent reaches the level's edge. Its
+     * offset is a multiple of the block size and so of 4, as a copy needs.
+     */
+    pub(crate) fn blockRegions(self, img : BcImage) : VkBufferImageCopy[] {
+        let regions : VkBufferImageCopy[] = new VkBufferImageCopy[self.mips as i64];
+        for (m of 0..self.mips) {
+            regions[m as i64] = self.regionOf(m, img.levelOffset(m));
+        }
+        return regions;
+    }
+
+    /** All the layers of level `m`, from byte `at` of a buffer. */
+    pub(file) fn regionOf(self, m : i32, at : i64) : VkBufferImageCopy {
+        let w : i32 = Image::levelSide(self.width, m);
+        let h : i32 = Image::levelSide(self.height, m);
+        return VkCmd::levelAt(at, m, self.layers, w, h);
+    }
+}

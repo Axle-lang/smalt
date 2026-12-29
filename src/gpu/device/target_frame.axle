@@ -9,10 +9,7 @@ use crate::gpu::device::pass_builder::PASS_COLORS;
 use crate::gpu::device::pass_shape::{PLACE_DEPTH, PassShape};
 use crate::gpu::device::target_desc::{ColorTarget, TargetDesc};
 use crate::gpu::device::vk_context::VkContext;
-use crate::kernel::mem::Mem;
-use crate::kernel::raw::Raw;
-use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_types::{VkFramebufferCreateInfo, VkInit};
+use crate::gpu::device::vk_make::{VkMade, VkMake};
 
 /** What a render pass is begun with. */
 pub(crate) struct TargetFrame {
@@ -34,21 +31,11 @@ pub(crate) struct TargetFrame {
         let desc : ImageDesc = objects.images.descOf(part.image);
         let pass : i64 = objects.passes.find(ctx, TargetFrame::shapeOf(objects.images, target));
         let views : i64[] = TargetFrame::viewsOf(ctx, mut objects.images, target);
-        var info : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
-        info.renderPass = pass;
-        info.attachmentCount = views.length as i32;
-        info.pAttachments = VkAddr::handles(views);
-        info.width = desc.widthAt(part.mip);
-        info.height = desc.heightAt(part.mip);
-        info.layers = 1;
-        let r : i32 = ctx.table.createFramebuffer(ctx.device, info, Raw::at(ctx.scratch));
-        GpuFaults::check(r, "making a target");
-        return TargetFrame {
-            pass: pass,
-            framebuffer: Mem::qwordAt(ctx.scratch, 0),
-            width: info.width,
-            height: info.height,
-        };
+        let w : i32 = desc.widthAt(part.mip);
+        let h : i32 = desc.heightAt(part.mip);
+        let made : VkMade = VkMake::framebuffer(ctx, pass, views, w, h);
+        GpuFaults::check(made.result, "making a target");
+        return TargetFrame { pass: pass, framebuffer: made.handle, width: w, height: h };
     }
 
     /** The shape of the pass that draws into `target`. */

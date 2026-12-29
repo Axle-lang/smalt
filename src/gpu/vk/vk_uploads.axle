@@ -15,21 +15,18 @@
 // a chain would have to be rebuilt as well, which is the CPU's work the first upload did.
 // An update to a texture that is updated again before the next frame replaces it.
 
-use crate::gpu::image::Image;
 use crate::gpu::device::image_move::{ImageMove, ImageUse};
+use crate::gpu::device::roomy_buffer::RoomyBuffer;
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
-use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
 use crate::gpu::device::vk_heap::GpuHeap;
-use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::device::vk_mem::MemUse;
+use crate::gpu::image::Image;
+use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
 use crate::gpu::vk::vk_textures::VkTextures;
 use crate::kernel::mem::Mem;
-use crate::sys::vk::vk_const::{
-    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
-};
-use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_types::{VkBufferImageCopy, VkExtent3D, VkImageSubresourceLayers, VkOffset3D};
+use crate::sys::vk::vk_const::VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+use crate::sys::vk::vk_types::VkBufferImageCopy;
 
 /** Textures that may wait for the next frame at once. */
 pub(crate) const UPLOAD_MAX : i32 = 16;
@@ -49,9 +46,8 @@ pub(crate) class VkUploads {
     cpuCap  : i64 = 0;
     cpuUsed : i64 = 0;
 
-    /** Per frame in flight: the staging buffer and its size in bytes. */
-    staging  : GpuBuffer[];
-    stageCap : i64[];
+    /** The staging buffer of each frame in flight. */
+    staging : RoomyBuffer[];
 
     /** Whether frame slot `f`'s staging buffer holds what its frame is to copy. */
     staged : bool = false;
@@ -66,12 +62,9 @@ pub(crate) class VkUploads {
         self.heights = new i32[m];
         self.layers = new i32[m];
         self.offsets = new i64[m];
-        let n : i64 = FRAMES_IN_FLIGHT as i64;
-        self.staging = new GpuBuffer[n];
-        self.stageCap = new i64[n];
-        for (i of 0..n) {
-            self.staging[i] = GpuBuffer::none();
-            self.stageCap[i] = 0;
+        self.staging = new RoomyBuffer[FRAMES_IN_FLIGHT as i64];
+        for (i of 0..self.staging.length) {
+            self.staging[i] = new RoomyBuffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemUse::Staging);
         }
         self.copyArr = new VkBufferImageCopy[1];
     }
@@ -135,25 +128,8 @@ pub(crate) class VkUploads {
             return false;
         }
         let k : i64 = f as i64;
-        if (self.stageCap[k] < self.cpuUsed) {
-            if (!self.staging[k].isNone()) {
-                VkMem::destroyBuffer(ctx, mut heap, self.staging[k]);
-                self.staging[k] = GpuBuffer::none();
-                self.stageCap[k] = 0;
-            }
-            let b : GpuBuffer = VkMem::makeBuffer(
-                ctx,
-                mut heap,
-                self.cpuUsed,
-                VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                MemUse::Staging
-            );
-            if (b.isNone() || b.mapped() == 0) {
-                VkMem::destroyBuffer(ctx, mut heap, b);
-                return false;
-            }
-            self.staging[k] = b;
-            self.stageCap[k] = self.cpuUsed;
+        if (!self.staging[k].makeRoom(ctx, mut heap, self.cpuUsed)) {
+            return false;
         }
         Mem::copy(self.staging[k].mapped(), self.cpu, self.cpuUsed);
         self.staged = true;
@@ -176,46 +152,21 @@ pub(crate) class VkUploads {
         if (!self.staged) {
             return;
         }
-        let color : i32 = VK_IMAGE_ASPECT_COLOR_BIT;
         for (i of 0..self.count) {
             let k : i64 = i as i64;
             let image : i64 = textures.imageOf(self.slots[k]);
             if (image != 0) {
-                cmd.imageBarrier(ctx, cb, ImageMove {
+                self.copyArr[0] = VkCmd::levelAt(
+                    self.offsets[k],
+                    0,
+                    self.layers[k],
+                    self.widths[k],
+                    self.heights[k]
+                );
+                cmd.fillImage(ctx, cb, self.staging[f as i64].handle(), self.copyArr, ImageMove {
                     image: image,
                     layers: self.layers[k],
                     from: ImageUse::sampled(),
-                    to: ImageUse::copiedTo(),
-                });
-                self.copyArr[0] = VkBufferImageCopy {
-                    bufferOffset: self.offsets[k],
-                    bufferRowLength: 0,
-                    bufferImageHeight: 0,
-                    imageSubresource: VkImageSubresourceLayers {
-                        aspectMask: color,
-                        mipLevel: 0,
-                        baseArrayLayer: 0,
-                        layerCount: self.layers[k],
-                    },
-                    imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-                    imageExtent: VkExtent3D {
-                        width: self.widths[k],
-                        height: self.heights[k],
-                        depth: 1,
-                    },
-                };
-                ctx.table.cmdCopyBufferToImage(
-                    cb,
-                    self.staging[f as i64].buffer,
-                    image,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    1,
-                    VkAddr::bufferImageCopy(self.copyArr)
-                );
-                cmd.imageBarrier(ctx, cb, ImageMove {
-                    image: image,
-                    layers: self.layers[k],
-                    from: ImageUse::copiedTo(),
                     to: ImageUse::sampled(),
                 });
             }
@@ -245,13 +196,8 @@ pub(crate) class VkUploads {
 
     /** Destroy the staging buffers and the CPU block — teardown, after the device is idle. */
     pub(crate) fn release(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
-        for (i of 0..FRAMES_IN_FLIGHT) {
-            let k : i64 = i as i64;
-            if (!self.staging[k].isNone()) {
-                VkMem::destroyBuffer(ctx, mut heap, self.staging[k]);
-                self.staging[k] = GpuBuffer::none();
-                self.stageCap[k] = 0;
-            }
+        for (i of 0..self.staging.length) {
+            self.staging[i].release(ctx, mut heap);
         }
         if (self.cpu != 0) {
             Mem::release(self.cpu);

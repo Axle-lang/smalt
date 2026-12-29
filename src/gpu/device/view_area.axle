@@ -1,0 +1,41 @@
+// view_area — where in a target the next draws go, and what is cut off.
+
+use crate::gpu::device::vk_context::VkContext;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_types::{VkExtent2D, VkOffset2D, VkRect2D, VkViewport};
+
+/** Sets the viewport and the scissor. */
+pub(crate) class ViewArea {
+    /** The driver reads both by address. */
+    view : VkViewport[];
+    cut  : VkRect2D[];
+
+    /** Nothing set. */
+    constructor() {
+        self.view = new VkViewport[1];
+        self.cut = new VkRect2D[1];
+    }
+
+    /** `w` by `h` from (`x`, `y`). */
+    pub(crate) static fn rect(x : i32, y : i32, w : i32, h : i32) : VkRect2D {
+        return VkRect2D {
+            offset: VkOffset2D { x: x, y: y },
+            extent: VkExtent2D { width: w, height: h },
+        };
+    }
+
+    /** Fit what is drawn from now on to `view`, all of the depth range, and show it in `cut` only. */
+    pub(crate) fn set(mut self, ctx : VkContext, cb : i64, view : VkRect2D, cut : VkRect2D) : void {
+        self.view[0] = VkViewport {
+            x: view.offset.x as f32,
+            y: view.offset.y as f32,
+            width: view.extent.width as f32,
+            height: view.extent.height as f32,
+            minDepth: (0.0 as f32),
+            maxDepth: (1.0 as f32),
+        };
+        self.cut[0] = cut;
+        ctx.table.cmdSetViewport(cb, 0, 1, VkAddr::viewport(self.view));
+        ctx.table.cmdSetScissor(cb, 0, 1, VkAddr::rect2D(self.cut));
+    }
+}

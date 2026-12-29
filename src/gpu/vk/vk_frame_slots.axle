@@ -6,21 +6,13 @@
 // the GPU has finished with it.
 
 use crate::gpu::device::vk_context::VkContext;
-use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
 use crate::gpu::vk::vk_frame::FRAME_BYTES;
 use crate::gpu::vk::vk_pipelines::VkPipelines;
-use crate::kernel::mem::Mem;
-use crate::kernel::raw::Raw;
-use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_const::{
-    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-};
-use crate::sys::vk::vk_types::{
-    VkDescriptorBufferInfo, VkDescriptorSetAllocateInfo, VkInit, VkWriteDescriptorSet
-};
+use crate::gpu::vk::vk_sets::VkSets;
+use crate::sys::vk::vk_const::VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
 
 /** The per-frame objects, one of each a slot. */
 pub(crate) class VkFrameSlots {
@@ -70,40 +62,9 @@ pub(crate) class VkFrameSlots {
 
     /** Slot `k`'s descriptor set, naming its uniform block. */
     pub(file) fn makeSet(mut self, ctx : VkContext, pipes : VkPipelines, k : i64) : bool {
-        var layouts : i64[] = new i64[1];
-        layouts[0] = pipes.frameLayout;
-        var ask : VkDescriptorSetAllocateInfo = VkInit::descriptorSetAllocateInfo();
-        ask.descriptorPool = pipes.pool;
-        ask.descriptorSetCount = 1;
-        ask.pSetLayouts = VkAddr::handles(layouts);
-        let r : i32 = ctx.table.allocateDescriptorSets(ctx.device, ask, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return false;
-        }
-        self.sets[k] = Mem::qwordAt(ctx.scratch, 0);
-
-        var infos : VkDescriptorBufferInfo[] = new VkDescriptorBufferInfo[1];
-        infos[0] = VkDescriptorBufferInfo {
-            buffer: self.ubos[k].buffer,
-            offset: 0,
-            range: FRAME_BYTES,
-        };
-        var write : VkWriteDescriptorSet = VkInit::writeDescriptorSet();
-        write.dstSet = self.sets[k];
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        write.pBufferInfo = VkAddr::descriptorBufferInfo(infos);
-        var writes : VkWriteDescriptorSet[] = new VkWriteDescriptorSet[1];
-        writes[0] = write;
-        ctx.table.updateDescriptorSets(
-            ctx.device,
-            1,
-            VkAddr::writeDescriptorSet(writes),
-            0,
-            Raw::nil()
-        );
-        return true;
+        let block : i64 = self.ubos[k].buffer;
+        self.sets[k] = VkSets::ofBlock(ctx, pipes.pool, pipes.frameLayout, block, FRAME_BYTES);
+        return self.sets[k] != 0;
     }
 
     /** The address slot `k`'s uniform block is written at. */

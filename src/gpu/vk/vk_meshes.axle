@@ -27,11 +27,12 @@
 //
 // Slot numbers are the backend's; `Renderer` hides them behind generation-checked handles.
 
-use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_graveyard::VkGraveyard;
 use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::free_slot::firstFree;
+use crate::gpu::mesh_builder::MeshBuilder;
 use crate::kernel::mem::Mem;
 use crate::sys::vk::vk_const::{
     VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_INDEX_TYPE_UINT16,
@@ -66,16 +67,6 @@ pub(crate) class VkMeshes {
             self.indices[i] = 0;
             self.narrow[i] = 0;
         }
-    }
-
-    /** The first free slot, or -1. */
-    pub(file) fn freeSlot(self) : i32 {
-        for (i of 0..self.cap) {
-            if (self.live[i as i64] == 0) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     /** The vertex buffer of mesh `slot`, or 0. */
@@ -186,7 +177,7 @@ pub(crate) class VkMeshes {
         if (mesh.isEmpty()) {
             return -1;
         }
-        let slot : i32 = self.freeSlot();
+        let slot : i32 = firstFree(self.live);
         if (slot < 0) {
             return -1;
         }

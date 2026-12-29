@@ -14,14 +14,13 @@ use crate::gpu::device::raster_review::STREAMS_MAX;
 use crate::gpu::device::target_clears::TargetClears;
 use crate::gpu::device::target_desc::TargetDesc;
 use crate::gpu::device::target_frame::TargetFrame;
+use crate::gpu::device::view_area::ViewArea;
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
     VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32, VK_PIPELINE_BIND_POINT_GRAPHICS,
     VK_SUBPASS_CONTENTS_INLINE
 };
-use crate::sys::vk::vk_types::{
-    VkExtent2D, VkInit, VkOffset2D, VkRect2D, VkRenderPassBeginInfo, VkViewport
-};
+use crate::sys::vk::vk_types::{VkExtent2D, VkInit, VkRect2D, VkRenderPassBeginInfo};
 
 /** Records targets and draws. */
 pub(crate) class RasterEncoder {
@@ -29,8 +28,7 @@ pub(crate) class RasterEncoder {
     clears : TargetClears;
 
     /** What the driver reads by address: the area, twice, and the buffers of the streams. */
-    view    : VkViewport[];
-    cut     : VkRect2D[];
+    view    : ViewArea;
     streams : i64[];
     offsets : i64[];
 
@@ -42,8 +40,7 @@ pub(crate) class RasterEncoder {
     constructor() {
         self.binder = new PipelineBinder(VK_PIPELINE_BIND_POINT_GRAPHICS, RASTER_STAGES);
         self.clears = new TargetClears();
-        self.view = new VkViewport[1];
-        self.cut = new VkRect2D[1];
+        self.view = new ViewArea();
         self.streams = new i64[STREAMS_MAX as i64];
         self.offsets = new i64[STREAMS_MAX as i64];
     }
@@ -106,20 +103,8 @@ pub(crate) class RasterEncoder {
             width = self.width;
             height = self.height;
         }
-        self.view[0] = VkViewport {
-            x: area.x as f32,
-            y: area.y as f32,
-            width: width as f32,
-            height: height as f32,
-            minDepth: (0.0 as f32),
-            maxDepth: (1.0 as f32),
-        };
-        self.cut[0] = VkRect2D {
-            offset: VkOffset2D { x: area.x, y: area.y },
-            extent: VkExtent2D { width: width, height: height },
-        };
-        vulkan.ctx.table.cmdSetViewport(cb, 0, 1, VkAddr::viewport(self.view));
-        vulkan.ctx.table.cmdSetScissor(cb, 0, 1, VkAddr::rect2D(self.cut));
+        let all : VkRect2D = ViewArea::rect(area.x, area.y, width, height);
+        self.view.set(vulkan.ctx, cb, all, all);
     }
 
     /** Bind the buffers behind the raster's streams, if it has any. */

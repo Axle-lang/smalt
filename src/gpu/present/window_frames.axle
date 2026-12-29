@@ -31,6 +31,7 @@ use crate::gpu::device::gpu_error::{GpuError, GpuFaults};
 use crate::gpu::device::gpu_handles::GpuTicket;
 use crate::gpu::device::image_move::ImageUse;
 use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_make::VkMake;
 use crate::gpu::frame_pixels::FramePixels;
 use crate::gpu::present::vk_readback::{ReadSource, VkReadback};
 use crate::gpu::present::vk_swapchain::{SwapRequest, VkSwapchain};
@@ -140,15 +141,10 @@ pub(crate) class WindowFrames {
             return false;
         }
         for (i of 0..self.free.length) {
-            let r : i32 = ctx.table.createSemaphore(
-                ctx.device,
-                VkInit::semaphoreCreateInfo(),
-                Raw::at(ctx.scratch)
-            );
-            if (!VkErr::ok(r)) {
+            self.free[i] = VkMake::semaphore(ctx).handle;
+            if (self.free[i] == 0) {
                 return false;
             }
-            self.free[i] = Mem::qwordAt(ctx.scratch, 0);
         }
         return true;
     }

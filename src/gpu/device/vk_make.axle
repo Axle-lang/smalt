@@ -1,0 +1,102 @@
+// vk_make — Vulkan objects that take one call, and the code that call answered.
+//
+// Whoever asks knows what a failure means where it is: a frame skipped, an error to raise, a
+// renderer that cannot start. So nothing is thrown here.
+
+use crate::gpu::device::image_desc::SamplingDesc;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST
+};
+use crate::sys::vk::vk_types::{VkFramebufferCreateInfo, VkInit, VkSamplerCreateInfo};
+
+/** A level no image has: a sampler reaches them all. */
+const SAMPLER_LAST_LOD : f64 = 1000.0;
+
+/** What the driver made: the object, 0 when it made none, and its `VkResult`. */
+pub(crate) struct VkMade {
+    pub handle : i64;
+    pub result : i32;
+
+    /** After a call that answered `result` and wrote its object at `ctx`'s scratch. */
+    pub(file) static fn read(ctx : VkContext, result : i32) : VkMade {
+        if (!VkErr::ok(result)) {
+            return VkMade { handle: 0, result: result };
+        }
+        return VkMade { handle: Mem::qwordAt(ctx.scratch, 0), result: result };
+    }
+}
+
+/** Makes them. */
+pub(crate) class VkMake {
+    /** A framebuffer of `views`, in the order `pass` has them, `w` by `h`. */
+    pub(crate) static fn framebuffer(
+        ctx : VkContext,
+        pass : i64,
+        views : i64[],
+        w : i32,
+        h : i32
+    ) : VkMade {
+        var info : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
+        info.renderPass = pass;
+        info.attachmentCount = views.length as i32;
+        info.pAttachments = VkAddr::handles(views);
+        info.width = w;
+        info.height = h;
+        info.layers = 1;
+        let r : i32 = ctx.table.createFramebuffer(ctx.device, info, Raw::at(ctx.scratch));
+        return VkMade::read(ctx, r);
+    }
+
+    /** A semaphore. */
+    pub(crate) static fn semaphore(ctx : VkContext) : VkMade {
+        let r : i32 = ctx.table.createSemaphore(
+            ctx.device,
+            VkInit::semaphoreCreateInfo(),
+            Raw::at(ctx.scratch)
+        );
+        return VkMade::read(ctx, r);
+    }
+
+    /** The sampler of `desc`. */
+    pub(crate) static fn sampler(ctx : VkContext, desc : SamplingDesc) : VkMade {
+        let info : VkSamplerCreateInfo = VkMake::samplerInfo(ctx, desc);
+        let r : i32 = ctx.table.createSampler(ctx.device, info, Raw::at(ctx.scratch));
+        return VkMade::read(ctx, r);
+    }
+
+    /** `desc` as Vulkan is told it. */
+    pub(file) static fn samplerInfo(ctx : VkContext, desc : SamplingDesc) : VkSamplerCreateInfo {
+        var info : VkSamplerCreateInfo = VkInit::samplerCreateInfo();
+        info.magFilter = VK_FILTER_LINEAR;
+        info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        if (desc.nearest) {
+            info.magFilter = VK_FILTER_NEAREST;
+            info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        }
+        info.minFilter = info.magFilter;
+        info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (desc.repeat) {
+            info.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        }
+        info.addressModeV = info.addressModeU;
+        info.addressModeW = info.addressModeU;
+        info.maxLod = SAMPLER_LAST_LOD as f32;
+        info.maxAnisotropy = 1.0 as f32;
+        if (ctx.features.anisotropy && desc.anisotropy > 1) {
+            let wanted : f64 = desc.anisotropy as f64;
+            info.anisotropyEnable = 1;
+            info.maxAnisotropy = wanted.min(ctx.limits.maxAniso) as f32;
+        }
+        if (desc.shadow) {
+            info.compareEnable = 1;
+            info.compareOp = desc.compare as i32;
+        }
+        return info;
+    }
+}

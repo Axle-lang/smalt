@@ -48,21 +48,19 @@
 
 use crate::gpu::device::vk_context::{CTX_SCRATCH_QUERY_COUNT, VkContext};
 use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::device::vk_make::{VkMade, VkMake};
 use crate::gpu::device::vk_mem::VkMem;
 use crate::gpu::present::vk_semaphore_rest::VkSemaphoreRest;
 use crate::gpu::present::vk_surface::VkSurface;
 use crate::gpu::present::vk_surface_query::{PresentMode, SurfaceFormat, SurfaceShape};
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
-use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
     VK_ERROR_INITIALIZATION_FAILED, VK_ERROR_OUT_OF_HOST_MEMORY, VK_IMAGE_ASPECT_COLOR_BIT,
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_SHARING_MODE_EXCLUSIVE, VK_SUCCESS
 };
-use crate::sys::vk::vk_types::{
-    VkExtent2D, VkFramebufferCreateInfo, VkInit, VkSwapchainCreateInfoKHR
-};
+use crate::sys::vk::vk_types::{VkExtent2D, VkInit, VkSwapchainCreateInfoKHR};
 
 /** Most images a swapchain may have; drivers ask for two to four. */
 const SWAP_MAX_IMAGES : i32 = 16;
@@ -305,15 +303,9 @@ pub(crate) class VkSwapchain {
 
     /** The semaphore that says image `k` is drawn. */
     pub(file) fn makeSemaphore(mut self, ctx : VkContext, k : i64) : i32 {
-        let r : i32 = ctx.table.createSemaphore(
-            ctx.device,
-            VkInit::semaphoreCreateInfo(),
-            Raw::at(ctx.scratch)
-        );
-        if (VkErr::ok(r)) {
-            self.done[k] = Mem::qwordAt(ctx.scratch, 0);
-        }
-        return r;
+        let made : VkMade = VkMake::semaphore(ctx);
+        self.done[k] = made.handle;
+        return made.result;
     }
 
     /** The view of image `k`, and its framebuffer in `pass`. */
@@ -331,20 +323,10 @@ pub(crate) class VkSwapchain {
             // A view the driver refused carries no code: it is memory, in practice.
             return VK_ERROR_OUT_OF_HOST_MEMORY;
         }
-        var attached : i64[] = new i64[1];
-        attached[0] = self.views[k];
-        var info : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
-        info.renderPass = pass;
-        info.attachmentCount = 1;
-        info.pAttachments = VkAddr::handles(attached);
-        info.width = self.w;
-        info.height = self.h;
-        info.layers = 1;
-        let r : i32 = ctx.table.createFramebuffer(ctx.device, info, Raw::at(ctx.scratch));
-        if (VkErr::ok(r)) {
-            self.frames[k] = Mem::qwordAt(ctx.scratch, 0);
-        }
-        return r;
+        let views : i64[] = [self.views[k]];
+        let made : VkMade = VkMake::framebuffer(ctx, pass, views, self.w, self.h);
+        self.frames[k] = made.handle;
+        return made.result;
     }
 
     /**

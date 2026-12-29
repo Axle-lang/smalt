@@ -238,18 +238,18 @@ a frame read back and checked.
    your game                                  uses: Renderer Scene MeshBuilder Image Material ...
  ┌──────────────────────────────────────────────────────────────────────────────────────┐
  │ gpu/        renderer · scene · handle · mesh_builder · image · light · shader        │
- │             backend (trait GpuBackend) · frame_pixels                                │
+ │             backend (trait GpuBackend) · frame_pixels · free_slot                    │
  │   soft/     backend_soft          (the CPU rasteriser, behind the same trait)        │
  │   vk/       vk_backend · vk_frame_slots · vk_frame_reads · vk_overlay · vk_pipelines │
  │             vk_textures · vk_targets · vk_shaders · vk_uploads · vk_meshes           │
- │             vk_msaa · vk_passes · vk_frame · spirv                                   │
+ │             vk_msaa · vk_passes · vk_frame · vk_sets · texture_shape · spirv         │
  │             vk_check (the headless test door)                                        │
  │   present/  window_device · window_frames · vk_surface · vk_surface_query            │
  │             vk_swapchain · vk_semaphore_rest · vk_readback · gpu_presenter           │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
  │             vk_mem · vk_heap · heap_ranges · heap_check · image_move                 │
- │             pass_builder · pipeline_builder                                          │
+ │             pass_builder · pipeline_builder · vk_make · roomy_buffer · view_area     │
  │             and what `GpuDevice` adds, in COMPUTE.md                                 │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
  │ render/  video/  calx                                                                │
@@ -483,8 +483,8 @@ pixels within four levels of each other.
 * **Linux: the Vulkan path has run on a software device only**, through X11; on Wayland it has not run.
 * **A program's shaders are SPIR-V it compiles itself** (`tools/spirv_tables.py`); the CPU
   fallback cannot run them. A pass reads two colour targets and the depth, no more.
-* **No shadow maps, no MSAA, no instancing.** A program draws shadows the way voxel does — baked
-  into its vertices — or not at all.
+* **No shadow maps, no instancing**, and MSAA only when asked for (`RendererDesc.samples`). A program
+  draws shadows the way voxel does — baked into its vertices — or not at all.
 * **Meshes are host-visible**, written by `memcpy`. A discrete GPU reads them across the bus (the
   heap prefers device-local host-visible memory where it exists). A staged upload to device-only
   memory is the next step for large static scenes.

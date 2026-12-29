@@ -51,6 +51,7 @@ use crate::gpu::device::gpu_device::GpuDevice;
 use crate::gpu::device::gpu_error::GpuError;
 use crate::gpu::device::gpu_handles::{BindingHandle, ImageHandle, SamplerHandle};
 use crate::gpu::device::image_move::ImageUse;
+use crate::gpu::device::view_area::ViewArea;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::frame_pixels::FramePixels;
@@ -60,6 +61,7 @@ use crate::gpu::present::window_device::WindowDevice;
 use crate::gpu::present::window_frames::WindowFrames;
 use crate::gpu::scene::{DrawItem, PassItem, Scene};
 use crate::gpu::shader::{ShaderDesc, ShaderKind};
+use crate::gpu::vk::texture_shape::TextureShape;
 use crate::gpu::vk::vk_frame::{DRAW_BYTES, VkFrame};
 use crate::gpu::vk::vk_frame_reads::VkFrameReads;
 use crate::gpu::vk::vk_frame_slots::VkFrameSlots;
@@ -73,14 +75,11 @@ use crate::gpu::vk::vk_uploads::VkUploads;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::render::color::Color;
-use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
     VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT, VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS
 };
-use crate::sys::vk::vk_types::{
-    VkExtent2D, VkInit, VkOffset2D, VkRect2D, VkRenderPassBeginInfo, VkViewport
-};
+use crate::sys::vk::vk_types::{VkInit, VkRect2D, VkRenderPassBeginInfo};
 use crate::video::window::Window;
 
 // Where the arguments the driver reads by pointer are in `block`.
@@ -149,8 +148,7 @@ pub(crate) class VkBackend : GpuBackend {
     /** Reusable argument storage; see the `BLK_` offsets. */
     block     : i64 = 0;
     push      : i64 = 0;
-    vp        : VkViewport[];
-    sc        : VkRect2D[];
+    view      : ViewArea;
 
     /** The pipeline, layout and texture set bound so far in the pass being recorded; 0 = none. */
     curPipe   : i64 = 0;
@@ -194,8 +192,7 @@ pub(crate) class VkBackend : GpuBackend {
 
         self.block = Mem::takeZeroed(BLK_BYTES);
         self.push = Mem::takeZeroed(DRAW_BYTES);
-        self.vp = new VkViewport[1];
-        self.sc = new VkRect2D[1];
+        self.view = new ViewArea();
 
         // Always built, so the field is always set: with a format of 0 the constructor
         // makes nothing and `isReady` says so.
@@ -459,11 +456,8 @@ pub(crate) class VkBackend : GpuBackend {
     pub(file) fn tryTexture(mut self, image : Image, sampler : SamplerDesc) : i32 {
         let core = self.core();
         let slot : i32 = self.textures.create(
-            self.ctx(),
-            mut core.heap,
-            mut core.cmd,
+            mut core,
             self.pipes,
-            mut core.grave,
             self.burialSerial(),
             image,
             sampler
@@ -494,11 +488,8 @@ pub(crate) class VkBackend : GpuBackend {
     pub(file) fn tryCompressed(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
         let core = self.core();
         let slot : i32 = self.textures.createCompressed(
-            self.ctx(),
-            mut core.heap,
-            mut core.cmd,
+            mut core,
             self.pipes,
-            mut core.grave,
             self.burialSerial(),
             image,
             sampler
@@ -521,7 +512,7 @@ pub(crate) class VkBackend : GpuBackend {
                 self.problem = "the renderer is closed or its device is lost";
                 return -1;
             }
-            let format : i32 = VkTextures::bcFormat(image.format(), sampler.srgb);
+            let format : i32 = TextureShape::bcFormat(image.format(), sampler.srgb);
             if (!self.takesBc(format)) {
                 return self.createDecoded(image, sampler);
             }
@@ -590,8 +581,8 @@ pub(crate) class VkBackend : GpuBackend {
         let formats : BcFormat[] = [BcFormat::Bc1, BcFormat::Bc2, BcFormat::Bc3];
         synchronized (self.frames.screen.gpu) {
             for (i of 0..formats.length) {
-                if (!self.takesBc(VkTextures::bcFormat(formats[i], false))
-                    || !self.takesBc(VkTextures::bcFormat(formats[i], true))) {
+                if (!self.takesBc(TextureShape::bcFormat(formats[i], false))
+                    || !self.takesBc(TextureShape::bcFormat(formats[i], true))) {
                     return false;
                 }
             }
@@ -950,31 +941,16 @@ pub(crate) class VkBackend : GpuBackend {
         Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 4, self.farDepth());
         Mem::putDword(self.block, BLK_CLEAR + 20, 0);
 
+        let all : VkRect2D = ViewArea::rect(0, 0, w, h);
         var info : VkRenderPassBeginInfo = VkInit::renderPassBeginInfo();
         info.renderPass = begin.pass;
         info.framebuffer = begin.framebuffer;
-        info.renderArea = VkRect2D {
-            offset: VkOffset2D { x: 0, y: 0 },
-            extent: VkExtent2D { width: w, height: h },
-        };
+        info.renderArea = all;
         info.clearValueCount = 2;
         info.pClearValues = Raw::at(self.block + BLK_CLEAR);
         ctx.table.cmdBeginRenderPass(rec.cb, info, VK_SUBPASS_CONTENTS_INLINE);
 
-        self.vp[0] = VkViewport {
-            x: (0.0 as f32),
-            y: (0.0 as f32),
-            width: ((w as f64) as f32),
-            height: ((h as f64) as f32),
-            minDepth: (0.0 as f32),
-            maxDepth: (1.0 as f32),
-        };
-        self.sc[0] = VkRect2D {
-            offset: VkOffset2D { x: 0, y: 0 },
-            extent: VkExtent2D { width: w, height: h },
-        };
-        ctx.table.cmdSetViewport(rec.cb, 0, 1, VkAddr::viewport(self.vp));
-        ctx.table.cmdSetScissor(rec.cb, 0, 1, VkAddr::rect2D(self.sc));
+        self.view.set(ctx, rec.cb, all, all);
         self.curPipe = 0;
         self.curLayout = 0;
         self.curSet = 0;

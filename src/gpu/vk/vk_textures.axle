@@ -53,35 +53,29 @@
 // its four objects are buried and the graveyard frees them when no frame can name them.
 // `destroyAll`, for teardown after the device has gone idle, frees at once.
 
-use crate::gpu::bc_image::{BcFormat, BcImage};
+use crate::gpu::bc_image::BcImage;
+use crate::gpu::device::device_core::DeviceCore;
 use crate::gpu::device::gpu_handles::BindingHandle;
+use crate::gpu::device::image_desc::SamplingDesc;
 use crate::gpu::device::image_move::{ImageMove, ImageUse};
-use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
-use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::device::vk_graveyard::VkGraveyard;
 use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_make::VkMake;
 use crate::gpu::device::vk_mem::{GpuBuffer, GpuImage, MemUse, VkMem};
+use crate::gpu::free_slot::firstFree;
 use crate::gpu::image::{Image, SamplerDesc};
+use crate::gpu::vk::texture_shape::TextureShape;
 use crate::gpu::vk::vk_pipelines::VkPipelines;
+use crate::gpu::vk::vk_sets::VkSets;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
-use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{
-    VK_FORMAT_BC1_RGBA_SRGB_BLOCK, VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_SRGB_BLOCK,
-    VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK,
-    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
-    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
-    VK_SUCCESS, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
-    VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT,
+    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_SUCCESS
 };
-use crate::sys::vk::vk_types::{
-    VkBufferImageCopy, VkDescriptorImageInfo, VkDescriptorSetAllocateInfo, VkExtent3D,
-    VkImageSubresourceLayers, VkInit, VkOffset3D, VkSamplerCreateInfo, VkWriteDescriptorSet
-};
+use crate::sys::vk::vk_types::{VkBufferImageCopy, VkDescriptorImageInfo};
 
 /** Textures uploaded to the GPU. */
 pub(crate) class VkTextures {
@@ -137,16 +131,6 @@ pub(crate) class VkTextures {
         }
     }
 
-    /** The first free slot, or -1. */
-    pub(file) fn freeSlot(self) : i32 {
-        for (i of 0..self.cap) {
-            if (self.live[i as i64] == 0) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     /**
      * The descriptor set (set 1) that binds texture `slot`; 0 if the slot is not live, or is an
      * image of the device's (`givenOf`).
@@ -160,7 +144,7 @@ pub(crate) class VkTextures {
 
     /** Take a slot for a texture that is an image of the device's, bound as `given`; or -1. */
     pub(crate) fn adopt(mut self, given : BindingHandle) : i32 {
-        let slot : i32 = self.freeSlot();
+        let slot : i32 = firstFree(self.live);
         if (slot >= 0) {
             self.live[slot as i64] = 1;
             self.given[slot as i64] = given;
@@ -204,376 +188,92 @@ pub(crate) class VkTextures {
             && self.dims[at + 3] == 1;
     }
 
-    /** The sampler for a description. */
-    pub(file) fn makeSampler(self, ctx : VkContext, d : SamplerDesc, mips : i32) : i64 {
-        var info : VkSamplerCreateInfo = VkInit::samplerCreateInfo();
-        var filter : i32 = VK_FILTER_LINEAR;
-        var mipMode : i32 = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        if (d.nearest) {
-            filter = VK_FILTER_NEAREST;
-            mipMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        }
-        var wrap : i32 = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        if (d.repeat) {
-            wrap = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-        }
-        info.magFilter = filter;
-        info.minFilter = filter;
-        info.mipmapMode = mipMode;
-        info.addressModeU = wrap;
-        info.addressModeV = wrap;
-        info.addressModeW = wrap;
-        info.maxLod = ((mips as f64) as f32);
-        info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-        if (ctx.features.anisotropy && d.anisotropy > 1) {
-            let wanted : f64 = d.anisotropy as f64;
-            info.anisotropyEnable = 1;
-            info.maxAnisotropy = (wanted.min(ctx.limits.maxAniso) as f32);
-        } else {
-            info.maxAnisotropy = (1.0 as f32);
-        }
-        let r : i32 = ctx.table.createSampler(ctx.device, info, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return 0;
-        }
-        return Mem::qwordAt(ctx.scratch, 0);
-    }
-
-    /** Allocate a descriptor set for texture (`view`, `sampler`) and point it at them; 0 on failure. */
-    pub(file) fn makeSet(
-        self,
+    /** A descriptor set for texture (`view`, `sampler`); 0 on failure. */
+    pub(file) static fn makeSet(
         ctx : VkContext,
         pipes : VkPipelines,
         view : i64,
         sampler : i64
     ) : i64 {
-        var layouts : i64[] = new i64[1];
-        layouts[0] = pipes.textureLayout;
-        var ai : VkDescriptorSetAllocateInfo = VkInit::descriptorSetAllocateInfo();
-        ai.descriptorPool = pipes.pool;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = VkAddr::handles(layouts);
-        let r : i32 = ctx.table.allocateDescriptorSets(ctx.device, ai, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return 0;
-        }
-        let set : i64 = Mem::qwordAt(ctx.scratch, 0);
-        var ii : VkDescriptorImageInfo[] = new VkDescriptorImageInfo[1];
-        ii[0] = VkDescriptorImageInfo {
+        let seen : VkDescriptorImageInfo[] = new VkDescriptorImageInfo[1];
+        seen[0] = VkDescriptorImageInfo {
             sampler: sampler,
             imageView: view,
             imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
-        var w : VkWriteDescriptorSet[] = new VkWriteDescriptorSet[1];
-        var write : VkWriteDescriptorSet = VkInit::writeDescriptorSet();
-        write.dstSet = set;
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo = VkAddr::descriptorImageInfo(ii);
-        w[0] = write;
-        ctx.table.updateDescriptorSets(ctx.device, 1, VkAddr::writeDescriptorSet(w), 0, Raw::nil());
-        return set;
-    }
-
-    /** Barrier: every level and layer of `image` from nothing to a copy destination. */
-    pub(file) fn toCopyTarget(
-        self,
-        ctx : VkContext,
-        mut cmd : VkCmd,
-        cb : i64,
-        image : i64,
-        mips : i32,
-        layers : i32
-    ) : void {
-        cmd.imageBarrier(ctx, cb, ImageMove {
-            image: image,
-            mips: mips,
-            layers: layers,
-            from: ImageUse::unused(),
-            to: ImageUse::copiedTo(),
-        });
-    }
-
-    /** Barrier: the copies into `image` finish before any fragment shader samples it. */
-    pub(file) fn toSampled(
-        self,
-        ctx : VkContext,
-        mut cmd : VkCmd,
-        cb : i64,
-        image : i64,
-        mips : i32,
-        layers : i32
-    ) : void {
-        cmd.imageBarrier(ctx, cb, ImageMove {
-            image: image,
-            mips: mips,
-            layers: layers,
-            from: ImageUse::copiedTo(),
-            to: ImageUse::sampled(),
-        });
-    }
-
-    /**
-     * Record the upload of `staging` into `image`: each of `mips` levels, all `layers`
-     * at once, from where `Image::mipTail` laid it out, leaving every level in
-     * `SHADER_READ_ONLY_OPTIMAL`.
-     */
-    pub(file) fn recordUpload(
-        self,
-        ctx : VkContext,
-        mut cmd : VkCmd,
-        cb : i64,
-        staging : GpuBuffer,
-        image : i64,
-        w : i32,
-        h : i32,
-        layers : i32,
-        mips : i32
-    ) : void {
-        let color : i32 = VK_IMAGE_ASPECT_COLOR_BIT;
-        self.toCopyTarget(ctx, mut cmd, cb, image, mips, layers);
-
-        // One region per level; a level's layers follow one another in the buffer, which
-        // is what a region with `layerCount` > 1 and a tight row length reads.
-        var regions : VkBufferImageCopy[] = new VkBufferImageCopy[mips as i64];
-        var offset : i64 = 0;
-        for (m of 0..mips) {
-            let lw : i32 = Image::levelSide(w, m);
-            let lh : i32 = Image::levelSide(h, m);
-            regions[m as i64] = VkBufferImageCopy {
-                bufferOffset: offset,
-                bufferRowLength: 0,
-                bufferImageHeight: 0,
-                imageSubresource: VkImageSubresourceLayers {
-                    aspectMask: color,
-                    mipLevel: m,
-                    baseArrayLayer: 0,
-                    layerCount: layers,
-                },
-                imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-                imageExtent: VkExtent3D { width: lw, height: lh, depth: 1 },
-            };
-            offset += (lw as i64) * (lh as i64) * (layers as i64) * 4;
-        }
-        ctx.table.cmdCopyBufferToImage(
-            cb,
-            staging.buffer,
-            image,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            mips,
-            VkAddr::bufferImageCopy(regions)
-        );
-        self.toSampled(ctx, mut cmd, cb, image, mips, layers);
-    }
-
-    /**
-     * Record the upload of the blocks in `staging` into `image`: the first `mips` levels of
-     * `img`'s layout, one copy region a level over all its layers.
-     *
-     * The region's extent is the level's size in texels, not rounded up to blocks: a level
-     * of 2 x 2 texels is copied as 2 x 2, which Vulkan takes where the extent reaches the
-     * level's edge. Its buffer offset is the level's start, a multiple of the block size
-     * and so of 4, as a copy needs (`optimalBufferCopyOffsetAlignment` is a speed hint, not a
-     * rule). A tight row and image length (0) read the blocks of a layer one after another,
-     * and layer `l` of a level follows layer `l - 1` by the bytes of one layer of that level.
-     */
-    pub(file) fn recordUploadBc(
-        self,
-        ctx : VkContext,
-        mut cmd : VkCmd,
-        cb : i64,
-        staging : GpuBuffer,
-        image : i64,
-        img : BcImage,
-        mips : i32
-    ) : void {
-        let layers : i32 = img.layerCount();
-        self.toCopyTarget(ctx, mut cmd, cb, image, mips, layers);
-        var regions : VkBufferImageCopy[] = new VkBufferImageCopy[mips as i64];
-        for (m of 0..mips) {
-            regions[m as i64] = VkBufferImageCopy {
-                bufferOffset: img.levelOffset(m),
-                bufferRowLength: 0,
-                bufferImageHeight: 0,
-                imageSubresource: VkImageSubresourceLayers {
-                    aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
-                    mipLevel: m,
-                    baseArrayLayer: 0,
-                    layerCount: layers,
-                },
-                imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-                imageExtent: VkExtent3D {
-                    width: Image::levelSide(img.width(), m),
-                    height: Image::levelSide(img.height(), m),
-                    depth: 1,
-                },
-            };
-        }
-        ctx.table.cmdCopyBufferToImage(
-            cb,
-            staging.buffer,
-            image,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            mips,
-            VkAddr::bufferImageCopy(regions)
-        );
-        self.toSampled(ctx, mut cmd, cb, image, mips, layers);
-    }
-
-    /** The Vulkan format of a block-compressed texture: the UNORM one or, with `srgb`, the sRGB one. */
-    pub(crate) static fn bcFormat(format : BcFormat, srgb : bool) : i32 {
-        if (format == BcFormat::Bc1) {
-            if (srgb) {
-                return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
-            }
-            return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
-        }
-        if (format == BcFormat::Bc2) {
-            if (srgb) {
-                return VK_FORMAT_BC2_SRGB_BLOCK;
-            }
-            return VK_FORMAT_BC2_UNORM_BLOCK;
-        }
-        if (srgb) {
-            return VK_FORMAT_BC3_SRGB_BLOCK;
-        }
-        return VK_FORMAT_BC3_UNORM_BLOCK;
+        return VkSets::ofImages(ctx, pipes.pool, pipes.textureLayout, seen);
     }
 
     /**
      * Upload `img` as a texture sampled as `desc` says; the slot, or -1.
      *
      * Every failure unwinds what it had made and answers -1: a texture that exists is
-     * complete. What a failed upload may still be reading is buried in `grave` at
-     * `serial` rather than destroyed, and a failure of the device itself is kept in
-     * `lastError`. -1 also when the descriptor pool is full (see the module header).
+     * complete. What a failed upload may still be reading is buried at `serial` rather than
+     * destroyed, and a failure of the device itself is kept in `lastError`. -1 also when the
+     * descriptor pool is full (see the module header).
      */
     pub(crate) fn create(
         mut self,
-        ctx : VkContext,
-        mut heap : GpuHeap,
-        mut cmd : VkCmd,
+        mut core : DeviceCore,
         pipes : VkPipelines,
-        mut grave : VkGraveyard,
         serial : i64,
         img : Image,
         desc : SamplerDesc
     ) : i32 {
         self.lastError = VK_SUCCESS;
-        let slot : i32 = self.freeSlot();
-        if (slot < 0 || self.count + grave.setsWaiting() >= pipes.textureSets) {
+        let shape : TextureShape = TextureShape::ofImage(img, desc);
+        if (!self.hasRoom(core, pipes, shape)) {
             return -1;
         }
-        let w : i32 = img.width();
-        let h : i32 = img.height();
-        let most : i32 = ctx.limits.maxImage2D;
-        if (w > most || h > most) {
-            return -1;
-        }
-        let layers : i32 = img.layerCount();
-        var mips : i32 = 1;
-        if (desc.mipmaps) {
-            mips = Image::mipLevels(w, h);
-        }
-        let tailBytes : i64 = img.mipTailWords(mips) * 4;
-
-        let staging : GpuBuffer = VkMem::makeBuffer(
-            ctx,
-            mut heap,
-            img.byteCount() + tailBytes,
-            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            MemUse::Staging
-        );
-        if (staging.isNone() || staging.mapped() == 0) {
-            VkMem::destroyBuffer(ctx, mut heap, staging);
+        let tailBytes : i64 = img.mipTailWords(shape.mips) * 4;
+        let staging : GpuBuffer = VkTextures::makeStaging(mut core, img.byteCount() + tailBytes);
+        if (staging.isNone()) {
             return -1;
         }
         Mem::copy(staging.mapped(), img.base(), img.byteCount());
         if (tailBytes > 0) {
-            let tail : i32[] = img.mipTailOf(mips, desc.cutout, desc.srgb);
+            let tail : i32[] = img.mipTailOf(shape.mips, desc.cutout, desc.srgb);
             Mem::copy(staging.mapped() + img.byteCount(), Mem::addressOf(tail), tailBytes);
         }
-
-        let usage : i32 = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        var format : i32 = VK_FORMAT_B8G8R8A8_UNORM;
-        if (desc.srgb) {
-            format = VK_FORMAT_B8G8R8A8_SRGB;
-        }
-        let image : GpuImage = VkMem::makeImage(
-            ctx,
-            mut heap,
-            format,
-            w,
-            h,
-            mips,
-            layers,
-            usage
-        );
-        if (image.isNone()) {
-            VkMem::destroyBuffer(ctx, mut heap, staging);
-            return -1;
-        }
-
-        let cb : i64 = cmd.oneShotBegin(ctx);
-        if (cb == 0) {
-            VkMem::destroyBuffer(ctx, mut heap, staging);
-            VkMem::destroyImage(ctx, mut heap, image);
-            return -1;
-        }
-        self.recordUpload(ctx, mut cmd, cb, staging, image.image, w, h, layers, mips);
-        let sent : i32 = cmd.oneShotEnd(ctx, cb);
-        if (sent != VK_SUCCESS) {
-            self.lastError = sent;
-            if (cmd.pending) {
-                // Submitted and not known to be finished: the copy may still read the
-                // buffer and write the image. The graveyard frees them once the device
-                // has gone idle, the earliest that is known to be safe.
-                grave.buryBuffer(staging, serial);
-                grave.buryImage(image, serial);
-            } else {
-                VkMem::destroyBuffer(ctx, mut heap, staging);
-                VkMem::destroyImage(ctx, mut heap, image);
-            }
-            return -1;
-        }
-        VkMem::destroyBuffer(ctx, mut heap, staging);
-
-        return self.finish(ctx, mut heap, pipes, image, format, slot, w, h, layers, mips, desc, 0);
+        // Named, not passed straight on: the compiler does not free it otherwise.
+        let regions : VkBufferImageCopy[] = shape.texelRegions();
+        let image : GpuImage = self.upload(mut core, serial, staging, shape, regions);
+        return self.enter(mut core, pipes, image, shape, desc);
     }
 
     /**
-     * Make the view, the sampler and the descriptor set of an uploaded `image` and enter it
-     * in `slot`; the slot, or -1 with everything unwound. `packed` is 1 for a block-compressed one.
+     * Make the view, the sampler and the descriptor set of an uploaded `image` and enter it in a
+     * free slot; the slot, or -1 with everything unwound. -1 too when `image` is none.
      */
-    pub(file) fn finish(
+    pub(file) fn enter(
         mut self,
-        ctx : VkContext,
-        mut heap : GpuHeap,
+        mut core : DeviceCore,
         pipes : VkPipelines,
         image : GpuImage,
-        format : i32,
-        slot : i32,
-        w : i32,
-        h : i32,
-        layers : i32,
-        mips : i32,
-        desc : SamplerDesc,
-        packed : i32
+        shape : TextureShape,
+        desc : SamplerDesc
     ) : i32 {
+        if (image.isNone()) {
+            return -1;
+        }
+        let ctx = core.vulkan.ctx;
         let view : i64 = VkMem::makeView(
             ctx,
             image.image,
-            format,
+            shape.format,
             VK_IMAGE_VIEW_TYPE_2D_ARRAY,
             VK_IMAGE_ASPECT_COLOR_BIT,
-            mips,
-            layers
+            shape.mips,
+            shape.layers
         );
-        let sampler : i64 = self.makeSampler(ctx, desc, mips);
+        let sampler : i64 = VkMake::sampler(ctx, SamplingDesc {
+            nearest: desc.nearest,
+            repeat: desc.repeat,
+            anisotropy: desc.anisotropy,
+        }).handle;
         var set : i64 = 0;
         if (view != 0 && sampler != 0) {
-            set = self.makeSet(ctx, pipes, view, sampler);
+            set = VkTextures::makeSet(ctx, pipes, view, sampler);
         }
         if (set == 0) {
             if (view != 0) {
@@ -582,21 +282,22 @@ pub(crate) class VkTextures {
             if (sampler != 0) {
                 ctx.table.destroySampler(ctx.device, sampler);
             }
-            VkMem::destroyImage(ctx, mut heap, image);
+            VkMem::destroyImage(ctx, mut core.heap, image);
             return -1;
         }
 
+        let slot : i32 = firstFree(self.live);
         let s : i64 = slot as i64;
         self.live[s] = 1;
-        self.packed[s] = packed;
+        self.packed[s] = shape.packed ? 1 : 0;
         self.images[s] = image;
         self.views[s] = view;
         self.samplers[s] = sampler;
         self.sets[s] = set;
-        self.dims[s * 4] = w;
-        self.dims[s * 4 + 1] = h;
-        self.dims[s * 4 + 2] = layers;
-        self.dims[s * 4 + 3] = mips;
+        self.dims[s * 4] = shape.width;
+        self.dims[s * 4 + 1] = shape.height;
+        self.dims[s * 4 + 2] = shape.layers;
+        self.dims[s * 4 + 3] = shape.mips;
         self.count += 1;
         return slot;
     }
@@ -611,74 +312,117 @@ pub(crate) class VkTextures {
      */
     pub(crate) fn createCompressed(
         mut self,
-        ctx : VkContext,
-        mut heap : GpuHeap,
-        mut cmd : VkCmd,
+        mut core : DeviceCore,
         pipes : VkPipelines,
-        mut grave : VkGraveyard,
         serial : i64,
         img : BcImage,
         desc : SamplerDesc
     ) : i32 {
         self.lastError = VK_SUCCESS;
-        let slot : i32 = self.freeSlot();
-        if (slot < 0 || self.count + grave.setsWaiting() >= pipes.textureSets) {
+        let shape : TextureShape = TextureShape::ofBlocks(img, desc);
+        if (!img.isValid() || !self.hasRoom(core, pipes, shape)) {
             return -1;
-        }
-        let w : i32 = img.width();
-        let h : i32 = img.height();
-        if (w > ctx.limits.maxImage2D || h > ctx.limits.maxImage2D || !img.isValid()) {
-            return -1;
-        }
-        let layers : i32 = img.layerCount();
-        var mips : i32 = 1;
-        if (desc.mipmaps) {
-            mips = img.levelCount();
         }
         // Level-major, so the levels uploaded are the first bytes of the data.
-        let bytes : i64 = img.levelOffset(mips);
-        let format : i32 = VkTextures::bcFormat(img.format(), desc.srgb);
+        let bytes : i64 = img.levelOffset(shape.mips);
+        let staging : GpuBuffer = VkTextures::makeStaging(mut core, bytes);
+        if (staging.isNone()) {
+            return -1;
+        }
+        Mem::copy(staging.mapped(), img.base(), bytes);
+        // Named, not passed straight on: the compiler does not free it otherwise.
+        let regions : VkBufferImageCopy[] = shape.blockRegions(img);
+        let image : GpuImage = self.upload(mut core, serial, staging, shape, regions);
+        return self.enter(mut core, pipes, image, shape, desc);
+    }
 
+    /** Whether a slot and a descriptor set are free, and the device has images as large as `shape`. */
+    pub(file) fn hasRoom(self, core : DeviceCore, pipes : VkPipelines, shape : TextureShape) : bool {
+        return firstFree(self.live) >= 0
+            && self.count + core.grave.setsWaiting() < pipes.textureSets
+            && shape.fits(core.vulkan.ctx.limits.maxImage2D);
+    }
+
+    /** A mapped buffer of `bytes` bytes to copy from; none on failure. */
+    pub(file) static fn makeStaging(mut core : DeviceCore, bytes : i64) : GpuBuffer {
+        let ctx = core.vulkan.ctx;
         let staging : GpuBuffer = VkMem::makeBuffer(
             ctx,
-            mut heap,
+            mut core.heap,
             bytes,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             MemUse::Staging
         );
-        if (staging.isNone() || staging.mapped() == 0) {
-            VkMem::destroyBuffer(ctx, mut heap, staging);
-            return -1;
+        if (staging.mapped() == 0) {
+            VkMem::destroyBuffer(ctx, mut core.heap, staging);
+            return GpuBuffer::none();
         }
-        Mem::copy(staging.mapped(), img.base(), bytes);
+        return staging;
+    }
 
-        let usage : i32 = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        let image : GpuImage = VkMem::makeImage(ctx, mut heap, format, w, h, mips, layers, usage);
-        if (image.isNone()) {
-            VkMem::destroyBuffer(ctx, mut heap, staging);
-            return -1;
+    /**
+     * An image of `shape` with `regions` of `staging` in it, ready to be sampled; none on failure.
+     * `staging` is let go either way.
+     */
+    pub(file) fn upload(
+        mut self,
+        mut core : DeviceCore,
+        serial : i64,
+        staging : GpuBuffer,
+        shape : TextureShape,
+        regions : VkBufferImageCopy[]
+    ) : GpuImage {
+        let ctx = core.vulkan.ctx;
+        let image : GpuImage = VkMem::makeImage(
+            ctx,
+            mut core.heap,
+            shape.format,
+            shape.width,
+            shape.height,
+            shape.mips,
+            shape.layers,
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
+        );
+        let sent : bool = !image.isNone() && self.copy(mut core, staging, image, shape, regions);
+        if (!sent && self.lastError != VK_SUCCESS && core.cmd.pending) {
+            // Submitted and not known to be finished: the copy may still read the buffer and
+            // write the image. The graveyard frees them once the device has gone idle, the
+            // earliest that is known to be safe.
+            core.grave.buryBuffer(staging, serial);
+            core.grave.buryImage(image, serial);
+            return GpuImage::none();
         }
-        let cb : i64 = cmd.oneShotBegin(ctx);
+        VkMem::destroyBuffer(ctx, mut core.heap, staging);
+        if (!sent) {
+            VkMem::destroyImage(ctx, mut core.heap, image);
+            return GpuImage::none();
+        }
+        return image;
+    }
+
+    /** Copy `regions` of `staging` into `image` and wait for it; whether it is done. */
+    pub(file) fn copy(
+        mut self,
+        mut core : DeviceCore,
+        staging : GpuBuffer,
+        image : GpuImage,
+        shape : TextureShape,
+        regions : VkBufferImageCopy[]
+    ) : bool {
+        let ctx = core.vulkan.ctx;
+        let cb : i64 = core.cmd.oneShotBegin(ctx);
         if (cb == 0) {
-            VkMem::destroyBuffer(ctx, mut heap, staging);
-            VkMem::destroyImage(ctx, mut heap, image);
-            return -1;
+            return false;
         }
-        self.recordUploadBc(ctx, mut cmd, cb, staging, image.image, img, mips);
-        let sent : i32 = cmd.oneShotEnd(ctx, cb);
-        if (sent != VK_SUCCESS) {
-            self.lastError = sent;
-            if (cmd.pending) {
-                grave.buryBuffer(staging, serial);
-                grave.buryImage(image, serial);
-            } else {
-                VkMem::destroyBuffer(ctx, mut heap, staging);
-                VkMem::destroyImage(ctx, mut heap, image);
-            }
-            return -1;
-        }
-        VkMem::destroyBuffer(ctx, mut heap, staging);
-        return self.finish(ctx, mut heap, pipes, image, format, slot, w, h, layers, mips, desc, 1);
+        core.cmd.fillImage(ctx, cb, staging.buffer, regions, ImageMove {
+            image: image.image,
+            mips: shape.mips,
+            layers: shape.layers,
+            from: ImageUse::unused(),
+            to: ImageUse::sampled(),
+        });
+        self.lastError = core.cmd.oneShotEnd(ctx, cb);
+        return self.lastError == VK_SUCCESS;
     }
 
     /**
