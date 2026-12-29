@@ -35,8 +35,8 @@
 // image**, not per frame in flight. A frame-in-flight semaphore can be signalled again
 // while the presentation engine is still waiting on it for an earlier use; an image can
 // only be re-acquired after its previous present has consumed its semaphore. The "image is
-// available" semaphore, which the acquire signals, is per frame in flight and lives in the
-// backend.
+// available" semaphore, which the acquire signals, is per frame in flight and is
+// `WindowFrames`'s.
 //
 // # Recreating
 //

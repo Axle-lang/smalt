@@ -19,7 +19,7 @@ use crate::gpu::image::Image;
 use crate::gpu::device::image_move::{ImageMove, ImageUse};
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
-use crate::gpu::vk::vk_frame::FRAMES_IN_FLIGHT;
+use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
 use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
 use crate::gpu::vk::vk_textures::VkTextures;

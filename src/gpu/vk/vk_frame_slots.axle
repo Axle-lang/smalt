@@ -1,16 +1,17 @@
 // vk_frame_slots — what each frame in flight has of its own.
 //
 // The CPU records frame N + 1 while the GPU runs frame N, so whatever a frame writes and
-// the GPU reads exists once per frame in flight: the command buffer, the uniform block
-// and the descriptor set that names it, and the semaphore its acquire signals. A slot is
-// written again only after the submission that last used it (`sent`) has finished.
+// the GPU reads exists once per frame in flight: the command buffer, and the uniform block
+// with the descriptor set that names it. `WindowFrames` says whose turn it is, and that the
+// GPU has finished with it.
 
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
-use crate::gpu::vk::vk_frame::{FRAME_BYTES, FRAMES_IN_FLIGHT};
+use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
+use crate::gpu::vk::vk_frame::FRAME_BYTES;
 use crate::gpu::vk::vk_pipelines::VkPipelines;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
@@ -24,14 +25,8 @@ use crate::sys::vk::vk_types::{
 
 /** The per-frame objects, one of each a slot. */
 pub(crate) class VkFrameSlots {
-    /** The semaphore the slot's acquire signals. */
-    pub(crate) avail : i64[];
-
     /** The descriptor set of the slot's uniform block. */
     pub(crate) sets : i64[];
-
-    /** The serial of the slot's last submission; 0 before its first. */
-    pub(crate) sent : i64[];
 
     ubos : GpuBuffer[];
 
@@ -41,14 +36,10 @@ pub(crate) class VkFrameSlots {
     /** Empty slots; `make` fills them. */
     constructor() {
         let n : i64 = FRAMES_IN_FLIGHT as i64;
-        self.avail = new i64[n];
         self.sets = new i64[n];
-        self.sent = new i64[n];
         self.ubos = new GpuBuffer[n];
         for (i of 0..n) {
-            self.avail[i] = 0;
             self.sets[i] = 0;
-            self.sent[i] = 0;
             self.ubos[i] = GpuBuffer::none();
         }
         self.cbs = Mem::takeZeroed(n * 8);
@@ -67,25 +58,10 @@ pub(crate) class VkFrameSlots {
         }
         for (i of 0..FRAMES_IN_FLIGHT) {
             let k : i64 = i as i64;
-            if (!self.makeSemaphore(ctx, k) || !self.makeBlock(ctx, mut heap, k)
-                || !self.makeSet(ctx, pipes, k)) {
+            if (!self.makeBlock(ctx, mut heap, k) || !self.makeSet(ctx, pipes, k)) {
                 return false;
             }
         }
-        return true;
-    }
-
-    /** Slot `k`'s acquire semaphore. */
-    pub(file) fn makeSemaphore(mut self, ctx : VkContext, k : i64) : bool {
-        let r : i32 = ctx.table.createSemaphore(
-            ctx.device,
-            VkInit::semaphoreCreateInfo(),
-            Raw::at(ctx.scratch)
-        );
-        if (!VkErr::ok(r)) {
-            return false;
-        }
-        self.avail[k] = Mem::qwordAt(ctx.scratch, 0);
         return true;
     }
 
@@ -158,10 +134,6 @@ pub(crate) class VkFrameSlots {
             let k : i64 = i as i64;
             VkMem::destroyBuffer(ctx, mut heap, self.ubos[k]);
             self.ubos[k] = GpuBuffer::none();
-            if (self.avail[k] != 0) {
-                ctx.table.destroySemaphore(ctx.device, self.avail[k]);
-                self.avail[k] = 0;
-            }
         }
         Mem::release(self.cbs);
         self.cbs = 0;

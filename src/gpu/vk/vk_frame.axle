@@ -40,13 +40,6 @@ use crate::gpu::scene::{DrawItem, PassItem, Scene};
 use crate::kernel::mem::Mem;
 use crate::render::color::Color;
 
-/**
- * Frames the backend keeps in flight at once: one being recorded while one runs. Each
- * has its own copy of everything a frame writes — a uniform block, a staging buffer, a
- * fence — and the graveyard's arithmetic is in units of it.
- */
-pub(crate) const FRAMES_IN_FLIGHT : i32 = 2;
-
 /** `Frame.viewProj`. */
 pub(crate) const FRAME_VIEW_PROJ : i64 = 0;
 

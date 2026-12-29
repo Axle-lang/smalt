@@ -28,10 +28,11 @@ use crate::gpu::image::Image;
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
 use crate::gpu::vk::spirv::Spirv;
+use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
 use crate::gpu::vk::vk_frame::{
     DRAW_ALBEDO, DRAW_BYTES, DRAW_EXTRA, DRAW_MODEL, DRAW_PARAMS, FRAME_AMBIENT, FRAME_BYTES,
     FRAME_COUNTS, FRAME_EYE, FRAME_FOG_COLOR, FRAME_FOG_RANGE, FRAME_LIGHT_COL, FRAME_LIGHT_POS,
-    FRAME_SUN_COLOR, FRAME_SUN_DIR, FRAME_VIEW_PROJ, FRAMES_IN_FLIGHT, VkFrame, FRAME_INV_VIEW_PROJ,
+    FRAME_SUN_COLOR, FRAME_SUN_DIR, FRAME_VIEW_PROJ, VkFrame, FRAME_INV_VIEW_PROJ,
     FRAME_TARGET, FRAME_USER, DRAW_USER
 };
 use crate::gpu::vk::vk_msaa::VkMsaa;

@@ -225,8 +225,8 @@ a frame read back and checked.
  │   vk/       vk_backend · vk_frame_slots · vk_overlay · vk_pipelines · vk_textures    │
  │             vk_targets · vk_shaders · vk_uploads · vk_readback · vk_meshes · vk_msaa │
  │             vk_passes · vk_frame · spirv · vk_check (the headless test door)         │
- │   present/  window_device · vk_surface · vk_surface_query · vk_swapchain             │
-│             vk_semaphore_rest                                                        │
+ │   present/  window_device · window_frames · vk_surface · vk_surface_query            │
+ │             vk_swapchain · vk_semaphore_rest                                         │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
  │             vk_mem · vk_heap · heap_ranges · heap_check · image_move                 │
@@ -298,8 +298,8 @@ none.
 | Device memory ranges | `HeapRanges`, one a block | `GpuHeap::alloc` / `release` | one thread at a time | `GpuHeap` |
 | The `Frame` and `Draw` shader blocks | mapped uniform / push memory | `VkFrame::writeFrame` / `writeDraw` | before submit | the shaders |
 | The 2-D layer's pixels | `Renderer.layer` (a block that only grows; outgrown ones kept until `close()`) | the program, through `overlay()` | cleared on first `overlay()` of a frame | the backend |
-| Whether the swapchain is stale | `VkBackend.dirty` | set by `resize`, an out-of-date (or, at a moved size, suboptimal) acquire or present, and `abandon`; cleared only by a build that succeeded | read at the start of `render()` | `VkBackend::render` |
-| Whether the GPU is gone | `VkBackend.lost` | `VkBackend::note` (any `VkErr::isFatal` code) and the submit / fence paths | permanent once set | `isLost`, every entry point |
+| Whether the swapchain is stale | `WindowFrames.stale` | set by `resize`, an out-of-date (or, at a moved size, suboptimal) acquire or present, `abandon`, and targets that could not be remade; cleared only by a rebuild that succeeded | read at the start of `render()` | `VkBackend::render` |
+| Whether the window can show no more | `WindowFrames.lost`, or the device's own `lost` | `WindowFrames::note` (any `VkErr::isFatal` code) and the submit / wait paths | permanent once set | `isLost`, every entry point |
 | Where a renderer's handle generations start | `HandleTable` seed | `Renderer`'s constructor (clock mixed with the window) | once | `HandleTable` |
 
 ## The CPU fallback, and what it cannot show
@@ -343,7 +343,8 @@ a compiler that laid one out differently sends `Auto` to the CPU instead of hand
 garbage. Output records the driver fills (properties, capabilities) are not declared as structs
 but read at measured offsets (`vk_out`).
 
-**One frame**, with two in flight: wait for the slot's last submission → sweep the graveyard → acquire an
+**One frame**, with two in flight (what it takes to show one is `window_frames`, what is drawn in it
+is `vk_backend`): wait for the slot's last submission → sweep the graveyard → acquire an
 image, waiting at most a tenth of a second (an out-of-date swapchain is rebuilt and the frame
 skipped — that is how a resize is absorbed) → write the frame block, stage the overlay and any
 texture updates → record (the uploads; the scene pass: background, opaque then blended draws;
