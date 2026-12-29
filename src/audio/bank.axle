@@ -21,6 +21,7 @@
 
 use crate::audio::clip::Clip;
 use crate::audio::mixer::Mixer;
+use crate::audio::voice::VoiceHandle;
 
 /**
  * The loaded variants of one sound.
@@ -90,12 +91,12 @@ pub class SoundBank : Closeable {
     }
 
     /** Play one variant at a fixed gain — the listener's own sound. */
-    pub fn playRand(self, mut mx : Mixer, rnd : f64, gain : f64) : void {
+    pub fn playRand(self, mut mx : Mixer, rnd : f64, gain : f64) : VoiceHandle {
         let i : i32 = self.pick(rnd);
         if (i < 0) {
-            return;
+            return VoiceHandle::none();
         }
-        mx.play(self.clips[i], gain);
+        return mx.play(self.clips[i], gain);
     }
 
     /** Play one variant at a world position, fading to nothing at `range`. */
@@ -108,12 +109,12 @@ pub class SoundBank : Closeable {
         y : f64,
         z : f64,
         range : f64
-    ) : void {
+    ) : VoiceHandle {
         let i : i32 = self.pick(rnd);
         if (i < 0) {
-            return;
+            return VoiceHandle::none();
         }
-        mx.playAt(self.clips[i], gain, x, y, z, range);
+        return mx.playAt(self.clips[i], gain, x, y, z, range);
     }
 
     /**

@@ -40,7 +40,7 @@
 
 use std::numeric::math;
 
-use crate::audio::{clip, mixer, bank};
+use crate::audio::{clip, voice, voice_mix, block_pace, mixer, bank};
 use crate::core::{error, init, timer, pool, event, keyboard, mouse, pump};
 use crate::gpu::{free_slot, frame_pixels, backend, renderer};
 use crate::gpu::{handle, light, image, bc_image, bc_decode, mesh_builder, scene, shader};

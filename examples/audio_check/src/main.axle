@@ -5,6 +5,8 @@
 // cycle turns — and those are the three things that are wrong when a game
 // is silent. So this counts failures, the way `math_check` does.
 //
+// What the voices add up to needs no device: `mix_checks` asserts it sample by sample.
+//
 // It DOES emit sound, briefly: the only honest way to show the device
 // accepted blocks is to give it some.
 //
@@ -18,7 +20,9 @@
 // one-off device start-up in the hundreds of milliseconds, and a window
 // that did not absorb it would measure that stall rather than the cycle.
 
-use smalt::{Clip, Mixer, SoundBank, Clock};
+use smalt::{Clip, Mixer, SoundBank, Clock, VoiceDesc, mixerLoop};
+
+use crate::mix_checks::MixChecks;
 
 /** Frames `tone.wav` holds, and therefore what decoding must produce. */
 const EXPECTED_FRAMES : i32 = 7888;
@@ -28,6 +32,73 @@ const PUMP_MS : i64 = 2000;
 
 /** Blocks in flight; submitting only this many proves nothing recycled. */
 const BLOCKS_IN_FLIGHT : i32 = 4;
+
+/** The least time `tone.wav`, 179 ms long, may take with no device: its blocks are 23 ms. */
+const UNHEARD_LEAST_MS : i64 = 150;
+
+/** Sounds each of two threads starts, moves and stops while another pumps. */
+const BUSY_SOUNDS : i32 = 3000;
+
+/**
+ * Start sounds of a clip of its own and stop them, as another thread does on the same mixer;
+ * how many were lost. Two that took the same voice, or a stop that hit another's, leave a
+ * handle that lies.
+ */
+fn playMany(mut mixer : Mixer) : i32 {
+    let clip = Clip::load("tone.wav");
+    var lost : i32 = 0;
+    for (i of 0..BUSY_SOUNDS) {
+        let h = mixer.start(clip, VoiceDesc { gain: 0.01, looping: true });
+        mixer.moveTo(h, 2.0, 0.0, 0.0);
+        mixer.setPaused(h, i % 2 == 0);
+        if (!mixer.isPlaying(h)) {
+            lost += 1;
+        }
+        mixer.stop(h);
+        if (mixer.isPlaying(h)) {
+            lost += 1;
+        }
+    }
+    mixer.stopClip(clip);
+    clip.close();
+    return lost;
+}
+
+/** Two threads play while a third pumps; how many claims did not hold. */
+fn playWhilePumped() : i32 {
+    let mixer = new Mixer();
+    let pumping = spawn mixerLoop(mut mixer);
+    let others = spawn playMany(mut mixer);
+    let mine : i32 = playMany(mut mixer);
+    let lost : i32 = mine + await others;
+    mixer.requestStop();
+    await pumping;
+    mixer.close();
+    if (lost != 0) {
+        println("FAIL: ${lost} sounds were lost between threads");
+        return 1;
+    }
+    return 0;
+}
+
+/** Without a device a sound still ends, in its own time; how many claims did not hold. */
+fn endsUnheard(mut mixer : Mixer, clip : Clip) : i32 {
+    let clock = new Clock();
+    let h = mixer.play(clip, 1.0);
+    let start = clock.ticks();
+    while (mixer.isPlaying(h) && clock.ticks() - start < PUMP_MS) {
+        mixer.pump();
+        clock.delay(1);
+    }
+    let took : i64 = clock.ticks() - start;
+    clock.close();
+    if (took < UNHEARD_LEAST_MS || took >= PUMP_MS) {
+        println("FAIL: with no device, a sound of 179 ms took ${took} ms");
+        return 1;
+    }
+    println("no output device: a sound of 179 ms ended after ${took} ms");
+    return 0;
+}
 
 fn main() : i32 {
     var failures = 0;
@@ -56,11 +127,14 @@ fn main() : i32 {
         failures += 1;
     }
 
+    failures += MixChecks::run();
+
     let mixer = new Mixer();
     let clock = new Clock();
 
     if (!mixer.isOpen()) {
         println("SKIP: no output device here; the block cycle is unchecked");
+        failures += endsUnheard(mut mixer, clip);
         mixer.close();
     } else {
         let bank = new SoundBank(1);
@@ -94,6 +168,7 @@ fn main() : i32 {
         mixer.close();
         bank.close();
     }
+    failures += playWhilePumped();
 
     clock.close();
     missing.close();

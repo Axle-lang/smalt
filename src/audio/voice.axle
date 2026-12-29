@@ -1,0 +1,126 @@
+// voice — one playing sound: how it is asked for, what names it, and what the mix keeps of it.
+//
+// A voice holds its clip's ADDRESS and frame count, never the `Clip`: a voice that owned one
+// would free samples somebody else owns. A stream's voice owns its ring, and frees it when it
+// ends.
+
+use crate::kernel::mem::Mem;
+
+/** The end of a voice that has none: a loop. */
+pub(crate) const VOICE_ENDLESS : i64 = 9223372036854775807;
+
+/** Names a sound that was started. One that ended, was stopped or was cut names nothing. */
+pub struct VoiceHandle {
+    /** The voice; -1 for none. */
+    pub index : i32 = -1;
+
+    /** Which of the sounds that had this voice. */
+    pub gen : i32 = 0;
+
+    /** The handle that names no sound: what one that could not start answers. */
+    pub static fn none() : VoiceHandle {
+        return VoiceHandle { index: -1, gen: 0 };
+    }
+
+    /** Whether this names no sound at all. */
+    pub fn isNone(self) : bool {
+        return self.index < 0;
+    }
+}
+
+/** How a clip is played (`Mixer::start`). */
+pub struct VoiceDesc {
+    /** How loud: 1 is as recorded. */
+    pub gain : f64 = 1.0;
+
+    /** Whether to start over at the end, until it is stopped. */
+    pub looping : bool = false;
+
+    /** Whether it comes from `x`, `y`, `z` and fades to nothing at `range`. */
+    pub positional : bool = false;
+
+    pub x : f64 = 0.0;
+    pub y : f64 = 0.0;
+    pub z : f64 = 0.0;
+
+    /** Distance at which a positional sound has faded to nothing. */
+    pub range : f64 = 16.0;
+}
+
+/** The two gains of a voice at one moment: one per ear. */
+pub(crate) struct EarGains {
+    pub left  : f64 = 0.0;
+    pub right : f64 = 0.0;
+
+    /** Whether nothing is heard. */
+    pub(crate) fn isSilent(self) : bool {
+        return self.left <= 0.0 && self.right <= 0.0;
+    }
+}
+
+/** What the mix keeps of a playing sound. */
+pub(crate) struct Voice {
+    /** Whether this voice is playing, or paused. */
+    pub active : bool = false;
+
+    /** Goes up at every sound that has this voice: `VoiceHandle.gen`. */
+    pub gen : i32 = 0;
+
+    /** Where the samples are. */
+    pub base : i64 = 0;
+
+    /** Samples in a frame there: 1, or 2 for a stereo stream. */
+    pub channels : i32 = 1;
+
+    /** Frames there: the clip's length, or the ring's. */
+    pub frames : i64 = 0;
+
+    /** Frames played, those of earlier rounds included. */
+    pub cursor : i64 = 0;
+
+    /** Where `cursor` stops: a clip's length, `VOICE_ENDLESS`, or what a stream was fed. */
+    pub end : i64 = 0;
+
+    /** Whether the samples are a ring that the program feeds, which this voice owns. */
+    pub stream : bool = false;
+
+    /** Whether a stream gets no more, and ends when it runs out. */
+    pub finished : bool = false;
+
+    pub paused   : bool = false;
+    pub stopping : bool = false;
+
+    /** What was asked for. */
+    pub desc : VoiceDesc = VoiceDesc { gain: 1.0 };
+
+    /** What each ear heard at the end of the last block; the next one goes on from there. */
+    pub heard : EarGains = EarGains { left: 0.0, right: 0.0 };
+
+    /** Whether nothing of it was mixed yet: it then starts at its gain rather than fading in. */
+    pub fresh : bool = true;
+
+    /** Frames readable at once from the cursor: up to the end, or where the samples wrap. */
+    pub(crate) fn run(self) : i64 {
+        return (self.end - self.cursor).min(self.frames - self.cursor % self.frames);
+    }
+
+    /** Whether it has nothing more to play, ever. */
+    pub(crate) fn isOver(self) : bool {
+        return self.cursor >= self.end && (!self.stream || self.finished);
+    }
+
+    /** Frames a stream still takes; 0 for anything else. */
+    pub(crate) fn room(self) : i64 {
+        if (!self.stream || self.finished) {
+            return 0;
+        }
+        return self.frames - (self.end - self.cursor);
+    }
+
+    /** Give back what it owns. */
+    pub(crate) fn giveBack(self) : void {
+        if (self.stream) {
+            Mem::release(self.base);
+        }
+    }
+}
