@@ -1,0 +1,5 @@
+// win32_crt — the C runtime's own functions for UTF-16 names.
+
+/** `FILE *_wfopen(const wchar_t *filename, const wchar_t *mode)`. */
+@link(symbol="_wfopen")
+pub extern "C" fn wfopen(path : ptr, mode : ptr) : ptr;

@@ -21,6 +21,7 @@ use crate::io::file::AssetFile;
 use crate::kernel::blob::Blob;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
+use crate::platform::sys_file::SysFile;
 use crate::render::color::Color;
 use crate::render::frame::Frame;
 use crate::render::texture::Texture;
@@ -250,7 +251,7 @@ pub class Bmp {
         let stride : i32 = Bmp::stride(w, Bmp::WRITE_BPP);
         let header : Blob = new Blob(sizeof<BMPHEADER>());
         let row : Blob = new Blob(stride as i64);
-        let stream = fs::fopen(path, Bmp::MODE_WRITE);
+        let stream = SysFile::open(path, Bmp::MODE_WRITE);
         if (Raw::isNil(stream)) {
             header.close();
             row.close();

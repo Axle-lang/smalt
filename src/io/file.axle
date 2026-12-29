@@ -19,6 +19,7 @@ use std::io::path::Path;
 
 use crate::kernel::blob::Blob;
 use crate::kernel::raw::Raw;
+use crate::platform::sys_file::SysFile;
 
 /** Whole-file reads. */
 pub class AssetFile {
@@ -64,7 +65,7 @@ pub class AssetFile {
         if (base == 0 || bytes <= 0) {
             return 0;
         }
-        let stream = fs::fopen(path, AssetFile::MODE_READ);
+        let stream = SysFile::open(path, AssetFile::MODE_READ);
         if (Raw::isNil(stream)) {
             return 0;
         }
@@ -82,7 +83,7 @@ pub class AssetFile {
      * it is and gets back how much arrived.
      */
     pub static fn readAll(path : string) : Blob ! IOException {
-        let stream = fs::fopen(path, AssetFile::MODE_READ);
+        let stream = SysFile::open(path, AssetFile::MODE_READ);
         if (Raw::isNil(stream)) {
             throw IOException("cannot open ${path}");
         }
