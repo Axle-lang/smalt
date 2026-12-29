@@ -1,0 +1,14 @@
+// sys_file — the platform seam that opens a file by its name, on Linux.
+//
+// THE CONTRACT: `open(path, mode)` answers the C stream that `fopen` would, nil when there is
+// none. `path` is UTF-8 on every port, which is what `fopen` takes here.
+
+use std::ffi::libc::fs;
+
+/** Files by name. */
+pub(crate) class SysFile {
+    /** The file at `path`, opened as `mode` says (`fopen`'s); nil when it cannot be. */
+    pub(crate) static fn open(path : string, mode : string) : ptr {
+        return fs::fopen(path, mode);
+    }
+}
