@@ -11,9 +11,9 @@ use crate::gpu::device::device_extensions::DeviceExtensions;
 use crate::gpu::device::gpu_caps::{Cap, CapSet};
 use crate::gpu::device::gpu_desc::GpuDesc;
 use crate::gpu::device::gpu_limits::{GpuIdentity, GpuLimits};
-use crate::gpu::device::vk_adapter::{FlagFilter, QueueFilter, VkAdapter};
+use crate::gpu::device::vk_adapter::{FlagFilter, QueueFilter, VkAdapter, VkFamily};
 use crate::gpu::device::vk_context::VkContext;
-use crate::gpu::device::vk_features::{FeatureWish, VkFeatures};
+use crate::gpu::device::vk_features::VkFeatures;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{VK_API_VERSION_1_1, VK_QUEUE_COMPUTE_BIT, VK_QUEUE_GRAPHICS_BIT};
@@ -22,6 +22,7 @@ use crate::sys::vk::vk_out::{
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_COMPUTE_AND_GRAPHICS
 };
 use crate::sys::vk::vk_probe_table::VkProbeTable;
+use crate::sys::vk::vk_table::VkTable;
 
 /** A GPU of the machine. */
 pub struct GpuInfo {
@@ -41,6 +42,9 @@ pub(crate) class GpuSurvey : QueueFilter {
     physicals : i64[];
     infos     : GpuInfo[];
 
+    /** By GPU: a bit for each queue family that may be taken. */
+    allowed : i32[];
+
     /** What is needed, and the one GPU asked for (-1: any). */
     need  : Cap[];
     index : i32;
@@ -55,6 +59,7 @@ pub(crate) class GpuSurvey : QueueFilter {
     constructor(ctx : VkContext, probe : VkProbeTable, desc : GpuDesc) ! PlatformError {
         self.physicals = VkAdapter::devicesOf(ctx.table, ctx.instance);
         self.infos = new GpuInfo[self.physicals.length];
+        self.allowed = new i32[self.physicals.length];
         self.index = desc.index;
         self.need = new Cap[desc.need.length];
         for (i of 0..desc.need.length) {
@@ -62,7 +67,23 @@ pub(crate) class GpuSurvey : QueueFilter {
         }
         for (i of 0..self.physicals.length) {
             self.infos[i] = GpuSurvey::look(ctx, probe, self.physicals[i]);
+            self.allowed[i] = ~0;
         }
+    }
+
+    /** From now on, take only queue families that `filter` takes too. */
+    pub(crate) fn keepOnly(mut self, table : VkTable, mut filter : QueueFilter) : void ! PlatformError {
+        for (i of 0..self.physicals.length) {
+            let families : VkFamily[] = VkAdapter::familiesOf(table, self.physicals[i]);
+            var taken : i32 = 0;
+            for (k of 0..families.length) {
+                if (filter.score(self.physicals[i], families[k].index, families[k].flags) > 0) {
+                    taken = taken | (1 << families[k].index);
+                }
+            }
+            self.allowed[i] = taken;
+        }
+        self.reason = filter.refusal();
     }
 
     /** How many GPUs there are. */
@@ -89,6 +110,9 @@ pub(crate) class GpuSurvey : QueueFilter {
     pub(crate) fn score(mut self, physical : i64, family : i32, flags : i32) : i32 {
         let i : i64 = self.indexOf(physical);
         if ((flags & VK_QUEUE_COMPUTE_BIT) == 0 || (self.index >= 0 && self.index as i64 != i)) {
+            return 0;
+        }
+        if (((self.allowed[i] >>> family) & 1) == 0) {
             return 0;
         }
         let missing : string = self.infos[i].caps.lacking(self.need);
@@ -144,9 +168,7 @@ pub(crate) class GpuSurvey : QueueFilter {
 
     /** The capabilities that are plain Vulkan 1.0 features. */
     pub(file) static fn featureCaps(ctx : VkContext, physical : i64) : CapSet ! PlatformError {
-        let found : VkFeatures = VkFeatures::read(ctx.table, physical, FeatureWish {
-            kernels: true,
-        });
+        let found : VkFeatures = VkFeatures::read(ctx.table, physical, false);
         return CapSet::core()
             .with(Cap::Float64, found.float64)
             .with(Cap::Int64, found.int64)

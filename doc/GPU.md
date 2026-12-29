@@ -13,8 +13,8 @@ because it is the reason the work was done — how a CPU-rasterised game such as
 > validation layer (CI does, on every push); the Wayland port's Vulkan path has not been run — see
 > [How it is checked](#how-it-is-checked-and-what-is-not).
 
-A program that wants the GPU to compute and not to draw uses `GpuDevice`, which needs no window:
-[`COMPUTE.md`](COMPUTE.md).
+Work of the program's own — kernels, draws into images — goes to a `GpuDevice`: one without a window, or
+the one a `Renderer` draws with, which `renderer.device()` lends. [`COMPUTE.md`](COMPUTE.md).
 
 ## The idea
 
@@ -63,6 +63,7 @@ while (running) {
 | | |
 |---|---|
 | `Renderer` | The one object. Picks a backend, owns every GPU resource, draws a `Scene`. `Backend::Auto` (default) takes a Vulkan GPU and falls back to the CPU (a software Vulkan device is skipped unless `RendererDesc.softwareVulkan`); `Gpu` refuses to fall back and raises `PlatformError`; `Software` never asks. `backendName()` and `fallbackReason()` say what happened. |
+| `renderer.device()` | The `GpuDevice` it draws with, for the program's own work. `RendererDesc.need` asks for capabilities. |
 | `Scene` | One frame, *described*: camera, sun, ambient, fog, clear colour, up to eight `PointLight`s, and a list of draws. Reused every frame (`reset()` keeps the storage), so a frame allocates nothing. |
 | `MeshBuilder` | Triangles, assembled in the GPU's vertex format (below). `clear()` keeps capacity, so re-meshing a chunk is allocation-free after the first few. |
 | `Image` / `SamplerDesc` | RGBA texels with **layers** (a texture array) and how to sample them: nearest or linear, mip chain, anisotropy, repeat or clamp, and `cutout` — the alpha-test threshold a texture is drawn with, so its mip levels keep their coverage. |
@@ -224,7 +225,8 @@ a frame read back and checked.
  │   vk/       vk_backend · vk_frame_slots · vk_overlay · vk_pipelines · vk_textures    │
  │             vk_targets · vk_shaders · vk_uploads · vk_readback · vk_meshes · vk_msaa │
  │             vk_passes · vk_frame · spirv · vk_check (the headless test door)         │
- │   present/  vk_surface · vk_surface_query · vk_swapchain · vk_semaphore_rest         │
+ │   present/  window_device · vk_surface · vk_surface_query · vk_swapchain             │
+│             vk_semaphore_rest                                                        │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
  │             vk_mem · vk_heap · heap_ranges · heap_check · image_move                 │
@@ -252,9 +254,13 @@ The Vulkan code is three directories, each above the next. `device/` is the GPU 
 an instance, a device, memory, numbered submissions. It imports neither `video/` nor `render/`,
 which `check_seam.sh` holds, so work that shows nothing can be built on it alone. `present/` is a
 window as Vulkan sees one, and the only directory of the three that is handed a `Window`. `vk/` is
-the renderer's backend, built on both. A `VkContext` is opened in two steps for that reason: the
-instance; then, once the caller has made its surface, the device — chosen by a `QueueFilter`
-that `present/` implements by asking which GPU can show the surface.
+the renderer's backend, built on both. A device is opened in steps for that reason (`gpu_opening`):
+the instance; then, once `window_device` has made its surface, the choice of a GPU, from which a
+`QueueFilter` of `present/` leaves out those that cannot show it.
+
+**There is one device.** The backend draws on the core of a `GpuDevice` (`device_core`) and has no
+queue, memory or graveyard of its own, which is why it can lend that device. A program may use it from
+other threads, so whatever the backend does with it is done under the device's lock.
 
 ### Why the seams are where they are
 
@@ -288,7 +294,7 @@ none.
 | Which backend slot a handle names | `HandleTable` | `Renderer` (upload / release) | any time, single thread | `Renderer` |
 | A mesh's GPU buffers | `VkMeshes` slot | `VkMeshes::create` / `update` | `update` writes a *new* pair and buries the old | `VkBackend::recordDraw` |
 | When a GPU object may be destroyed | `VkGraveyard` | `bury…` at release; `sweep` at frame start | `sweep` runs after the slot's submission is waited on | — |
-| Which work has finished | `VkSubmissions.completed` | `VkSubmissions::wait` | only grows | `VkGraveyard`, `VkBackend` |
+| Which work has finished | `VkSubmissions.completed` | `VkSubmissions::wait`, under the device's lock | only grows | `VkGraveyard`, `VkBackend`, `GpuDevice` |
 | Device memory ranges | `HeapRanges`, one a block | `GpuHeap::alloc` / `release` | one thread at a time | `GpuHeap` |
 | The `Frame` and `Draw` shader blocks | mapped uniform / push memory | `VkFrame::writeFrame` / `writeDraw` | before submit | the shaders |
 | The 2-D layer's pixels | `Renderer.layer` (a block that only grows; outgrown ones kept until `close()`) | the program, through `overlay()` | cleared on first `overlay()` of a frame | the backend |
@@ -325,7 +331,8 @@ its first format; if that is an sRGB one the picture comes out lighter than the 
 
 **Vulkan 1.0 plus `VK_KHR_surface` / `VK_KHR_swapchain`.** Not 1.3 with dynamic rendering: the
 floor every driver, every Vulkan-over-Metal layer and the software rasteriser answers. Nothing
-here needs a later feature, so the backend runs where a loader does.
+here needs a later feature, so the backend runs where a loader does. The device is opened with up to
+1.2 where there is one, for the capabilities a program may ask of it.
 
 **The bindings** (`src/sys/vk/`) were written from the Khronos registry — about 85 commands and
 60 records — with every size and offset measured by a C compiler against the real

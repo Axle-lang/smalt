@@ -1,11 +1,9 @@
 // vk_context — an instance, a device and a queue: what every other Vulkan object is
 // made from.
 //
-// A context knows nothing of windows. It is opened in two steps, because what goes
-// between them is the caller's: the constructor loads Vulkan and makes the instance;
-// `openDevice` picks a GPU and makes the device. A renderer makes its window's surface in
-// between, and hands `openDevice` the filter that asks which GPU can show it
-// (`gpu::present`); a program that only computes calls one after the other.
+// A context knows nothing of windows. It is opened in steps, because what goes between them
+// is `gpu_opening`'s: the constructor loads Vulkan and makes the instance; `pickAdapter` picks
+// a GPU; `makeDevice` makes the device.
 //
 // A failure of either raises `PlatformError` with the call that failed and what the driver
 // said, and leaves nothing behind. Everything the rest of the GPU layer needs from the
@@ -32,7 +30,7 @@ use crate::core::error::PlatformError;
 use crate::gpu::device::gpu_kind::GpuKind;
 use crate::gpu::device::vk_adapter::{QueueFilter, VkAdapter};
 use crate::gpu::device::vk_error::VkErr;
-use crate::gpu::device::vk_features::{FeatureWish, VkFeatures};
+use crate::gpu::device::vk_features::VkFeatures;
 use crate::gpu::device::vk_instance::VkInstanceMaker;
 use crate::gpu::device::vk_limits::VkLimits;
 use crate::gpu::device::vk_names::VkNames;
@@ -105,8 +103,8 @@ pub(crate) struct ContextDesc {
     /** Accept a Vulkan that runs on the CPU. */
     pub software : bool = false;
 
-    /** The features to turn on where the device has them. */
-    pub wish : FeatureWish;
+    /** Keep accesses past the end of a buffer inside it. */
+    pub robust : bool = false;
 
     /** The newest Vulkan to use; an older loader gives what it has. */
     pub version : i32;
@@ -126,7 +124,7 @@ pub(crate) class VkContext {
     /** `VkPhysicalDevice`. */
     pub(crate) physical : i64 = 0;
 
-    /** `VkDevice`; 0 until `openDevice`. */
+    /** `VkDevice`; 0 until `makeDevice`. */
     pub(crate) device : i64 = 0;
 
     /** `VkQueue` — the one queue. */
@@ -227,20 +225,7 @@ pub(crate) class VkContext {
         }
     }
 
-    /**
-     * Pick the best GPU with a queue `filter` takes, and make the device with
-     * `extensions`. On failure the context holds no device and is still to be closed.
-     */
-    pub(crate) fn openDevice(
-        mut self,
-        mut filter : QueueFilter,
-        extensions : VkNames
-    ) : void ! PlatformError {
-        self.pickAdapter(mut filter);
-        self.makeDevice(extensions);
-    }
-
-    /** The first half of `openDevice`: a caller whose extensions depend on the GPU looks in between. */
+    /** Pick the best GPU with a queue `filter` takes. On failure the context is still to be closed. */
     pub(crate) fn pickAdapter(mut self, mut filter : QueueFilter) : void ! PlatformError {
         let found : VkAdapter = VkAdapter::pick(
             self.table,
@@ -255,12 +240,12 @@ pub(crate) class VkContext {
         self.table.getPhysicalDeviceMemoryProperties(self.physical, Raw::at(self.memProps));
     }
 
-    /** The second half: the device of the picked GPU, with `extensions`. */
+    /** Make the device of the picked GPU, with `extensions`. */
     pub(crate) fn makeDevice(mut self, extensions : VkNames) : void ! PlatformError {
         if (extensions.incomplete) {
             throw PlatformError("vulkan: out of memory naming the device's extensions");
         }
-        self.features = VkFeatures::read(self.table, self.physical, self.desc.wish);
+        self.features = VkFeatures::read(self.table, self.physical, self.desc.robust);
         self.createDevice(extensions);
         self.table.getDeviceQueue(self.device, self.family, 0, Raw::at(self.scratch));
         self.queue = Mem::qwordAt(self.scratch, 0);
@@ -302,8 +287,8 @@ pub(crate) class VkContext {
 
     /**
      * Whether a texture of block-compressed `format` can be sampled with linear filtering:
-     * the device enabled `textureCompressionBC` and says the format has the sampled-image
-     * and linear-filter features. False when it was not wished for.
+     * it has `textureCompressionBC`, and says the format has the sampled-image and linear-filter
+     * features.
      */
     pub(crate) fn takesBc(self, format : i32) : bool {
         if (!self.features.bcTextures) {

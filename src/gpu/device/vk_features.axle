@@ -2,7 +2,7 @@
 //
 // Vulkan enables nothing by itself: a feature is asked for when the device is made, and
 // asking for one it lacks is an error. So what the physical device reports is read first,
-// and the record the device is made with holds exactly what was both wanted and found.
+// and the record the device is made with holds what was found.
 
 use crate::core::error::PlatformError;
 use crate::kernel::mem::Mem;
@@ -16,21 +16,6 @@ use crate::sys::vk::vk_out::{
 };
 use crate::sys::vk::vk_table::VkTable;
 use crate::sys::vk::vk_types::{VkInit, VkPhysicalDeviceFeatures};
-
-/** The features a program would use if the device has them. */
-pub(crate) struct FeatureWish {
-    /** Block-compressed textures. */
-    pub bcTextures : bool = false;
-
-    /** Accesses past the end of a buffer kept inside it. */
-    pub robust : bool = false;
-
-    /**
-     * What kernels can declare: 64-bit floats and integers, 16-bit integers, and every format
-     * of stored image.
-     */
-    pub kernels : bool = false;
-}
 
 /** The features a device was made with. */
 pub(crate) struct VkFeatures {
@@ -51,11 +36,14 @@ pub(crate) struct VkFeatures {
     /** Whether `shaderStorageImageExtendedFormats` is on. */
     pub storageFormats : bool = false;
 
-    /** What `wish` asks for and `physical` has. */
+    /**
+     * What `physical` has. `robust`, which every GPU has and some pay for, is on only when asked
+     * for.
+     */
     pub(crate) static fn read(
         table : VkTable,
         physical : i64,
-        wish : FeatureWish
+        robust : bool
     ) : VkFeatures ! PlatformError {
         let block : i64 = Mem::takeZeroed(VKO_PHYSICAL_DEVICE_FEATURES_BYTES);
         if (block == 0) {
@@ -66,13 +54,12 @@ pub(crate) struct VkFeatures {
         let has = (at : i64) => Mem::dwordAt(block, at) != 0;
         return VkFeatures {
             anisotropy: has(VKO_PHYSICAL_DEVICE_FEATURES_SAMPLER_ANISOTROPY),
-            bcTextures: wish.bcTextures && has(VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC),
-            robust: wish.robust,
-            float64: wish.kernels && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64),
-            int64: wish.kernels && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT64),
-            int16: wish.kernels && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT16),
-            storageFormats: wish.kernels
-                && has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_STORAGE_IMAGE_EXTENDED_FORMATS),
+            bcTextures: has(VKO_PHYSICAL_DEVICE_FEATURES_TEXTURE_COMPRESSION_BC),
+            robust: robust,
+            float64: has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64),
+            int64: has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT64),
+            int16: has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_INT16),
+            storageFormats: has(VKO_PHYSICAL_DEVICE_FEATURES_SHADER_STORAGE_IMAGE_EXTENDED_FORMATS),
         };
     }
 

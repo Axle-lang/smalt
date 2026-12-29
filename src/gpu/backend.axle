@@ -17,6 +17,9 @@
 // Vulkan itself would allow more; the window system underneath does not.
 
 use crate::gpu::bc_image::BcImage;
+use crate::gpu::device::gpu_caps::Cap;
+use crate::gpu::device::gpu_device::GpuDevice;
+use crate::gpu::device::gpu_error::GpuError;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::Scene;
@@ -109,6 +112,18 @@ pub struct RendererDesc {
 
     /** The application's name, as the driver is told it. */
     pub appName : string = "smalt";
+
+    /**
+     * What `Renderer::device` has to be able to do beyond Vulkan 1.0: a GPU lacking one is not
+     * drawn with. As `GpuDesc.need`.
+     */
+    pub need : Cap[] = [Cap::Core];
+
+    /**
+     * Keep a shader or a kernel that reaches past the end of a buffer inside it. Off by default:
+     * smalt's own shaders never do, and some GPUs pay for it. As `GpuDesc.robust`.
+     */
+    pub robust : bool = false;
 }
 
 /** Where a frame was drawn, as the 2-D layer sees it. */
@@ -161,6 +176,9 @@ trait GpuBackend {
 
     /** Whether the work is done by a GPU. */
     fn isGpu(self) : bool;
+
+    /** The device the work is done on; an error where there is none. */
+    fn device(self) : GpuDevice ! GpuError;
 
     /**
      * Whether the backend stopped working for good — the device or the surface was lost,

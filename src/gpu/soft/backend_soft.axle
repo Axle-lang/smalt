@@ -40,6 +40,8 @@
 use crate::gpu::backend::{FramePixels, GpuBackend, OverlayView};
 use crate::gpu::bc_decode::BcDecode;
 use crate::gpu::bc_image::BcImage;
+use crate::gpu::device::gpu_device::GpuDevice;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
@@ -102,6 +104,11 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
     /** Always false: this is the CPU. */
     pub(crate) fn isGpu(self) : bool {
         return false;
+    }
+
+    /** There is none: always an error. */
+    pub(crate) fn device(self) : GpuDevice ! GpuError {
+        throw GpuError(GpuFault::Unavailable, "the CPU is drawing: there is no GPU to share");
     }
 
     /** Always false: the CPU has nothing to lose. */

@@ -1,0 +1,82 @@
+// window_device — a device that can show what it makes in one window.
+//
+// A window's surface is made from the instance and decides which GPU will do, so it comes in the
+// middle of opening the device; and it goes before the instance does. Both orders are here, for
+// the two that show something: `Renderer`'s backend and `Presenter`.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::device_core::DeviceCore;
+use crate::gpu::device::gpu_desc::GpuDesc;
+use crate::gpu::device::gpu_device::GpuDevice;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
+use crate::gpu::device::gpu_opening::GpuOpening;
+use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::vk_names::VkNames;
+use crate::gpu::present::vk_surface::VkSurface;
+use crate::video::window::Window;
+
+/** A window's surface, and a device that draws and presents to it. */
+pub(crate) class WindowDevice {
+    pub(crate) gpu     : GpuDevice;
+    pub(crate) surface : VkSurface;
+
+    /**
+     * The best GPU that has what `desc` needs and can show `win`. An error leaves nothing open: a
+     * window that still had a surface could not be drawn to by the CPU.
+     */
+    constructor(win : Window, desc : GpuDesc) ! GpuError {
+        let vulkan : GpuOpening = WindowDevice::instance(desc);
+        let surface : VkSurface = WindowDevice::surfaceOf(mut vulkan, win);
+        let info : GpuInfo = WindowDevice::choose(mut vulkan, mut surface, desc);
+        self.surface = surface;
+        self.gpu = new GpuDevice(new DeviceCore(own vulkan, own info));
+    }
+
+    /** An instance that surfaces can be made from. */
+    pub(file) static fn instance(desc : GpuDesc) : GpuOpening ! GpuError {
+        let extensions = new VkNames();
+        defer extensions.close();
+        VkSurface::instanceExtensions(mut extensions);
+        return GpuOpening::beginWith(desc, extensions);
+    }
+
+    /** The surface of `win`; on an error `vulkan` is closed. */
+    pub(file) static fn surfaceOf(mut vulkan : GpuOpening, win : Window) : VkSurface ! GpuError {
+        try {
+            return new VkSurface(vulkan.ctx, win);
+        } catch e : PlatformError {
+            vulkan.close();
+            throw GpuError(GpuFault::Unavailable, e.message);
+        }
+    }
+
+    /** Pick a GPU that can present to `surface`, and make its device; on an error both are closed. */
+    pub(file) static fn choose(
+        mut vulkan : GpuOpening,
+        mut surface : VkSurface,
+        desc : GpuDesc
+    ) : GpuInfo ! GpuError {
+        let extensions = new VkNames();
+        defer extensions.close();
+        VkSurface::deviceExtensions(mut extensions);
+        try {
+            vulkan.showOn(mut surface);
+            return vulkan.chooseWith(desc, mut extensions);
+        } catch e : GpuError {
+            surface.close(vulkan.ctx);
+            vulkan.close();
+            throw GpuError(e.kind, e.message);
+        }
+    }
+
+    /** The device's core, for whoever holds its lock. */
+    pub(crate) fn core(self) : DeviceCore {
+        return self.gpu.core;
+    }
+
+    /** Close the surface, whose swapchain is gone, and then the device. */
+    pub(crate) fn close(mut self) : void {
+        self.surface.close(self.gpu.core.vulkan.ctx);
+        self.gpu.core.close();
+    }
+}

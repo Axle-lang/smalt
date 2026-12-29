@@ -2,15 +2,15 @@
 //
 // In order: an instance of the newest version allowed, a look at every GPU, the choice of
 // one, its device with whatever the capabilities it has ask for. `GpuDevice::list` stops
-// after the second step.
+// after the second step, and `gpu::present` makes its surface there, before the choice.
 
 use crate::core::error::PlatformError;
 use crate::gpu::device::device_extensions::DeviceExtensions;
 use crate::gpu::device::gpu_desc::{GpuDesc, GpuVersion};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault};
 use crate::gpu::device::gpu_survey::{GpuInfo, GpuSurvey};
+use crate::gpu::device::vk_adapter::QueueFilter;
 use crate::gpu::device::vk_context::{ContextDesc, VkContext};
-use crate::gpu::device::vk_features::FeatureWish;
 use crate::gpu::device::vk_names::VkNames;
 use crate::sys::vk::vk_compute_table::VkComputeTable;
 use crate::sys::vk::vk_raster_table::VkRasterTable;
@@ -27,19 +27,17 @@ pub(crate) class GpuOpening : Closeable {
     /** The GPUs. */
     pub(crate) survey : GpuSurvey;
 
-    /** Make the instance and look at the GPUs. */
-    constructor(desc : GpuDesc) ! PlatformError {
-        let none = new VkNames();
-        defer none.close();
+    /** Make the instance, with `extensions`, and look at the GPUs. */
+    constructor(desc : GpuDesc, extensions : VkNames) ! PlatformError {
         let ctx = new VkContext(
             ContextDesc {
                 appName: desc.appName,
                 validation: desc.validation,
                 software: desc.software || desc.index >= 0,
-                wish: FeatureWish { robust: desc.robust, kernels: true },
+                robust: desc.robust,
                 version: GpuOpening::versionOf(desc.maxVersion),
             },
-            none
+            extensions
         );
         self.probe = new VkProbeTable();
         self.compute = new VkComputeTable();
@@ -64,10 +62,20 @@ pub(crate) class GpuOpening : Closeable {
         }
     }
 
-    /** `GpuOpening` of `desc`, with the error a program sees. */
+    /** `GpuOpening` of `desc`, with nothing but Vulkan itself. */
     pub(crate) static fn begin(desc : GpuDesc) : GpuOpening ! GpuError {
+        let none = new VkNames();
+        defer none.close();
+        return GpuOpening::beginWith(desc, none);
+    }
+
+    /** `GpuOpening` of `desc`, with the instance's `extensions` and the error a program sees. */
+    pub(crate) static fn beginWith(
+        desc : GpuDesc,
+        extensions : VkNames
+    ) : GpuOpening ! GpuError {
         try {
-            return new GpuOpening(desc);
+            return new GpuOpening(desc, extensions);
         } catch e : PlatformError {
             throw GpuError(GpuFault::Unavailable, e.message);
         }
@@ -84,29 +92,54 @@ pub(crate) class GpuOpening : Closeable {
 
     /** Pick a GPU and make its device; on an error everything is closed. */
     pub(crate) fn choose(mut self, desc : GpuDesc) : GpuInfo ! GpuError {
+        let none = new VkNames();
+        defer none.close();
         try {
-            return self.open(desc);
+            return self.chooseWith(desc, mut none);
+        } catch e : GpuError {
+            self.close();
+            throw GpuError(e.kind, e.message);
+        }
+    }
+
+    /** Take only GPUs that `filter` takes: those that can show a window. */
+    pub(crate) fn showOn(mut self, mut filter : QueueFilter) : void ! GpuError {
+        try {
+            self.survey.keepOnly(self.ctx.table, mut filter);
+        } catch e : PlatformError {
+            throw GpuError(GpuFault::Unavailable, e.message);
+        }
+    }
+
+    /** `choose`, for a device with `extensions` too; on an error, `close` is still to be called. */
+    pub(crate) fn chooseWith(
+        mut self,
+        desc : GpuDesc,
+        mut extensions : VkNames
+    ) : GpuInfo ! GpuError {
+        try {
+            return self.open(desc, mut extensions);
         } catch e : PlatformError {
             // Once a GPU is picked, what others lack is not the reason.
-            let lacked : bool = self.survey.lacked && self.ctx.physical == 0;
-            self.close();
-            if (lacked) {
+            if (self.survey.lacked && self.ctx.physical == 0) {
                 throw GpuError(GpuFault::Missing, e.message);
             }
             throw GpuError(GpuFault::Unavailable, e.message);
         }
     }
 
-    /** `choose`, with nothing closed on an error. */
-    pub(file) fn open(mut self, desc : GpuDesc) : GpuInfo ! PlatformError {
+    /** `chooseWith`, before its errors are sorted. */
+    pub(file) fn open(
+        mut self,
+        desc : GpuDesc,
+        mut extensions : VkNames
+    ) : GpuInfo ! PlatformError {
         if (desc.index >= 0 && desc.index as i64 >= self.survey.count()) {
             let n : i64 = self.survey.count();
             throw PlatformError("vulkan: there is no GPU ${desc.index}; the machine has ${n}");
         }
         self.ctx.pickAdapter(mut self.survey);
         let info : GpuInfo = self.survey.info(self.survey.indexOf(self.ctx.physical));
-        let extensions = new VkNames();
-        defer extensions.close();
         DeviceExtensions::enable(info.caps, mut extensions);
         self.ctx.makeDevice(extensions);
         return info;

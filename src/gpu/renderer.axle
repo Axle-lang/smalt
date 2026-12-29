@@ -81,6 +81,8 @@
 use crate::core::error::PlatformError;
 use crate::gpu::backend::{Backend, FramePixels, GpuBackend, OverlayView, RendererDesc};
 use crate::gpu::bc_image::BcImage;
+use crate::gpu::device::gpu_device::GpuDevice;
+use crate::gpu::device::gpu_error::GpuError;
 use crate::gpu::handle::{HandleTable, MeshHandle, ShaderHandle, TextureHandle};
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
@@ -223,6 +225,18 @@ pub class Renderer : Closeable {
     pub fn isGpu(self) : bool {
         let b : GpuBackend = self.backends[0];
         return b.isGpu();
+    }
+
+    /**
+     * The GPU it draws with, for the program's own work (`doc/COMPUTE.md`). What is submitted before
+     * a `render` is over, as far as that frame can tell, when it is drawn.
+     *
+     * The renderer keeps it: closing it does nothing, and it is not to be used once the renderer
+     * is closed. Throws `GpuFault::Unavailable` on the CPU (`isGpu`).
+     */
+    pub fn device(self) : GpuDevice ! GpuError {
+        let b : GpuBackend = self.backends[0];
+        return b.device();
     }
 
     /**

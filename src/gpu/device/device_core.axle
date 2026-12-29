@@ -1,0 +1,242 @@
+// device_core — an open GPU and all that is on it, for whoever holds its lock.
+//
+// `GpuDevice` is the face of this: it takes the lock and checks what the program asks. A
+// `Renderer` draws on the same core, under the same lock, which is how both can use one GPU: one
+// queue with one count of what is over, one memory, one graveyard.
+//
+// Nothing here takes the lock. Whoever calls has it.
+
+use crate::gpu::device::batch_encoder::BatchEncoder;
+use crate::gpu::device::batch_slots::{BatchSlot, BatchSlots, SLOTS_MAX};
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_batch::GpuBatch;
+use crate::gpu::device::gpu_clock::GpuClock;
+use crate::gpu::device::gpu_desc::{BufferDesc, BufferMemory};
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::gpu_handles::{BufferHandle, GpuTicket};
+use crate::gpu::device::gpu_opening::GpuOpening;
+use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::staging_shelf::StagingShelf;
+use crate::gpu::device::vk_cmd::VkCmd;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_submissions::VkSubmissions;
+use crate::gpu::handle::HandleTable;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::VK_TIMEOUT;
+use crate::sys::vk::vk_types::{VkInit, VkSubmitInfo};
+
+/** A device, without its lock. */
+pub(crate) class DeviceCore {
+    pub(crate) vulkan  : GpuOpening;
+    pub(crate) info    : GpuInfo;
+    pub(crate) heap    : GpuHeap;
+    pub(crate) grave   : VkGraveyard;
+    pub(crate) cmd     : VkCmd;
+    pub(crate) subs    : VkSubmissions;
+    pub(crate) objects : DeviceObjects;
+    pub(crate) encoder : BatchEncoder;
+    pub(crate) slots   : BatchSlots;
+    pub(crate) clock   : GpuClock;
+
+    staging : StagingShelf;
+
+    /** The command buffer being sent: the driver reads it by address. */
+    sending : i64[];
+
+    pub(crate) closed : bool = false;
+    pub(crate) lost   : bool = false;
+
+    /** On the GPU `vulkan` has opened, which is `info`. */
+    constructor(own vulkan : GpuOpening, own info : GpuInfo) {
+        self.info = info;
+        self.heap = new GpuHeap(vulkan.ctx);
+        self.cmd = new VkCmd(vulkan.ctx);
+        self.subs = new VkSubmissions();
+        self.grave = new VkGraveyard();
+        self.objects = new DeviceObjects(HandleTable::freshSeed(vulkan.ctx.instance));
+        self.slots = new BatchSlots();
+        self.staging = new StagingShelf(SLOTS_MAX);
+        self.encoder = new BatchEncoder();
+        self.sending = new i64[1];
+        self.clock = GpuClock::ofQueue(vulkan.ctx);
+        self.vulkan = vulkan;
+    }
+
+    /** Whether it can be used: false when there was no memory for what it needs. */
+    pub(crate) fn isReady(self) : bool {
+        return self.cmd.isReady() && self.subs.isReady();
+    }
+
+    /** Raise the error of a device that can do no more. */
+    pub(crate) fn checkOpen(self) : void ! GpuError {
+        if (self.closed) {
+            throw GpuError(GpuFault::Invalid, "the device is closed");
+        }
+        if (self.lost) {
+            throw GpuError(GpuFault::Lost, "the GPU was lost; only a new device will do");
+        }
+    }
+
+    /** Raise the error of a ticket this device never gave. */
+    pub(crate) fn checkTicket(self, ticket : GpuTicket) : void ! GpuError {
+        if (ticket.serial <= 0 || ticket.serial > self.subs.sent()) {
+            throw GpuError(GpuFault::Invalid, "the ticket is not one of this device's");
+        }
+    }
+
+    /** Raise the error of `mistake`, made in calling `what`, unless it is "". */
+    pub(crate) static fn refuse(what : string, mistake : string) : void ! GpuError {
+        if (mistake.byteLength != 0) {
+            throw GpuError(GpuFault::Invalid, "${what}: ${mistake}");
+        }
+    }
+
+    /**
+     * The address of `bytes` bytes at `at` of `h`, in `memory`, for `what` to copy from or to
+     * `address`; or the error of an access that cannot be made.
+     */
+    pub(crate) fn mapped(
+        mut self,
+        what : string,
+        h : BufferHandle,
+        at : i64,
+        address : i64,
+        bytes : i64,
+        memory : BufferMemory
+    ) : i64 ! GpuError {
+        self.checkOpen();
+        self.poll();
+        if (address == 0) {
+            DeviceCore::refuse(what, "a null address");
+        }
+        DeviceCore::refuse(
+            what,
+            self.objects.buffers.hostProblem(h, at, bytes, memory, self.subs.completed)
+        );
+        return self.objects.buffers.at(h).mapped() + at;
+    }
+
+    /** Remember a lost GPU. */
+    pub(crate) fn noteFault(mut self, kind : GpuFault) : void {
+        self.lost = self.lost || kind == GpuFault::Lost;
+    }
+
+    /** Learn which submissions are over. */
+    pub(crate) fn poll(mut self) : void ! GpuError {
+        self.checkAnswer(self.subs.poll(self.vulkan.ctx), "asking about the submitted work");
+    }
+
+    /** Raise the error of result code `r`, remembering a lost GPU. */
+    pub(crate) fn checkAnswer(mut self, r : i32, what : string) : void ! GpuError {
+        self.noteFault(GpuFaults::kindOf(r));
+        GpuFaults::check(r, what);
+    }
+
+    /** Record `batch`, which has been checked, and hand it to the queue. */
+    pub(crate) fn send(mut self, batch : GpuBatch) : GpuTicket ! GpuError {
+        let ctx = self.vulkan.ctx;
+        let compute = self.vulkan.compute;
+        self.sweep();
+        let slot : BatchSlot = self.slots.at(self.slots.take(ctx, self.cmd, mut self.subs));
+        slot.prepare(ctx, compute, batch);
+        let block : i64 = self.loadUploads(batch);
+        self.encoder.record(
+            self.vulkan,
+            mut self.cmd,
+            mut self.objects,
+            mut slot,
+            self.staging.at(block),
+            batch
+        );
+        self.sending[0] = slot.commands;
+        var info : VkSubmitInfo = VkInit::submitInfo();
+        info.commandBufferCount = 1;
+        info.pCommandBuffers = VkAddr::handles(self.sending);
+        GpuFaults::check(self.subs.submit(ctx, info), "sending a batch");
+        let serial : i64 = self.subs.sent();
+        self.objects.noteUse(batch, serial);
+        slot.sent(serial, batch);
+        self.staging.sent(block, serial);
+        return GpuTicket { serial: serial };
+    }
+
+    /** `StagingShelf::load` for `batch`, tried again with all the memory there can be. */
+    pub(crate) fn loadUploads(mut self, batch : GpuBatch) : i64 ! GpuError {
+        let ctx = self.vulkan.ctx;
+        try {
+            return self.staging.load(ctx, mut self.heap, batch, self.subs.completed);
+        } catch e : GpuError {
+            self.giveBack();
+        }
+        return self.staging.load(ctx, mut self.heap, batch, self.subs.completed);
+    }
+
+    /** `DeviceBuffers::make` on this device. */
+    pub(crate) fn makeBuffer(mut self, desc : BufferDesc) : BufferHandle {
+        return self.objects.buffers.make(
+            self.vulkan.ctx,
+            mut self.heap,
+            desc.bytes,
+            desc.memory
+        );
+    }
+
+    /** Destroy what was released and is no longer used. */
+    pub(crate) fn sweep(mut self) : void ! GpuError {
+        self.poll();
+        self.grave.sweep(self.vulkan.ctx, mut self.heap, self.subs.completed);
+    }
+
+    /** Wait for the GPU, and destroy everything that was released. */
+    pub(crate) fn reclaim(mut self) : void {
+        let r : i32 = self.vulkan.ctx.waitIdle();
+        self.noteFault(GpuFaults::kindOf(r));
+        self.grave.flush(self.vulkan.ctx, mut self.heap);
+    }
+
+    /**
+     * Short of memory: wait for the GPU, then free what was released and what uploads went
+     * through, which may be all that is in the way.
+     */
+    pub(crate) fn giveBack(mut self) : void ! GpuError {
+        self.reclaim();
+        self.checkOpen();
+        self.staging.destroyAll(self.vulkan.ctx, mut self.heap);
+    }
+
+    /** Have room to bury `n` more things. */
+    pub(crate) fn makeRoom(mut self, n : i32) : void {
+        if (!self.grave.hasRoom(n)) {
+            self.reclaim();
+        }
+    }
+
+    /** Wait for submission `serial`, `ns` nanoseconds at most; false when it is not over by then. */
+    pub(crate) fn waitFor(mut self, serial : i64, ns : i64) : bool ! GpuError {
+        let r : i32 = self.subs.wait(self.vulkan.ctx, serial, ns);
+        if (r == VK_TIMEOUT) {
+            return false;
+        }
+        self.checkAnswer(r, "waiting for a batch");
+        return true;
+    }
+
+    /** Wait for the GPU, and give everything back. A second call does nothing. */
+    pub(crate) fn close(mut self) : void {
+        if (self.closed) {
+            return;
+        }
+        self.closed = true;
+        let ctx = self.vulkan.ctx;
+        ctx.waitIdle();
+        self.grave.flush(ctx, mut self.heap);
+        self.slots.destroyAll(ctx, self.vulkan.compute);
+        self.staging.destroyAll(ctx, mut self.heap);
+        self.objects.destroyAll(ctx, mut self.heap);
+        self.subs.destroy(ctx);
+        self.cmd.destroy(ctx);
+        self.heap.destroy(ctx);
+        self.vulkan.close();
+    }
+}
