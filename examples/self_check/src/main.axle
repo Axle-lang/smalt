@@ -21,6 +21,14 @@ use smalt::{
     Camera, Clock, FramePacer, Surface, Rect, Color, BitmapFont,
     Face, Scratch, Mem, BytePool, SlotIndex};
 
+/** Ticks per second of the counter on Linux, and on most Windows machines. */
+const LINUX_HZ : i64 = 1000000000;
+const WINDOWS_HZ : i64 = 10000000;
+
+/** What a second has of each unit that a clock is read in. */
+const MILLISECONDS : i64 = 1000;
+const MICROSECONDS : i64 = 1000000;
+
 /** The rate the pacing assertions run at — 5 ms a frame. */
 const CHECK_RATE : i32 = 200;
 
@@ -161,6 +169,7 @@ fn main() : i32 {
         fails += 1;
     }
 
+    fails += checkLongRun();
     fails += checkPacer();
     fails += checkFrame();
     fails += checkFmt();
@@ -169,6 +178,30 @@ fn main() : i32 {
     fails += checkWide();
 
     println("failures: ${fails}");
+    return fails;
+}
+
+/** `uptime` seconds and a millisecond on a counter of `freq` ticks per second, read in `perSec`. */
+fn checkUptime(uptime : i64, freq : i64, perSec : i64) : i32 {
+    let read : i64 = Clock::convert(uptime * freq + freq / 1000, freq, perSec);
+    if (read == uptime * perSec + perSec / 1000) {
+        return 0;
+    }
+    println("FAIL after ${uptime} s at ${freq} Hz the clock reads ${read}, in 1/${perSec} s");
+    return 1;
+}
+
+/** The clock of a program left running for longer than a check can wait. */
+fn checkLongRun() : i32 {
+    // In seconds: none, over two hours and a half, over ten days, and ten years.
+    let uptimes : i64[] = [0, 9224, 922338, 315360000];
+    var fails : i32 = 0;
+    for (uptime of uptimes) {
+        for (freq of [LINUX_HZ, WINDOWS_HZ]) {
+            fails += checkUptime(uptime, freq, MILLISECONDS);
+            fails += checkUptime(uptime, freq, MICROSECONDS);
+        }
+    }
     return fails;
 }
 
