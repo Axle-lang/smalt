@@ -292,6 +292,7 @@ pub(crate) class VkBackend : GpuBackend {
                 software: desc.softwareVulkan,
                 validation: desc.validation,
                 robust: desc.robust,
+                pipelineFile: desc.pipelineFile,
             });
             return new WindowFrames(own screen, win.width(), win.height(), desc.vsync);
         } catch e : GpuError {

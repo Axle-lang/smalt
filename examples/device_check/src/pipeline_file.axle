@@ -1,0 +1,118 @@
+// pipeline_file — the file a device keeps its compiled pipelines in.
+//
+// Devices one after the other, each given what the one before left. A cache may only ever change
+// how long compiling takes, so each has to get the right number from its kernel; what it learned
+// is seen in the size of the file. Two kernels are in it when the second device started from
+// what the first one left, and one is when the file was damaged.
+
+use std::ffi::libc::fs;
+
+use smalt::{
+    AssetFile, BindingHandle, BufferHandle, GpuBatch, GpuDesc, GpuDevice, GpuError, KernelHandle,
+    Mem
+};
+
+use crate::steps::Steps;
+use crate::words::{Bench, Words};
+
+/** The file, in the directory the check runs in. */
+const KEPT_FILE : string = "device_check.pipelines";
+
+/** More bytes than a file of two kernels has. */
+const KEPT_MOST : i64 = 16777216;
+
+/** The check. */
+pub(crate) class PipelineFile {
+    desc : GpuDesc;
+
+    /** Where the file is read to. */
+    bytes : i64 = 0;
+
+    /** Claims that failed. */
+    fails : i32 = 0;
+
+    /** On the GPU of `desc`. */
+    constructor(own desc : GpuDesc) {
+        desc.pipelineFile = KEPT_FILE;
+        self.desc = own desc;
+        self.bytes = Mem::takeZeroed(KEPT_MOST);
+    }
+
+    /** Run it on the GPU of `desc`; how many claims failed. */
+    pub(crate) static fn run(own desc : GpuDesc) : i32 ! GpuError {
+        let check = new PipelineFile(own desc);
+        defer Mem::release(check.bytes);
+        defer fs::remove(KEPT_FILE);
+        check.keeps();
+        return check.fails;
+    }
+
+    /** What is in the file after each device. */
+    fn keeps(mut self) : void ! GpuError {
+        fs::remove(KEPT_FILE);
+        let second : i64 = self.after(2, "a device with no file yet");
+        fs::remove(KEPT_FILE);
+        let first : i64 = self.after(1, "another with no file yet");
+        if (first == 0 && second == 0) {
+            println("  this driver has nothing to keep");
+            return;
+        }
+        let both : i64 = self.after(2, "a device that starts from the file");
+        self.expect(both > first.max(second), "it adds to the file (${first} to ${both} bytes)");
+
+        self.leave(both, both / 2);
+        self.expect(self.after(2, "a device whose file is damaged") < both, "it starts again");
+        self.leave(both / 2, 0);
+        let device = new GpuDevice(self.desc);
+        device.close();
+        self.expect(self.size() == both / 2, "a device that compiles nothing leaves the file");
+        let again : i64 = self.after(2, "a device whose file is cut short");
+        self.expect(again != both / 2, "it is replaced");
+    }
+
+    /** Bytes of the file once a device has compiled kernel `bias` with it. */
+    fn after(mut self, bias : i32, who : string) : i64 ! GpuError {
+        self.expect(PipelineFile::computes(self.desc, bias), who);
+        return self.size();
+    }
+
+    /** Bytes of the file, which is read. */
+    fn size(self) : i64 {
+        return AssetFile::readInto(KEPT_FILE, self.bytes, KEPT_MOST);
+    }
+
+    /** Write back the first `count` bytes read, the one at `flipped` changed unless it is 0. */
+    fn leave(self, count : i64, flipped : i64) : void {
+        self.size();
+        if (flipped != 0) {
+            Mem::putByte(self.bytes, flipped, Mem::byteAt(self.bytes, flipped) ^ 0x55);
+        }
+        let stream : ptr = fs::fopen(KEPT_FILE, "wb");
+        unsafe {
+            fs::fwrite(self.bytes as ptr, 1, count, stream);
+        }
+        fs::fclose(stream);
+    }
+
+    /** Count a claim that is false. */
+    fn expect(mut self, ok : bool, what : string) : void {
+        self.fails += Bench::expect(ok, what);
+    }
+
+    /** Whether a device of `desc` adds 3 and `bias` to a word that was 4. */
+    static fn computes(desc : GpuDesc, bias : i32) : bool ! GpuError {
+        let gpu = new GpuDevice(desc);
+        defer gpu.close();
+        let word : BufferHandle = Bench::deviceBuffer(mut gpu, 4);
+        let bound : BindingHandle = gpu.bind([word]);
+        let kernel : KernelHandle = gpu.kernel(Steps::desc(bias));
+        let batch = new GpuBatch();
+        batch.fill(word, 0, 4, 4);
+        Steps::add(mut batch, kernel, bound, 1, 3, 1);
+        Bench::finish(mut gpu, batch);
+        let got = new Words(4);
+        defer got.close();
+        Bench::fetch(mut gpu, word, got);
+        return got.int(0) == 7 + bias;
+    }
+}

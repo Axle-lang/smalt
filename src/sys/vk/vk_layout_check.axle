@@ -26,6 +26,7 @@ use crate::sys::vk::vk_types::{
     VkGraphicsPipelineCreateInfo, VkImageBlit, VkImageCreateInfo, VkImageMemoryBarrier,
     VkMemoryBarrier, VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo,
     VkInstanceCreateInfo, VkMemoryAllocateInfo, VkOffset2D, VkOffset3D, VkPhysicalDeviceFeatures,
+    VkPipelineCacheCreateInfo,
     VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
     VkPipelineDepthStencilStateCreateInfo, VkPipelineDynamicStateCreateInfo,
     VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayoutCreateInfo,
@@ -1636,6 +1637,24 @@ pub(crate) class VkLayout {
         }
         if (offsetof(VkMemoryBarrier, dstAccessMask) != 20) {
             return 541;
+        }
+        if (sizeof<VkPipelineCacheCreateInfo>() != 40) {
+            return 542;
+        }
+        if (offsetof(VkPipelineCacheCreateInfo, sType) != 0) {
+            return 543;
+        }
+        if (offsetof(VkPipelineCacheCreateInfo, pNext) != 8) {
+            return 544;
+        }
+        if (offsetof(VkPipelineCacheCreateInfo, flags) != 16) {
+            return 545;
+        }
+        if (offsetof(VkPipelineCacheCreateInfo, initialDataSize) != 24) {
+            return 546;
+        }
+        if (offsetof(VkPipelineCacheCreateInfo, pInitialData) != 32) {
+            return 547;
         }
         let compute : i32 = VkComputeLayout::verify();
         if (compute != 0) {

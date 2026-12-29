@@ -216,7 +216,7 @@ pub(crate) class PipelineBuilder {
         infos[0].basePipelineIndex = -1;
         return ctx.table.createGraphicsPipelines(
             ctx.device,
-            0,
+            ctx.pipelines.handle,
             1,
             VkAddr::graphicsPipelineCreateInfo(infos),
             Raw::at(ctx.scratch)
