@@ -1,0 +1,74 @@
+// vk_sets — the renderer's own descriptor sets, allocated and pointed at what they name.
+//
+// Each has one kind of thing from binding 0 on, and is written once.
+
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+};
+use crate::sys::vk::vk_types::{
+    VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorSetAllocateInfo, VkInit,
+    VkWriteDescriptorSet
+};
+
+/** Makes descriptor sets. */
+pub(crate) class VkSets {
+    /** A set of `layout`, from `pool`, that names `images`; 0 on failure. */
+    pub(crate) static fn ofImages(
+        ctx : VkContext,
+        pool : i64,
+        layout : i64,
+        images : VkDescriptorImageInfo[]
+    ) : i64 {
+        var write : VkWriteDescriptorSet = VkInit::writeDescriptorSet();
+        write.descriptorCount = images.length as i32;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = VkAddr::descriptorImageInfo(images);
+        return VkSets::make(ctx, pool, layout, write);
+    }
+
+    /** A set of `layout`, from `pool`, that names the first `bytes` bytes of `buffer`; 0 on failure. */
+    pub(crate) static fn ofBlock(
+        ctx : VkContext,
+        pool : i64,
+        layout : i64,
+        buffer : i64,
+        bytes : i64
+    ) : i64 {
+        let block : VkDescriptorBufferInfo[] = new VkDescriptorBufferInfo[1];
+        block[0] = VkDescriptorBufferInfo { buffer: buffer, offset: 0, range: bytes };
+        var write : VkWriteDescriptorSet = VkInit::writeDescriptorSet();
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.pBufferInfo = VkAddr::descriptorBufferInfo(block);
+        return VkSets::make(ctx, pool, layout, write);
+    }
+
+    /** A set of `layout`, from `pool`, with `write` done to it; 0 on failure. */
+    pub(file) static fn make(
+        ctx : VkContext,
+        pool : i64,
+        layout : i64,
+        write : VkWriteDescriptorSet
+    ) : i64 {
+        let layouts : i64[] = [layout];
+        var ask : VkDescriptorSetAllocateInfo = VkInit::descriptorSetAllocateInfo();
+        ask.descriptorPool = pool;
+        ask.descriptorSetCount = 1;
+        ask.pSetLayouts = VkAddr::handles(layouts);
+        let r : i32 = ctx.table.allocateDescriptorSets(ctx.device, ask, Raw::at(ctx.scratch));
+        if (!VkErr::ok(r)) {
+            return 0;
+        }
+        let set : i64 = Mem::qwordAt(ctx.scratch, 0);
+        let writes : VkWriteDescriptorSet[] = [write];
+        writes[0].dstSet = set;
+        let one : ptr = VkAddr::writeDescriptorSet(writes);
+        ctx.table.updateDescriptorSets(ctx.device, 1, one, 0, Raw::nil());
+        return set;
+    }
+}

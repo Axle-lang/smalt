@@ -6,12 +6,13 @@ use crate::gpu::device::barrier_plan::Barrier;
 use crate::gpu::device::batch_slots::BatchSlot;
 use crate::gpu::device::batch_uses::BatchUses;
 use crate::gpu::device::device_objects::DeviceObjects;
-use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
+use crate::gpu::device::gpu_batch::{BarrierMode, BatchOp, GpuBatch, OpKind};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
-use crate::gpu::device::gpu_handles::{BufferHandle, ImageHandle};
+use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle, ImageHandle};
 use crate::gpu::device::gpu_lanes::GpuLanes;
 use crate::gpu::device::gpu_opening::GpuOpening;
-use crate::gpu::device::image_encoder::ImageEncoder;
+use crate::gpu::device::image_encoder::{ImageEncoder, StretchTarget};
+use crate::gpu::device::image_part::ImagePart;
 use crate::gpu::device::layout_moves::LayoutMoves;
 use crate::gpu::device::pipeline_binder::{PipelineBinder, PipelineInput};
 use crate::gpu::device::raster_encoder::RasterEncoder;
@@ -82,7 +83,48 @@ pub(crate) class BatchEncoder {
         GpuFaults::check(vulkan.ctx.table.endCommandBuffer(cb), "recording a batch");
     }
 
-    /** The batch just recorded will not be sent. */
+    /**
+     * Before draws made outside a batch: the barrier for what the first `count` of `bindings`
+     * give them, all of which is there.
+     */
+    pub(crate) fn beforeDraws(
+        mut self,
+        vulkan : GpuOpening,
+        mut cmd : VkCmd,
+        cb : i64,
+        objects : DeviceObjects,
+        bindings : BindingHandle[],
+        count : i64
+    ) : void {
+        self.uses.plan.begin();
+        for (i of 0..count) {
+            self.uses.drawBindings(objects, bindings[i]);
+        }
+        self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.step(BarrierMode::Auto));
+    }
+
+    /** Outside a batch: copy `image`, once what writes it is over, over all of `into`. */
+    pub(crate) fn stretch(
+        mut self,
+        vulkan : GpuOpening,
+        mut cmd : VkCmd,
+        cb : i64,
+        objects : DeviceObjects,
+        image : ImageHandle,
+        into : StretchTarget
+    ) : void {
+        self.uses.plan.begin();
+        self.uses.copied(objects, ImagePart::first(image), false);
+        self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.step(BarrierMode::Auto));
+        self.images.stretch(vulkan, cb, objects.images, image, into);
+    }
+
+    /** What was just recorded was sent. */
+    pub(crate) fn settle(mut self) : void {
+        self.uses.plan.settle();
+    }
+
+    /** What was recorded since the last `settle`, if anything, will not be sent. */
     pub(crate) fn cancel(mut self) : void {
         self.uses.plan.cancel();
     }

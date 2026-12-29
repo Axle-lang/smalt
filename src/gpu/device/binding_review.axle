@@ -5,7 +5,8 @@
 use crate::gpu::device::bound::{ALL_MIPS, Bound, BoundKind};
 use crate::gpu::device::device_objects::DeviceObjects;
 use crate::gpu::device::gpu_limits::GpuLimits;
-use crate::gpu::device::image_desc::ImageDesc;
+use crate::gpu::device::image_desc::{ImageDesc, ImageShape};
+use crate::gpu::device::image_review::ImageReview;
 
 /** Looks over what is to be bound. */
 pub(crate) class BindingReview {
@@ -80,6 +81,26 @@ pub(crate) class BindingReview {
             return "the GPU does not mix texels of this format (SamplingDesc.nearest)";
         }
         return "";
+    }
+
+    /** Why `one`, an image and a sampler, cannot be a `Renderer`'s texture, or "". */
+    pub(crate) static fn textureProblem(
+        objects : DeviceObjects,
+        one : Bound,
+        limits : GpuLimits
+    ) : string {
+        let found : string = BindingReview::look(objects, one, limits);
+        if (found.byteLength != 0) {
+            return found;
+        }
+        let desc : ImageDesc = objects.images.descOf(one.image);
+        if (desc.shape != ImageShape::Flat) {
+            return "a volume or a cube is not a texture: give it to a shader of your own";
+        }
+        if (objects.samplers.compares(one.sampler)) {
+            return "the sampler compares depths (SamplingDesc.shadow)";
+        }
+        return ImageReview::colorProblem(desc);
     }
 
     /** What of `one` was released, or "". */

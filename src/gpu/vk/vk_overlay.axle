@@ -30,27 +30,21 @@
 // table is full; this file owns the staging buffers and the recording.
 
 use crate::gpu::backend::OverlayView;
-use crate::gpu::image::SamplerDesc;
+use crate::gpu::device::image_move::{ImageMove, ImageUse};
+use crate::gpu::device::roomy_buffer::RoomyBuffer;
+use crate::gpu::device::view_area::ViewArea;
 use crate::gpu::device::vk_cmd::VkCmd;
 use crate::gpu::device::vk_context::VkContext;
-use crate::gpu::vk::vk_frame::FRAMES_IN_FLIGHT;
 use crate::gpu::device::vk_heap::GpuHeap;
-use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
+use crate::gpu::device::vk_mem::MemUse;
+use crate::gpu::image::SamplerDesc;
+use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
 use crate::gpu::vk::vk_pipelines::VkPipelines;
 use crate::gpu::vk::vk_textures::VkTextures;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
-use crate::sys::vk::vk_const::{
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_BIND_POINT_GRAPHICS,
-    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
-};
-use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_types::{
-    VkBufferImageCopy, VkExtent2D, VkExtent3D, VkImageSubresourceLayers, VkOffset2D, VkOffset3D,
-    VkRect2D, VkViewport
-};
+use crate::sys::vk::vk_const::{VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_PIPELINE_BIND_POINT_GRAPHICS};
+use crate::sys::vk::vk_types::VkBufferImageCopy;
 
 /** The overlay texture's sides are rounded up to a multiple of this many texels. */
 const OVL_STEP : i32 = 256;
@@ -68,27 +62,21 @@ pub(crate) class VkOverlay {
     layerW : i32 = 0;
     layerH : i32 = 0;
 
-    /** Per frame in flight: the staging buffer and its size in bytes. */
-    staging    : GpuBuffer[];
-    stageBytes : i64[];
+    /** The staging buffer of each frame in flight. */
+    staging : RoomyBuffer[];
 
-    /** Reusable one-element arrays the copy and the draw pass by address. */
+    /** The one region of a copy: the driver reads it by address. */
     copyArr : VkBufferImageCopy[];
-    vp      : VkViewport[];
-    sc      : VkRect2D[];
+    view    : ViewArea;
 
     /** No texture yet, no staging buffers. */
     constructor() {
-        let n : i64 = FRAMES_IN_FLIGHT as i64;
-        self.staging = new GpuBuffer[n];
-        self.stageBytes = new i64[n];
-        for (i of 0..n) {
-            self.staging[i] = GpuBuffer::none();
-            self.stageBytes[i] = 0;
+        self.staging = new RoomyBuffer[FRAMES_IN_FLIGHT as i64];
+        for (i of 0..self.staging.length) {
+            self.staging[i] = new RoomyBuffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemUse::Staging);
         }
         self.copyArr = new VkBufferImageCopy[1];
-        self.vp = new VkViewport[1];
-        self.sc = new VkRect2D[1];
+        self.view = new ViewArea();
     }
 
     /** How the overlay is sampled: one texel to one pixel, nothing repeated. */
@@ -133,25 +121,8 @@ pub(crate) class VkOverlay {
         }
         let k : i64 = f as i64;
         let bytes : i64 = (ov.w as i64) * (ov.h as i64) * 4;
-        if (self.stageBytes[k] < bytes) {
-            if (!self.staging[k].isNone()) {
-                VkMem::destroyBuffer(ctx, mut heap, self.staging[k]);
-                self.staging[k] = GpuBuffer::none();
-                self.stageBytes[k] = 0;
-            }
-            let b : GpuBuffer = VkMem::makeBuffer(
-                ctx,
-                mut heap,
-                bytes,
-                VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                MemUse::Staging
-            );
-            if (b.isNone() || b.mapped() == 0) {
-                VkMem::destroyBuffer(ctx, mut heap, b);
-                return false;
-            }
-            self.staging[k] = b;
-            self.stageBytes[k] = bytes;
+        if (!self.staging[k].makeRoom(ctx, mut heap, bytes)) {
+            return false;
         }
         Mem::copy(self.staging[k].mapped(), ov.base, bytes);
         self.layerW = ov.w;
@@ -175,64 +146,17 @@ pub(crate) class VkOverlay {
         cb : i64,
         f : i32
     ) : void {
-        let image : i64 = textures.imageOf(self.slot);
-        let color : i32 = VK_IMAGE_ASPECT_COLOR_BIT;
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            color,
-            0,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            0,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT
-        );
         // The buffer holds the whole layer row by row; only what fits the texture is copied.
-        self.copyArr[0] = VkBufferImageCopy {
-            bufferOffset: 0,
-            bufferRowLength: self.layerW,
-            bufferImageHeight: self.layerH,
-            imageSubresource: VkImageSubresourceLayers {
-                aspectMask: color,
-                mipLevel: 0,
-                baseArrayLayer: 0,
-                layerCount: 1,
-            },
-            imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-            imageExtent: VkExtent3D {
-                width: self.layerW.min(self.texW),
-                height: self.layerH.min(self.texH),
-                depth: 1,
-            },
-        };
-        ctx.table.cmdCopyBufferToImage(
-            cb,
-            self.staging[f as i64].buffer,
-            image,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            1,
-            VkAddr::bufferImageCopy(self.copyArr)
-        );
-        cmd.imageBarrier(
-            ctx,
-            cb,
-            image,
-            color,
-            0,
-            1,
-            1,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_ACCESS_TRANSFER_WRITE_BIT,
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-        );
+        let w : i32 = self.layerW.min(self.texW);
+        let h : i32 = self.layerH.min(self.texH);
+        self.copyArr[0] = VkCmd::levelAt(0, 0, 1, w, h);
+        self.copyArr[0].bufferRowLength = self.layerW;
+        self.copyArr[0].bufferImageHeight = self.layerH;
+        cmd.fillImage(ctx, cb, self.staging[f as i64].handle(), self.copyArr, ImageMove {
+            image: textures.imageOf(self.slot),
+            from: ImageUse::sampled(),
+            to: ImageUse::sampled(),
+        });
     }
 
     /**
@@ -262,35 +186,21 @@ pub(crate) class VkOverlay {
             0,
             Raw::nil()
         );
-        self.vp[0] = VkViewport {
-            x: (0.0 as f32),
-            y: (0.0 as f32),
-            width: ((self.texW as f64) as f32),
-            height: ((self.texH as f64) as f32),
-            minDepth: (0.0 as f32),
-            maxDepth: (1.0 as f32),
-        };
-        self.sc[0] = VkRect2D {
-            offset: VkOffset2D { x: 0, y: 0 },
-            extent: VkExtent2D {
-                width: self.layerW.min(self.texW).min(swapW),
-                height: self.layerH.min(self.texH).min(swapH),
-            },
-        };
-        ctx.table.cmdSetViewport(cb, 0, 1, VkAddr::viewport(self.vp));
-        ctx.table.cmdSetScissor(cb, 0, 1, VkAddr::rect2D(self.sc));
+        let cutW : i32 = self.layerW.min(self.texW).min(swapW);
+        let cutH : i32 = self.layerH.min(self.texH).min(swapH);
+        self.view.set(
+            ctx,
+            cb,
+            ViewArea::rect(0, 0, self.texW, self.texH),
+            ViewArea::rect(0, 0, cutW, cutH)
+        );
         ctx.table.cmdDraw(cb, 3, 1, 0, 0);
     }
 
     /** Destroy the staging buffers. The texture is the texture table's to destroy. */
     pub(crate) fn release(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
-        for (i of 0..FRAMES_IN_FLIGHT) {
-            let k : i64 = i as i64;
-            if (!self.staging[k].isNone()) {
-                VkMem::destroyBuffer(ctx, mut heap, self.staging[k]);
-                self.staging[k] = GpuBuffer::none();
-                self.stageBytes[k] = 0;
-            }
+        for (i of 0..self.staging.length) {
+            self.staging[i].release(ctx, mut heap);
         }
     }
 }

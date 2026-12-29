@@ -10,67 +10,96 @@
 //   Pass        two: into a colour target (the pass render pass), and into the window
 //               (the present render pass), for the frame's last pass
 //
+// One that reads what the program made on the device (`ShaderDesc.buffers`, `images`) finds it in
+// set 3, and has a pipeline layout of its own for it. Sets 0 to 2 are the same for all.
+//
 // A shader is released rarely — a program uploads its few at start-up — so releasing
 // one waits for the device to go idle and destroys it on the spot, rather than teaching
 // the graveyard two more kinds of object.
 
 use crate::gpu::shader::{ShaderDesc, ShaderKind};
+use crate::gpu::device::bound::BoundShape;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::vk::vk_pipelines::{MeshStages, PipeSpec, VkPipelines};
 
 /** Pipelines a shader holds at most: a mesh shader's four. */
 const SHADER_PIPES : i32 = 4;
 
+/** Sets in the layout of a shader that is given bindings: the last one is theirs. */
+const SHADER_SETS : i32 = 4;
+
+/** What a program's shader finds in set 3: the shape, and its `VkDescriptorSetLayout` (0: nothing). */
+pub(crate) struct ShaderInput {
+    pub(crate) shape  : BoundShape;
+    pub(crate) layout : i64 = 0;
+}
+
+/** A shader, but for its pipelines. */
+struct ShaderEntry {
+    pub live : bool = false;
+    pub kind : ShaderKind = ShaderKind::Mesh;
+
+    /** Its modules; `vert` is 0 for a full-screen kind, whose vertex stage is smalt's. */
+    pub vert : i64 = 0;
+    pub frag : i64 = 0;
+
+    /** The `VkPipelineLayout` made for it; 0 when it shares the built-in ones. */
+    pub layout : i64 = 0;
+
+    /** What it finds in set 3. */
+    pub shape : BoundShape;
+}
+
 /** The program's shaders. */
 pub(crate) class VkShaders {
-    cap      : i32;
-    live     : i32[];
-    kinds    : i32[];
-    vertMods : i64[];
-    fragMods : i64[];
-    pipes    : i64[];
+    entries : ShaderEntry[];
+
+    /** `SHADER_PIPES` a shader. */
+    pipes : i64[];
 
     /** A table of `capacity` shader slots. */
     constructor(capacity : i32) {
-        self.cap = capacity.max(1);
-        let n : i64 = self.cap as i64;
-        self.live = new i32[n];
-        self.kinds = new i32[n];
-        self.vertMods = new i64[n];
-        self.fragMods = new i64[n];
-        self.pipes = new i64[n * (SHADER_PIPES as i64)];
-        for (i of 0..n) {
-            self.live[i] = 0;
-            self.kinds[i] = 0;
-            self.vertMods[i] = 0;
-            self.fragMods[i] = 0;
-        }
-        for (i of 0..(n * (SHADER_PIPES as i64))) {
-            self.pipes[i] = 0;
-        }
+        self.entries = new ShaderEntry[capacity as i64];
+        self.pipes = new i64[(capacity * SHADER_PIPES) as i64];
     }
 
     /** The first free slot, or -1. */
     pub(file) fn freeSlot(self) : i32 {
-        for (i of 0..self.cap) {
-            if (self.live[i as i64] == 0) {
-                return i;
+        for (i of 0..self.entries.length) {
+            if (!self.entries[i].live) {
+                return i as i32;
             }
         }
         return -1;
     }
 
+    /** Whether `slot` holds a shader. */
+    pub(file) fn isLive(self, slot : i32) : bool {
+        return slot >= 0 && slot as i64 < self.entries.length && self.entries[slot as i64].live;
+    }
+
     /** Whether `slot` holds a shader of `kind`. */
     pub(crate) fn holds(self, slot : i32, kind : ShaderKind) : bool {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
-            return false;
+        return self.isLive(slot) && self.entries[slot as i64].kind == kind;
+    }
+
+    /** What the shader in `slot` finds in set 3. */
+    pub(crate) fn shapeOf(self, slot : i32) : BoundShape {
+        return self.entries[slot as i64].shape;
+    }
+
+    /** The layout the shader in `slot` binds through: its own, or `shared`. */
+    pub(crate) fn layoutOf(self, slot : i32, shared : i64) : i64 {
+        let made : i64 = self.entries[slot as i64].layout;
+        if (made != 0) {
+            return made;
         }
-        return self.kinds[slot as i64] == (kind as i32);
+        return shared;
     }
 
     /** Pipeline `k` of `slot`; 0 when there is none. */
     pub(file) fn pipe(self, slot : i32, k : i32) : i64 {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
+        if (!self.isLive(slot)) {
             return 0;
         }
         return self.pipes[(slot * SHADER_PIPES + k) as i64];
@@ -102,104 +131,128 @@ pub(crate) class VkShaders {
     }
 
     /**
-     * Make `desc`'s modules and pipelines; the slot, or -1 when the table is full, a
-     * stage is missing, or the driver refused a module or a pipeline (nothing is left made).
+     * Make `desc`'s modules and pipelines, to be given `input`; the slot, or -1 when the table is
+     * full, a stage is missing, or the driver refused a module or a pipeline (nothing is left
+     * made).
      */
-    pub(crate) fn create(mut self, ctx : VkContext, pipes : VkPipelines, desc : ShaderDesc) : i32 {
+    pub(crate) fn create(
+        mut self,
+        ctx : VkContext,
+        pipes : VkPipelines,
+        desc : ShaderDesc,
+        input : ShaderInput
+    ) : i32 {
         let slot : i32 = self.freeSlot();
         if (slot < 0) {
             return -1;
         }
-        let s : i64 = slot as i64;
-        let base : i64 = s * (SHADER_PIPES as i64);
-        var vs : i64 = pipes.fullscreenVert();
-        var ownVert : i64 = 0;
+        var made : ShaderEntry = ShaderEntry {
+            live: true,
+            kind: desc.kind,
+            frag: pipes.makeModule(ctx, desc.frag, desc.fragBytes),
+            shape: input.shape,
+        };
         if (desc.kind == ShaderKind::Mesh) {
-            ownVert = pipes.makeModule(ctx, desc.vert, desc.vertBytes);
-            vs = ownVert;
+            made.vert = pipes.makeModule(ctx, desc.vert, desc.vertBytes);
         }
-        let fs : i64 = pipes.makeModule(ctx, desc.frag, desc.fragBytes);
-        self.vertMods[s] = ownVert;
-        self.fragMods[s] = fs;
-        self.live[s] = 1;
-        self.kinds[s] = desc.kind as i32;
-        if (vs == 0 || fs == 0) {
-            self.destroy(ctx, slot);
-            return -1;
+        if (input.layout != 0) {
+            made.layout = pipes.makePipelineLayout(ctx, SHADER_SETS, input.layout);
         }
-
-        var made : i32 = 0;
-        var wanted : i32 = 0;
-        if (desc.kind == ShaderKind::Mesh) {
-            wanted = 4;
-            let stages : MeshStages = MeshStages { vs: vs, fs: fs };
-            self.pipes[base] = pipes.meshPipeline(ctx, stages, false, false);
-            self.pipes[base + 1] = pipes.meshPipeline(ctx, stages, false, true);
-            self.pipes[base + 2] = pipes.meshPipeline(ctx, stages, true, false);
-            self.pipes[base + 3] = pipes.meshPipeline(ctx, stages, true, true);
-        } else if (desc.kind == ShaderKind::Background) {
-            wanted = 1;
-            self.pipes[base] = pipes.makePipeline(ctx, PipeSpec {
-                vs: vs,
-                fs: fs,
-                renderPass: pipes.scenePass,
-                layout: pipes.layout,
-            });
-        } else {
-            wanted = 2;
-            self.pipes[base] = pipes.makePipeline(ctx, PipeSpec {
-                vs: vs,
-                fs: fs,
-                renderPass: pipes.postPass,
-                layout: pipes.passLayout,
-            });
-            self.pipes[base + 1] = pipes.makePipeline(ctx, PipeSpec {
-                vs: vs,
-                fs: fs,
-                renderPass: pipes.presentPass,
-                layout: pipes.passLayout,
-            });
-        }
-        for (k of 0..wanted) {
-            if (self.pipes[base + (k as i64)] != 0) {
-                made += 1;
-            }
-        }
-        if (made != wanted) {
+        self.entries[slot as i64] = made;
+        if ((input.layout != 0 && made.layout == 0) || !self.makePipes(ctx, pipes, slot)) {
             self.destroy(ctx, slot);
             return -1;
         }
         return slot;
     }
 
-    /** Destroy `slot`'s pipelines and modules at once — the caller has waited for the device. */
+    /** Every pipeline the shader in `slot` can be asked for; whether all were made. */
+    pub(file) fn makePipes(mut self, ctx : VkContext, pipes : VkPipelines, slot : i32) : bool {
+        let kind : ShaderKind = self.entries[slot as i64].kind;
+        if (kind == ShaderKind::Mesh) {
+            return self.makeMesh(ctx, pipes, slot);
+        }
+        if (kind == ShaderKind::Background) {
+            return self.makeFullscreen(ctx, pipes, slot, 0, pipes.scenePass, pipes.layout);
+        }
+        return self.makeFullscreen(ctx, pipes, slot, 0, pipes.postPass, pipes.passLayout)
+            && self.makeFullscreen(ctx, pipes, slot, 1, pipes.presentPass, pipes.passLayout);
+    }
+
+    /** A mesh shader's four pipelines, where `meshPipeline` looks for them. */
+    pub(file) fn makeMesh(mut self, ctx : VkContext, pipes : VkPipelines, slot : i32) : bool {
+        let one : ShaderEntry = self.entries[slot as i64];
+        if (one.vert == 0 || one.frag == 0) {
+            return false;
+        }
+        let stages : MeshStages = MeshStages {
+            vs: one.vert,
+            fs: one.frag,
+            layout: self.layoutOf(slot, pipes.layout),
+        };
+        for (k of 0..SHADER_PIPES) {
+            let pipe : i64 = pipes.meshPipeline(ctx, stages, k >= 2, k % 2 == 1);
+            if (pipe == 0) {
+                return false;
+            }
+            self.pipes[(slot * SHADER_PIPES + k) as i64] = pipe;
+        }
+        return true;
+    }
+
+    /** Pipeline `k` of a full-screen shader, drawn in `pass`; `shared` is its kind's layout. */
+    pub(file) fn makeFullscreen(
+        mut self,
+        ctx : VkContext,
+        pipes : VkPipelines,
+        slot : i32,
+        k : i32,
+        pass : i64,
+        shared : i64
+    ) : bool {
+        let frag : i64 = self.entries[slot as i64].frag;
+        if (frag == 0) {
+            return false;
+        }
+        let pipe : i64 = pipes.makePipeline(ctx, PipeSpec {
+            vs: pipes.fullscreenVert(),
+            fs: frag,
+            renderPass: pass,
+            layout: self.layoutOf(slot, shared),
+        });
+        self.pipes[(slot * SHADER_PIPES + k) as i64] = pipe;
+        return pipe != 0;
+    }
+
+    /** Destroy all that `slot` holds at once — the caller has waited for the device. */
     pub(crate) fn destroy(mut self, ctx : VkContext, slot : i32) : void {
-        if (slot < 0 || slot >= self.cap || self.live[slot as i64] == 0) {
+        if (!self.isLive(slot)) {
             return;
         }
-        let s : i64 = slot as i64;
         for (k of 0..SHADER_PIPES) {
-            let at : i64 = s * (SHADER_PIPES as i64) + (k as i64);
+            let at : i64 = (slot * SHADER_PIPES + k) as i64;
             if (self.pipes[at] != 0) {
                 ctx.table.destroyPipeline(ctx.device, self.pipes[at]);
                 self.pipes[at] = 0;
             }
         }
-        if (self.vertMods[s] != 0) {
-            ctx.table.destroyShaderModule(ctx.device, self.vertMods[s]);
-            self.vertMods[s] = 0;
+        let gone : ShaderEntry = self.entries[slot as i64];
+        if (gone.layout != 0) {
+            ctx.table.destroyPipelineLayout(ctx.device, gone.layout);
         }
-        if (self.fragMods[s] != 0) {
-            ctx.table.destroyShaderModule(ctx.device, self.fragMods[s]);
-            self.fragMods[s] = 0;
+        let modules : i64[] = [gone.vert, gone.frag];
+        for (i of 0..modules.length) {
+            if (modules[i] != 0) {
+                ctx.table.destroyShaderModule(ctx.device, modules[i]);
+            }
         }
-        self.live[s] = 0;
+        self.entries[slot as i64].live = false;
     }
 
     /** Destroy every shader — teardown, after the device is idle. */
     pub(crate) fn destroyAll(mut self, ctx : VkContext) : void {
-        for (i of 0..self.cap) {
-            self.destroy(ctx, i);
+        for (i of 0..self.entries.length) {
+            self.destroy(ctx, i as i32);
         }
     }
 }

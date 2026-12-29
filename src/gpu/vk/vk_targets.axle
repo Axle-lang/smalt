@@ -17,27 +17,23 @@
 // Everything here is used by frames in flight, so it is destroyed only after the device
 // has gone idle — which is when the swapchain is rebuilt, the one time these are.
 
+use crate::gpu::device::image_desc::SamplingDesc;
 use crate::gpu::device::vk_context::VkContext;
-use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_make::VkMake;
 use crate::gpu::device::vk_mem::{GpuImage, VkMem};
 use crate::gpu::vk::vk_pipelines::VkPipelines;
+use crate::gpu::vk::vk_sets::VkSets;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
-    VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SUCCESS, VK_ERROR_OUT_OF_DEVICE_MEMORY
+    VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+    VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_VIEW_TYPE_2D,
+    VK_SUCCESS, VK_ERROR_OUT_OF_DEVICE_MEMORY
 };
-use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_types::{
-    VkDescriptorImageInfo, VkDescriptorSetAllocateInfo, VkFramebufferCreateInfo, VkInit,
-    VkWriteDescriptorSet
-};
+use crate::sys::vk::vk_types::VkDescriptorImageInfo;
 
 /** Colour targets. */
 pub(crate) const TARGET_COUNT : i32 = 3;
@@ -125,72 +121,9 @@ pub(crate) class VkTargets {
         return 0;
     }
 
-    /** A clamped sampler with `filter`; 0 on failure. */
-    pub(file) fn makeSampler(self, ctx : VkContext, filter : i32) : i64 {
-        var info = VkInit::samplerCreateInfo();
-        info.magFilter = filter;
-        info.minFilter = filter;
-        info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        info.maxLod = (0.0 as f32);
-        info.maxAnisotropy = (1.0 as f32);
-        info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-        let r : i32 = ctx.table.createSampler(ctx.device, info, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return 0;
-        }
-        return Mem::qwordAt(ctx.scratch, 0);
-    }
-
-    /** A framebuffer of `views` (one or two) at the targets' size; 0 on failure. */
-    pub(file) fn makeFrame(self, ctx : VkContext, pass : i64, a : i64, b : i64) : i64 {
-        var at : i64[] = new i64[2];
-        at[0] = a;
-        at[1] = b;
-        var fi : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
-        fi.renderPass = pass;
-        fi.attachmentCount = 1;
-        if (b != 0) {
-            fi.attachmentCount = 2;
-        }
-        fi.pAttachments = VkAddr::handles(at);
-        fi.width = self.w;
-        fi.height = self.h;
-        fi.layers = 1;
-        let r : i32 = ctx.table.createFramebuffer(ctx.device, fi, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return 0;
-        }
-        return Mem::qwordAt(ctx.scratch, 0);
-    }
-
-    /** A framebuffer of the three views of a multisampled scene pass (`vk_msaa`); 0 on failure. */
-    pub(file) fn makeMsFrame(
-        self,
-        ctx : VkContext,
-        pass : i64,
-        colorMs : i64,
-        depthMs : i64,
-        resolve : i64
-    ) : i64 {
-        var at : i64[] = new i64[3];
-        at[0] = colorMs;
-        at[1] = depthMs;
-        at[2] = resolve;
-        var fi : VkFramebufferCreateInfo = VkInit::framebufferCreateInfo();
-        fi.renderPass = pass;
-        fi.attachmentCount = 3;
-        fi.pAttachments = VkAddr::handles(at);
-        fi.width = self.w;
-        fi.height = self.h;
-        fi.layers = 1;
-        let r : i32 = ctx.table.createFramebuffer(ctx.device, fi, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return 0;
-        }
-        return Mem::qwordAt(ctx.scratch, 0);
+    /** A framebuffer of `views` at the targets' size; 0 on failure. */
+    pub(file) fn makeFrame(self, ctx : VkContext, pass : i64, views : i64[]) : i64 {
+        return VkMake::framebuffer(ctx, pass, views, self.w, self.h).handle;
     }
 
     /** The multisampled colour and depth, their views, and the depth-clear framebuffer; whether all were made. */
@@ -255,56 +188,31 @@ pub(crate) class VkTargets {
         if (self.msDepthView == 0) {
             return false;
         }
-        self.sceneFrame = self.makeMsFrame(
-            ctx,
-            pipes.scenePass,
-            self.msColorView,
-            self.msDepthView,
-            self.colorViews[0]
-        );
-        self.depthClearFrame = self.makeFrame(ctx, pipes.depthClearPass, self.depthView, 0);
+        let drawn : i64[] = [self.msColorView, self.msDepthView, self.colorViews[0]];
+        self.sceneFrame = self.makeFrame(ctx, pipes.scenePass, drawn);
+        self.depthClearFrame = self.makeFrame(ctx, pipes.depthClearPass, [self.depthView]);
         return self.sceneFrame != 0 && self.depthClearFrame != 0;
     }
 
     /** The set that reads `prev`, `kept` and the depth; 0 on failure. */
     pub(file) fn makeSet(self, ctx : VkContext, pipes : VkPipelines, prev : i32, kept : i32) : i64 {
-        var layouts : i64[] = new i64[1];
-        layouts[0] = pipes.passSetLayout;
-        var ai : VkDescriptorSetAllocateInfo = VkInit::descriptorSetAllocateInfo();
-        ai.descriptorPool = pipes.pool;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = VkAddr::handles(layouts);
-        let r : i32 = ctx.table.allocateDescriptorSets(ctx.device, ai, Raw::at(ctx.scratch));
-        if (!VkErr::ok(r)) {
-            return 0;
-        }
-        let set : i64 = Mem::qwordAt(ctx.scratch, 0);
-        var ii : VkDescriptorImageInfo[] = new VkDescriptorImageInfo[3];
-        ii[0] = VkDescriptorImageInfo {
+        let seen : VkDescriptorImageInfo[] = new VkDescriptorImageInfo[3];
+        seen[0] = VkDescriptorImageInfo {
             sampler: self.linear,
             imageView: self.colorViews[prev as i64],
             imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
-        ii[1] = VkDescriptorImageInfo {
+        seen[1] = VkDescriptorImageInfo {
             sampler: self.linear,
             imageView: self.colorViews[kept as i64],
             imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
-        ii[2] = VkDescriptorImageInfo {
+        seen[2] = VkDescriptorImageInfo {
             sampler: self.nearest,
             imageView: self.depthSample,
             imageLayout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
         };
-        var write : VkWriteDescriptorSet = VkInit::writeDescriptorSet();
-        write.dstSet = set;
-        write.dstBinding = 0;
-        write.descriptorCount = 3;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo = VkAddr::descriptorImageInfo(ii);
-        var w : VkWriteDescriptorSet[] = new VkWriteDescriptorSet[1];
-        w[0] = write;
-        ctx.table.updateDescriptorSets(ctx.device, 1, VkAddr::writeDescriptorSet(w), 0, Raw::nil());
-        return set;
+        return VkSets::ofImages(ctx, pipes.pool, pipes.passSetLayout, seen);
     }
 
     /**
@@ -322,10 +230,10 @@ pub(crate) class VkTargets {
         self.w = w;
         self.h = h;
         if (self.linear == 0) {
-            self.linear = self.makeSampler(ctx, VK_FILTER_LINEAR);
+            self.linear = VkMake::sampler(ctx, SamplingDesc {}).handle;
         }
         if (self.nearest == 0) {
-            self.nearest = self.makeSampler(ctx, VK_FILTER_NEAREST);
+            self.nearest = VkMake::sampler(ctx, SamplingDesc { nearest: true }).handle;
         }
         var ok : bool = self.linear != 0 && self.nearest != 0;
 
@@ -397,15 +305,14 @@ pub(crate) class VkTargets {
             self.sceneFrame = self.makeFrame(
                 ctx,
                 pipes.scenePass,
-                self.colorViews[0],
-                self.depthView
+                [self.colorViews[0], self.depthView]
             );
             ok = self.sceneFrame != 0;
         }
         for (i of 0..TARGET_COUNT) {
             let k : i64 = i as i64;
             if (ok) {
-                self.postFrames[k] = self.makeFrame(ctx, pipes.postPass, self.colorViews[k], 0);
+                self.postFrames[k] = self.makeFrame(ctx, pipes.postPass, [self.colorViews[k]]);
                 ok = self.postFrames[k] != 0;
             }
         }

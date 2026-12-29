@@ -37,9 +37,14 @@
 // a path whose purpose is "it still works" is the right trade for not having a
 // second free list to get wrong.
 
-use crate::gpu::backend::{FramePixels, GpuBackend, OverlayView};
+use crate::gpu::backend::{GpuBackend, OverlayView};
 use crate::gpu::bc_decode::BcDecode;
 use crate::gpu::bc_image::BcImage;
+use crate::gpu::device::gpu_device::GpuDevice;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
+use crate::gpu::device::gpu_handles::{ImageHandle, SamplerHandle};
+use crate::gpu::frame_pixels::FramePixels;
+use crate::gpu::free_slot::firstFree;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
@@ -104,6 +109,11 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
         return false;
     }
 
+    /** There is none: always an error. */
+    pub(crate) fn device(self) : GpuDevice ! GpuError {
+        throw GpuError(GpuFault::Unavailable, "the CPU is drawing: there is no GPU to share");
+    }
+
     /** Always false: the CPU has nothing to lose. */
     pub(crate) fn isLost(self) : bool {
         return false;
@@ -129,32 +139,12 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
         self.device.resize(w, h);
     }
 
-    /** The first free mesh slot, or -1. */
-    pub(file) fn freeMeshSlot(self) : i32 {
-        for (i of 0..self.meshCap) {
-            if (self.meshLive[i as i64] == 0) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    /** The first free texture slot, or -1. */
-    pub(file) fn freeTextureSlot(self) : i32 {
-        for (i of 0..self.texCap) {
-            if (self.texLive[i as i64] == 0) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     /** Convert `mesh` to a CPU mesh and keep it. */
     pub(crate) fn createMesh(mut self, mesh : MeshBuilder) : i32 {
         if (mesh.isEmpty()) {
             return -1;
         }
-        let slot : i32 = self.freeMeshSlot();
+        let slot : i32 = firstFree(self.meshLive);
         if (slot < 0) {
             return -1;
         }
@@ -185,7 +175,7 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
 
     /** Keep layer 0 of `image` as a CPU texture; the sampler choices do not apply. */
     pub(crate) fn createTexture(mut self, image : Image, sampler : SamplerDesc) : i32 {
-        let slot : i32 = self.freeTextureSlot();
+        let slot : i32 = firstFree(self.texLive);
         if (slot < 0) {
             return -1;
         }
@@ -209,7 +199,7 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
      */
     pub(crate) fn createCompressedTexture(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
         self.problem = "";
-        let slot : i32 = self.freeTextureSlot();
+        let slot : i32 = firstFree(self.texLive);
         if (slot < 0) {
             self.problem = "no free texture slot";
             return -1;
@@ -237,6 +227,16 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
     /** Why the last compressed upload was refused; empty after one that worked. */
     pub(crate) fn textureProblem(self) : string {
         return self.problem;
+    }
+
+    /** Always -1: with no device there is no image of its. */
+    pub(crate) fn createTextureFrom(
+        mut self,
+        image : ImageHandle,
+        sampler : SamplerHandle
+    ) : i32 {
+        self.problem = "the CPU is drawing: there is no GPU whose image it could be";
+        return -1;
     }
 
     /** Free the slot, and the CPU texture with it (swapped for a one-texel one). */

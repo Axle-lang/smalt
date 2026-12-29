@@ -1,0 +1,66 @@
+// compute_draw — kernels make it, the renderer draws it, and the CPU never sees it.
+//
+// Every frame two kernels run on the renderer's own device: one writes the heights of a grid
+// into a buffer, the other paints an image. A mesh shader then reads the heights, and the image
+// is the grid's texture; neither is copied. Drag to turn around it, Escape to quit.
+//
+//     compute_draw [--picture] [--smoke] [--software-vulkan] [--validate]
+//
+// With `--picture` there is no renderer: a `GpuPresenter` shows the image as it is.
+//
+// With `--smoke` it draws a few frames from straight above, where every pixel is known, reads
+// them back and compares them with what the CPU works out. The exit code is the number of claims
+// that failed; 0 is green. On a machine with no GPU it says so and exits 0.
+//
+// Shaders: `shaders/`, compiled into `src/shaders.axle` by `build_shaders.sh`.
+
+use smalt::{Clock, Events, GpuError, Platform, PlatformError, Renderer};
+
+use crate::options::Options;
+use crate::smoke::Smoke;
+use crate::viewer::Viewer;
+
+/** The window's size. */
+const WINDOW_W : i32 = 640;
+const WINDOW_H : i32 = 480;
+
+/** The exit code: how many claims failed. */
+fn main() : i32 {
+    try {
+        return run();
+    } catch e : PlatformError {
+        println(e.message);
+        return 1;
+    } catch e : GpuError {
+        println(e.message);
+        return 1;
+    }
+}
+
+/** Open a window and a renderer, and show or check the waves. */
+fn run() : i32 ! PlatformError, GpuError {
+    let platform = new Platform();
+    defer platform.close();
+    let win = platform.createWindow("smalt — compute and draw", WINDOW_W, WINDOW_H, 0);
+    defer win.close();
+    let clock = new Clock();
+    defer clock.close();
+    let events = new Events();
+    defer events.close();
+    if (Options::has("--smoke")) {
+        return Smoke::run(mut win, mut clock, mut events);
+    }
+    if (Options::has("--picture")) {
+        Viewer::showPicture(mut win, mut clock, mut events);
+        return 0;
+    }
+    let gfx = new Renderer(win, Options::renderer());
+    defer gfx.close();
+    println("renderer: ${gfx.backendName()}");
+    if (!gfx.isGpu()) {
+        println("compute_draw: no GPU, nothing to compute with");
+        return 0;
+    }
+    Viewer::run(mut gfx, mut win, mut clock, mut events);
+    return 0;
+}

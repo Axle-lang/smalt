@@ -1,0 +1,240 @@
+// gpu_presenter — an image of a device, shown in a window.
+//
+//     let screen = new GpuPresenter(win, GpuDesc { need: [Cap::Draw] }, true);
+//     defer screen.close();
+//     let gpu = screen.device();
+//
+//     gpu.submit(work);              // draws or computes `picture`
+//     screen.show(picture, win);
+//
+// For a program that makes its whole picture itself, with kernels or draws of its own, and wants
+// nothing of `Renderer` but the window. The image is copied over all of the window, stretched to
+// fit; what was submitted before `show` is in it.
+//
+// Texels are shown as they are: 0 is black, 1 is white, and what is beyond is cut. An image in an
+// sRGB format is shown through a window that encodes the same way, so that it looks as it was
+// meant to.
+//
+// It belongs to the window's thread. The device can be used by any.
+
+use crate::gpu::device::device_core::DeviceCore;
+use crate::gpu::device::gpu_desc::GpuDesc;
+use crate::gpu::device::gpu_device::GpuDevice;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::gpu_handles::ImageHandle;
+use crate::gpu::device::image_desc::{ImageDesc, ImageShape};
+use crate::gpu::device::image_encoder::StretchTarget;
+use crate::gpu::device::image_format::{ImageFormat, ImageFormats};
+use crate::gpu::device::image_move::{ImageMove, ImageUse};
+use crate::gpu::device::image_review::ImageReview;
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::frame_pixels::FramePixels;
+use crate::gpu::present::window_device::WindowDevice;
+use crate::gpu::present::window_frames::WindowFrames;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_FORMAT_FEATURE_BLIT_DST_BIT, VK_FORMAT_FEATURE_BLIT_SRC_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
+};
+use crate::video::window::Window;
+
+/** Shows images of its device in one window. */
+pub class GpuPresenter : Closeable {
+    frames : WindowFrames;
+
+    /** The window it was made for. */
+    winId : i64;
+
+    /** Whether the window encodes to sRGB what is copied into it. */
+    encodes : bool = false;
+    closed  : bool = false;
+
+    /**
+     * Open the best GPU that has what `desc` needs and can show `win`. With `vsync`, `show` keeps
+     * pace with the display. One window has one presenter, or one renderer.
+     */
+    constructor(win : Window, desc : GpuDesc, vsync : bool) ! GpuError {
+        let screen = new WindowDevice(win, desc);
+        self.frames = new WindowFrames(own screen, win.width(), win.height(), vsync);
+        self.winId = Raw::addr(win.sys.handle());
+        let core = self.frames.core();
+        if (!core.isReady() || !self.frames.make()) {
+            self.close();
+            throw GpuError(GpuFault::OutOfMemory, "vulkan: no memory for the window's frames");
+        }
+    }
+
+    /**
+     * The device whose images it shows. The presenter keeps it: closing it does nothing, and it is
+     * not to be used once the presenter is closed.
+     */
+    pub fn device(self) : GpuDevice {
+        return self.frames.screen.gpu;
+    }
+
+    /**
+     * Show the first level and layer of `image` over all of `win`, the window it was made for;
+     * whether it was. False is no error: a minimised window, or one that is being resized, has
+     * nothing to show this time.
+     *
+     * Refused with an error: a volume, depths, whole numbers, several samples a texel, and an
+     * image that was released.
+     */
+    pub fn show(mut self, image : ImageHandle, win : Window) : bool ! GpuError {
+        self.checkOpen(win);
+        self.checkImage(image);
+        self.frames.resize(win.width(), win.height());
+        if (!self.frames.isVisible(win) || !self.fit(image) || !self.frames.awaitSlot()) {
+            return false;
+        }
+        let index : i32 = self.frames.acquire();
+        if (index < 0) {
+            return false;
+        }
+        if (!self.send(image, index)) {
+            self.frames.abandon(VK_PIPELINE_STAGE_TRANSFER_BIT);
+            return false;
+        }
+        return self.frames.present();
+    }
+
+    /** Read back what the next `show` shows; `captured` then has it. That one waits for the GPU. */
+    pub fn captureNext(mut self) : void {
+        self.frames.captureNext();
+    }
+
+    /** What was last read back, valid until the next read; empty when nothing was. */
+    pub fn captured(self) : FramePixels {
+        return self.frames.captured();
+    }
+
+    /** Raise the error of a presenter that can show nothing, or not in `win`. */
+    pub(file) fn checkOpen(self, win : Window) : void ! GpuError {
+        if (self.closed) {
+            throw GpuError(GpuFault::Invalid, "the presenter is closed");
+        }
+        if (Raw::addr(win.sys.handle()) != self.winId) {
+            throw GpuError(GpuFault::Invalid, "show: the presenter was made for another window");
+        }
+        if (self.frames.isLost()) {
+            throw GpuError(GpuFault::Lost, "show: the GPU or the window was lost");
+        }
+    }
+
+    /** Raise the error of an image that cannot be shown. */
+    pub(file) fn checkImage(self, image : ImageHandle) : void ! GpuError {
+        synchronized (self.frames.screen.gpu) {
+            DeviceCore::refuse("show", GpuPresenter::problem(self.frames.core(), image));
+        }
+    }
+
+    /** Why `image` of `core` cannot be shown, or "". */
+    pub(file) static fn problem(core : DeviceCore, image : ImageHandle) : string {
+        if (!core.objects.images.holds(image)) {
+            return "the image was released, or never was";
+        }
+        let desc : ImageDesc = core.objects.images.descOf(image);
+        if (desc.shape == ImageShape::Volume) {
+            return "a volume has no one picture to show";
+        }
+        if (ImageFormats::isDepth(desc.format)) {
+            return "the texels are depths, not colours";
+        }
+        let format : i32 = ImageFormats::vulkan(desc.format);
+        if (!core.vulkan.ctx.formatDoes(format, VK_FORMAT_FEATURE_BLIT_SRC_BIT)) {
+            return "the GPU does not copy this format into another";
+        }
+        return ImageReview::colorProblem(desc);
+    }
+
+    /** Have a swapchain that fits the window and shows `image` as it is meant; whether there is. */
+    pub(file) fn fit(mut self, image : ImageHandle) : bool ! GpuError {
+        let encodes : bool = self.isEncoded(image);
+        if (self.frames.swap.format == 0 || encodes != self.encodes) {
+            self.encodes = encodes;
+            self.frames.spoil();
+            self.frames.pickFormat(encodes);
+        }
+        if (!self.frames.isStale()) {
+            return true;
+        }
+        self.checkFormat();
+        let r : i32 = self.frames.rebuild(0);
+        if (VkErr::isFatal(r)) {
+            throw GpuError(GpuFaults::kindOf(r), VkErr::message("fitting the window", r));
+        }
+        return !self.frames.isStale();
+    }
+
+    /** Whether the texels of `image` are encoded in sRGB. */
+    pub(file) fn isEncoded(self, image : ImageHandle) : bool {
+        synchronized (self.frames.screen.gpu) {
+            let format : ImageFormat = self.frames.core().objects.images.descOf(image).format;
+            return format == ImageFormat::Rgba8Srgb;
+        }
+    }
+
+    /** Raise the error of a window whose format images cannot be copied into. */
+    pub(file) fn checkFormat(self) : void ! GpuError {
+        let format : i32 = self.frames.swap.format;
+        let ctx = self.frames.core().vulkan.ctx;
+        if (format == 0 || !ctx.formatDoes(format, VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+            throw GpuError(GpuFault::Missing, "show: the window takes no image of this kind");
+        }
+    }
+
+    /** Record and submit the copy of `image` into window image `index`; whether it was sent. */
+    pub(file) fn send(mut self, image : ImageHandle, index : i32) : bool {
+        synchronized (self.frames.screen.gpu) {
+            let core = self.frames.core();
+            // Another thread may have released it since it was checked.
+            if (!core.objects.images.holds(image) || !self.record(image, index)
+                || !self.frames.submit(VK_PIPELINE_STAGE_TRANSFER_BIT)) {
+                core.encoder.cancel();
+                return false;
+            }
+            core.encoder.settle();
+            return true;
+        }
+    }
+
+    /** Record the copy, and the read-back if one was asked for; whether it could be. */
+    pub(file) fn record(mut self, image : ImageHandle, index : i32) : bool {
+        let core = self.frames.core();
+        let ctx = core.vulkan.ctx;
+        let cb : i64 = self.frames.commands();
+        if (!core.cmd.begin(ctx, cb)) {
+            return false;
+        }
+        let shown : i64 = self.frames.swap.image(index);
+        core.cmd.imageBarrier(ctx, cb, ImageMove {
+            image: shown,
+            from: ImageUse::acquired(),
+            to: ImageUse::copiedTo(),
+        });
+        core.encoder.stretch(core.vulkan, mut core.cmd, cb, core.objects, image, StretchTarget {
+            image: shown,
+            w: self.frames.width(),
+            h: self.frames.height(),
+        });
+        if (!self.frames.readBack(index, ImageUse::copiedTo())) {
+            core.cmd.imageBarrier(ctx, cb, ImageMove {
+                image: shown,
+                from: ImageUse::copiedTo(),
+                to: ImageUse::shown(),
+            });
+        }
+        return VkErr::ok(ctx.table.endCommandBuffer(cb));
+    }
+
+    /** Wait for the GPU and give everything back, the device too. A second call does nothing. */
+    pub fn close(mut self) : void {
+        if (self.closed) {
+            return;
+        }
+        self.closed = true;
+        synchronized (self.frames.screen.gpu) {
+            self.frames.core().vulkan.ctx.waitIdle();
+            self.frames.release();
+        }
+    }
+}

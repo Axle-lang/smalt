@@ -1,79 +1,74 @@
 // vk_backend — the Vulkan renderer: a frame loop over everything the other files make.
 //
-// `VkBackend` is what `Renderer` talks to when there is a GPU. It owns the context, the
-// memory heap, the swapchain and the targets sized with it, the pipelines, the tables of
-// meshes, textures and shaders, the texture updates, the 2-D overlay and the readback,
-// and its own part is the *frame*: acquire an image, record the commands that draw the
-// scene, submit, present — with two frames in flight, so the CPU records frame N + 1 while
-// the GPU runs frame N.
+// `VkBackend` is what `Renderer` talks to when there is a GPU. It owns the pipelines, the
+// targets, the tables of meshes, textures and shaders, the texture updates and the 2-D overlay.
+// The device under it is a `GpuDevice`, and the window's images, whose turn it is, what is shown
+// when and what is read back are `WindowFrames`'s. Its own part is what a frame *draws*.
 //
 // # One frame
 //
-//   1. wait for the last submission of this frame's slot (`vk_submissions`: the GPU has
-//      finished the frame that used it two frames ago), then sweep the graveyard of what no frame still running can name;
-//   2. acquire the next swapchain image — a swapchain that went out of date is rebuilt and
-//      the frame is skipped, which is how a window resize is absorbed;
-//   3. write the frame's uniform block and stage what the frame uploads: the 2-D overlay,
+//   1. rebuild what the window's size changed, wait for this slot's last frame, and acquire an
+//      image (`window_frames`);
+//   2. write the frame's uniform block and stage what the frame uploads: the 2-D overlay,
 //      if the program drew one (`vk_overlay`), and the texture updates (`vk_uploads`);
-//   4. record: the uploads; the scene pass — the background, then the opaque and the
+//   3. record: the uploads; the scene pass — the background, then the opaque and the
 //      blended draws, into colour target 0 and the depth (`vk_targets`); each of the
 //      program's passes but the last, target to target; the present pass — the last pass,
-//      or a copy of the scene when there is none, then the overlay; a readback, if one was
-//      asked for (`vk_readback`);
-//   5. submit — waiting on the acquire semaphore at the colour-output stage, signalling
-//      the image's own "finished" semaphore, and keeping the submission's serial in the slot —
-//      and present; a frame that was read back waits for that serial and converts its pixels.
+//      or a copy of the scene when there is none, then the overlay; a read-back, if one was
+//      asked for;
+//   4. submit and present, and wait for what is read back (`window_frames`).
 //
-// A steady frame allocates nothing in steps 2 to 5: every array a Vulkan call reads by
-// pointer is a block or an array made at construction and rewritten in place. The
-// exceptions remake what is too small: a swapchain rebuild (and the targets with it), an
-// overlay that outgrew its texture or this slot's staging buffer (the texture with a
-// one-shot upload that waits for the queue to go idle), texture updates that outgrew
-// their staging, and the first capture at a size.
+// A steady frame allocates nothing: every array a Vulkan call reads by pointer is a block or
+// an array made at construction and rewritten in place. The exceptions remake what is too
+// small: a swapchain rebuild (and the targets with it), an overlay that outgrew its texture or
+// this slot's staging buffer (the texture with a one-shot upload that waits for the queue to go
+// idle), texture updates that outgrew their staging, and the first capture at a size.
 //
 // # Failure
 //
 // Start-up failures raise `PlatformError` and leave nothing behind. After that nothing is
-// thrown. A swapchain that is out of date is rebuilt; one that is suboptimal is rebuilt
-// only when the window's size moved away from it (a driver may answer suboptimal frame
-// after frame at a size it is happy to keep presenting). A frame that cannot be drawn —
-// no image within `VKB_ACQUIRE_TIMEOUT`, a window with no area — returns false and the
-// next one tries again. Every other failure of the device or the surface (`VkErr::isFatal`:
-// lost, out of memory), wherever it is met, is permanent: `render` answers false from then
-// on, and `isLost`, which `Renderer::isLost` passes on, says so.
+// thrown. A frame that cannot be drawn now returns false and the next one tries again; a
+// failure that is permanent, wherever it is met, makes `render` answer false from then on, and
+// `isLost`, which `Renderer::isLost` passes on, says so. `window_frames` has which is which.
 //
 // After `release` every entry point is a no-op that answers "nothing": a `Renderer` used
 // after `close()` draws nothing and touches nothing it gave back.
 //
 // # Threads
 //
-// Everything here belongs to the thread that made the window.
+// Everything here belongs to the thread that made the window, but the device under it does not: a
+// program can put other threads to work on it (`Renderer::device`). So whatever touches the
+// device holds its lock.
 
 use crate::core::error::PlatformError;
-use crate::gpu::backend::{FramePixels, GpuBackend, OverlayView, RendererDesc};
+use crate::gpu::backend::{GpuBackend, OverlayView, RendererDesc};
 use crate::gpu::bc_decode::BcDecode;
 use crate::gpu::bc_image::{BcFormat, BcImage};
+use crate::gpu::device::bound::BoundShape;
+use crate::gpu::device::device_core::DeviceCore;
+use crate::gpu::device::gpu_desc::GpuDesc;
+use crate::gpu::device::gpu_device::GpuDevice;
+use crate::gpu::device::gpu_error::GpuError;
+use crate::gpu::device::gpu_handles::{BindingHandle, ImageHandle, SamplerHandle};
+use crate::gpu::device::image_move::ImageUse;
+use crate::gpu::device::view_area::ViewArea;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_error::VkErr;
+use crate::gpu::frame_pixels::FramePixels;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
+use crate::gpu::present::window_device::WindowDevice;
+use crate::gpu::present::window_frames::WindowFrames;
 use crate::gpu::scene::{DrawItem, PassItem, Scene};
 use crate::gpu::shader::{ShaderDesc, ShaderKind};
-use crate::gpu::device::vk_cmd::VkCmd;
-use crate::gpu::device::vk_context::{ContextDesc, VkContext};
-use crate::gpu::device::vk_error::VkErr;
-use crate::gpu::device::vk_features::FeatureWish;
-use crate::gpu::vk::vk_frame::{DRAW_BYTES, FRAMES_IN_FLIGHT, VkFrame};
+use crate::gpu::vk::texture_shape::TextureShape;
+use crate::gpu::vk::vk_frame::{DRAW_BYTES, VkFrame};
+use crate::gpu::vk::vk_frame_reads::VkFrameReads;
 use crate::gpu::vk::vk_frame_slots::VkFrameSlots;
-use crate::gpu::device::vk_graveyard::VkGraveyard;
-use crate::gpu::device::vk_heap::GpuHeap;
-use crate::gpu::device::vk_names::VkNames;
-use crate::gpu::device::vk_submissions::VkSubmissions;
 use crate::gpu::vk::vk_meshes::VkMeshes;
 use crate::gpu::vk::vk_overlay::VkOverlay;
 use crate::gpu::vk::vk_pipelines::VkPipelines;
-use crate::gpu::vk::vk_readback::{ReadSource, VkReadback};
-use crate::gpu::vk::vk_shaders::VkShaders;
-use crate::gpu::present::vk_surface::VkSurface;
-use crate::gpu::present::vk_swapchain::{SwapRequest, VkSwapchain};
+use crate::gpu::vk::vk_shaders::{ShaderInput, VkShaders};
 use crate::gpu::vk::vk_targets::VkTargets;
 use crate::gpu::vk::vk_textures::VkTextures;
 use crate::gpu::vk::vk_uploads::VkUploads;
@@ -81,64 +76,32 @@ use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::render::color::Color;
 use crate::sys::vk::vk_const::{
-    VK_API_VERSION_1_0, VK_ERROR_OUT_OF_DATE_KHR, VK_NOT_READY, VK_PIPELINE_BIND_POINT_GRAPHICS,
-    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_SUBOPTIMAL_KHR, VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS,
-    VK_TIMEOUT
+    VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+    VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT, VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS
 };
-use crate::sys::vk::vk_addr::VkAddr;
-use crate::sys::vk::vk_types::{
-    VkExtent2D, VkInit, VkOffset2D, VkPresentInfoKHR, VkRect2D, VkRenderPassBeginInfo, VkSubmitInfo,
-    VkViewport
-};
+use crate::sys::vk::vk_types::{VkInit, VkRect2D, VkRenderPassBeginInfo};
 use crate::video::window::Window;
 
-/**
- * How long an acquire may wait for an image, in nanoseconds: a tenth of a second. A
- * window the compositor stopped showing (occluded on Wayland, unmapped on X11) can hold
- * every image back indefinitely in FIFO mode, and a frame that waits forever is a program
- * that cannot even answer its quit event.
- */
-const VKB_ACQUIRE_TIMEOUT : i64 = 100000000;
+// Where the arguments the driver reads by pointer are in `block`.
 
-// Offsets in `block`, the small block every per-frame pointer argument lives in. Laid
-// out once so no two uses share a byte.
+/** The vertex buffer of a draw, and its offset (always 0). */
+const BLK_VERTEX : i64 = 0;
+const BLK_OFFSET : i64 = 8;
 
-/** The wait semaphore of a submit. */
-const BLK_WAIT : i64 = 0;
-
-/** The wait stage mask of a submit (4 bytes). */
-const BLK_STAGE : i64 = 8;
-
-/** The command buffer of a submit. */
-const BLK_CB : i64 = 16;
-
-/** The signal semaphore of a submit, which the present waits on. */
-const BLK_SIGNAL : i64 = 24;
-
-/** The swapchain a present targets. */
-const BLK_SWAP : i64 = 32;
-
-/** The image index acquire writes and present reads (4 bytes). */
-const BLK_INDEX : i64 = 40;
-
-/** The vertex buffer to bind. */
-const BLK_VERTEX : i64 = 56;
-
-/** The vertex buffer's offset — always zero. */
-const BLK_OFFSET : i64 = 64;
-
-/** The descriptor set to bind. */
-const BLK_SET : i64 = 72;
+/** The descriptor set being bound. */
+const BLK_SET : i64 = 16;
 
 /** The clear values: colour (4 floats), then depth and stencil. */
-const BLK_CLEAR : i64 = 80;
+const BLK_CLEAR : i64 = 24;
 
 /** Bytes in `block`. */
-const BLK_BYTES : i64 = 128;
+const BLK_BYTES : i64 = 56;
 
 /** Shaders a program may have at once. */
 const VKB_SHADERS : i32 = 64;
+
+/** Sampled images every program's shader may read besides its own: its texture and the targets. */
+const VKB_OWN_SAMPLERS : i32 = 4;
 
 /** The frame being recorded: its command buffer, and its frame-in-flight slot. */
 struct FrameRec {
@@ -171,49 +134,36 @@ struct PassChain {
 
 /** The Vulkan renderer. */
 pub(crate) class VkBackend : GpuBackend {
-    ctx      : VkContext;
-    surface  : VkSurface;
-    subs     : VkSubmissions;
+    frames   : WindowFrames;
     slots    : VkFrameSlots;
-    heap     : GpuHeap;
-    grave    : VkGraveyard;
-    cmd      : VkCmd;
     pipes    : VkPipelines;
-    swap     : VkSwapchain;
     textures : VkTextures;
     meshes   : VkMeshes;
     overlay  : VkOverlay;
     targets  : VkTargets;
     shaders  : VkShaders;
+    reads    : VkFrameReads;
     uploads  : VkUploads;
-    readback : VkReadback;
 
     /** Reusable argument storage; see the `BLK_` offsets. */
     block     : i64 = 0;
     push      : i64 = 0;
-    vp        : VkViewport[];
-    sc        : VkRect2D[];
+    view      : ViewArea;
 
     /** The pipeline, layout and texture set bound so far in the pass being recorded; 0 = none. */
     curPipe   : i64 = 0;
     curLayout : i64 = 0;
     curSet    : i64 = 0;
 
-    frameNo : i64 = 0;
-    reqW    : i32 = 0;
-    reqH    : i32 = 0;
-    vsync   : bool = true;
+    /** What the program's shader was given in the pass being recorded: set 3; 0 = nothing. */
+    curGiven : i64 = 0;
 
-    /** Why the last compressed upload was refused, in words. */
+    /** Whether block-compressed textures are sampled as they are where the GPU can. */
+    packs : bool = true;
+
+    /** Why the last compressed upload or image was refused as a texture, in words. */
     problem : string = "";
 
-    /**
-     * Whether the swapchain must be rebuilt before the next frame. Set by `resize`, by an
-     * out-of-date or (resized) suboptimal acquire or present, and by `abandon`; cleared
-     * only by a build that succeeded.
-     */
-    dirty    : bool = true;
-    lost     : bool = false;
     released : bool = false;
 
     /**
@@ -228,38 +178,28 @@ pub(crate) class VkBackend : GpuBackend {
         meshSlots : i32,
         textureSlots : i32
     ) ! PlatformError {
-        self.ctx = VkBackend::openInstance(desc);
-        // A window left holding a Vulkan surface cannot be drawn to by the CPU fallback, so
-        // whatever fails from here on gives the surface and the instance back.
-        self.surface = VkBackend::openSurface(mut self.ctx, win);
-        VkBackend::openDevice(mut self.ctx, mut self.surface);
-        self.heap = new GpuHeap(self.ctx);
-        self.grave = new VkGraveyard();
-        self.cmd = new VkCmd(self.ctx);
-        self.subs = new VkSubmissions();
+        self.frames = VkBackend::openFrames(win, desc);
+        let ctx = self.frames.core().vulkan.ctx;
         self.slots = new VkFrameSlots();
-        self.swap = new VkSwapchain();
         self.textures = new VkTextures(textureSlots + 1);
         self.meshes = new VkMeshes(meshSlots);
         self.overlay = new VkOverlay();
         self.targets = new VkTargets();
         self.shaders = new VkShaders(VKB_SHADERS);
+        self.reads = new VkFrameReads();
         self.uploads = new VkUploads();
-        self.readback = new VkReadback();
-        self.vsync = desc.vsync;
-        self.reqW = win.width();
-        self.reqH = win.height();
+        self.packs = desc.compressedTextures;
 
         self.block = Mem::takeZeroed(BLK_BYTES);
         self.push = Mem::takeZeroed(DRAW_BYTES);
-        self.vp = new VkViewport[1];
-        self.sc = new VkRect2D[1];
+        self.view = new ViewArea();
 
         // Always built, so the field is always set: with a format of 0 the constructor
         // makes nothing and `isReady` says so.
         self.pipes = new VkPipelines(
-            self.ctx,
-            self.swap.pickFormat(self.ctx, self.surface),
+            ctx,
+            VkBackend::textureLayout(self.frames.core()),
+            self.frames.pickFormat(false),
             textureSlots + 1,
             desc.samples,
             desc.reverseDepth
@@ -281,18 +221,27 @@ pub(crate) class VkBackend : GpuBackend {
         }
     }
 
+    /** The device's own set layout for one sampled image; 0 when it could not be made. */
+    pub(file) static fn textureLayout(mut core : DeviceCore) : i64 {
+        try {
+            return core.objects.layouts.layoutFor(core.vulkan.ctx, BoundShape::reading(0, 1));
+        } catch e : GpuError {
+            return 0;
+        }
+    }
+
     /** What, of the objects just made, cannot be drawn with; empty when all can. */
     pub(file) fn findProblem(self) : string {
-        if ((self.ctx.limits.maxPushBytes as i64) < DRAW_BYTES) {
+        if ((self.ctx().limits.maxPushBytes as i64) < DRAW_BYTES) {
             return "vulkan: the device allows fewer push-constant bytes than the backend uses";
         }
-        if (self.block == 0 || self.push == 0 || !self.subs.isReady()) {
+        if (self.block == 0 || self.push == 0) {
             return "vulkan: out of memory taking the frame blocks";
         }
-        if (!self.cmd.isReady()) {
+        if (!self.core().isReady()) {
             return "vulkan: could not create a command pool";
         }
-        if (self.swap.format == 0) {
+        if (self.frames.swap.format == 0) {
             return "vulkan: the surface offers no colour format";
         }
         if (!self.pipes.isReady()) {
@@ -303,7 +252,9 @@ pub(crate) class VkBackend : GpuBackend {
 
     /** Make the frame slots and the overlay's texture; why not, or empty. */
     pub(file) fn makeFrameObjects(mut self) : string {
-        if (!self.slots.make(self.ctx, mut self.heap, self.cmd, self.pipes)) {
+        let core = self.core();
+        if (!self.frames.make()
+            || !self.slots.make(self.ctx(), mut core.heap, self.pipes)) {
             return "vulkan: could not create the per-frame objects";
         }
         // The overlay's slot is taken now, before the program can upload anything;
@@ -322,76 +273,50 @@ pub(crate) class VkBackend : GpuBackend {
      * first frame: giving up now would send `Auto` to the CPU for good.
      */
     pub(file) fn openSwapchain(mut self) : string {
-        if (self.reqW <= 0 || self.reqH <= 0) {
-            return "";
-        }
-        var r : i32 = self.swap.build(self.ctx, self.surface, self.swapRequest(), 0);
-        if (r == VK_SUCCESS) {
-            r = self.targets.build(self.ctx, mut self.heap, self.pipes, self.swap.w, self.swap.h);
-        }
-        if (r == VK_SUCCESS) {
-            self.dirty = false;
-        } else if (VkErr::isFatal(r)) {
+        let r : i32 = self.fitWindow();
+        if (VkErr::isFatal(r)) {
             return VkErr::message("creating the swapchain", r);
         }
         return "";
     }
 
-    /** Load Vulkan and make an instance that can have a surface. */
-    pub(file) static fn openInstance(desc : RendererDesc) : VkContext ! PlatformError {
-        let extensions = new VkNames();
-        defer extensions.close();
-        VkSurface::instanceExtensions(mut extensions);
-        return new VkContext(ContextDesc {
-            appName: desc.appName,
-            validation: desc.validation,
-            software: desc.softwareVulkan,
-            wish: FeatureWish { bcTextures: desc.compressedTextures },
-            version: VK_API_VERSION_1_0,
-        }, extensions);
-    }
-
-    /** The surface of `win`; on failure `ctx` is closed. */
-    pub(file) static fn openSurface(mut ctx : VkContext, win : Window) : VkSurface ! PlatformError {
+    /** The frames of `win`, on the device `desc` asks for. */
+    pub(file) static fn openFrames(
+        win : Window,
+        desc : RendererDesc
+    ) : WindowFrames ! PlatformError {
         try {
-            return new VkSurface(ctx, win);
-        } catch e : PlatformError {
-            ctx.close();
+            let screen = new WindowDevice(win, GpuDesc {
+                appName: desc.appName,
+                need: desc.need,
+                software: desc.softwareVulkan,
+                validation: desc.validation,
+                robust: desc.robust,
+            });
+            return new WindowFrames(own screen, win.width(), win.height(), desc.vsync);
+        } catch e : GpuError {
             throw PlatformError(e.message);
         }
     }
 
-    /** The device that can present to `surface`; on failure both are closed. */
-    pub(file) static fn openDevice(
-        mut ctx : VkContext,
-        mut surface : VkSurface
-    ) : void ! PlatformError {
-        let extensions = new VkNames();
-        defer extensions.close();
-        VkSurface::deviceExtensions(mut extensions);
-        try {
-            ctx.openDevice(mut surface, extensions);
-        } catch e : PlatformError {
-            ctx.closeDevice();
-            surface.close(ctx);
-            ctx.close();
-            throw PlatformError(e.message);
-        }
+    /** The device's core: everything that uses it runs under the device's lock. */
+    pub(file) fn core(self) : DeviceCore {
+        return self.frames.core();
     }
 
-    /** What the swapchain is to be built for, as things stand. */
-    pub(file) fn swapRequest(self) : SwapRequest {
-        return SwapRequest {
-            w: self.reqW,
-            h: self.reqH,
-            vsync: self.vsync,
-            pass: self.pipes.presentPass,
-        };
+    /** The device's context. */
+    pub(file) fn ctx(self) : VkContext {
+        return self.frames.core().vulkan.ctx;
+    }
+
+    /** The device it draws with. */
+    pub(crate) fn device(self) : GpuDevice ! GpuError {
+        return self.frames.screen.gpu;
     }
 
     /** "vulkan: <kind of device>". */
     pub(crate) fn name(self) : string {
-        return self.ctx.limits.describe();
+        return self.ctx().limits.describe();
     }
 
     /** True: this is the GPU. */
@@ -404,7 +329,7 @@ pub(crate) class VkBackend : GpuBackend {
      * ran out of memory; permanent.
      */
     pub(crate) fn isLost(self) : bool {
-        return self.lost;
+        return self.frames.isLost();
     }
 
     /** The depth value of the far plane: 1, or 0 when the depth is reversed. */
@@ -422,47 +347,30 @@ pub(crate) class VkBackend : GpuBackend {
 
     /** Whether nothing more can be done: lost, or released. */
     pub(file) fn finished(self) : bool {
-        return self.lost || self.released;
+        return self.released || self.isLost();
     }
 
-    /** The swapchain's width, or the last size asked for when none is built. */
+    /** The width of the frames, or the window's when none can be shown yet. */
     pub(crate) fn width(self) : i32 {
-        if (self.swap.isBuilt()) {
-            return self.swap.w;
-        }
-        return self.reqW;
+        return self.frames.width();
     }
 
-    /** The swapchain's height, or the last size asked for when none is built. */
+    /** Their height. */
     pub(crate) fn height(self) : i32 {
-        if (self.swap.isBuilt()) {
-            return self.swap.h;
-        }
-        return self.reqH;
+        return self.frames.height();
     }
 
-    /** Note a new client size; the swapchain is rebuilt at the next frame. */
+    /** The window's drawable area is now `w` x `h`: the next frame fits it. */
     pub(crate) fn resize(mut self, w : i32, h : i32) : void {
-        if (self.released) {
-            return;
-        }
-        if (w != self.reqW || h != self.reqH) {
-            self.reqW = w;
-            self.reqH = h;
-            self.dirty = true;
+        if (!self.released) {
+            self.frames.resize(w, h);
         }
     }
 
     /** The serial a resource released *now* is buried at: the next submission's. */
     pub(file) fn burialSerial(self) : i64 {
-        return self.subs.next();
-    }
-
-    /** Leave the backend lost if `r` says the device or the surface is gone. */
-    pub(file) fn note(mut self, r : i32) : void {
-        if (VkErr::isFatal(r)) {
-            self.lost = true;
-        }
+        let core = self.core();
+        return core.subs.next();
     }
 
     /**
@@ -471,53 +379,60 @@ pub(crate) class VkBackend : GpuBackend {
      * destroying what it held is still allowed and is all that is left to do.
      */
     pub(file) fn drain(mut self) : void {
-        self.note(self.ctx.waitIdle());
-        self.grave.flush(self.ctx, mut self.heap);
+        self.core().reclaim();
     }
 
     /** Upload geometry; the slot or -1. */
     pub(crate) fn createMesh(mut self, mesh : MeshBuilder) : i32 {
-        if (self.finished()) {
-            return -1;
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            let ctx = core.vulkan.ctx;
+            if (self.finished()) {
+                return -1;
+            }
+            var slot : i32 = self.meshes.create(ctx, mut core.heap, mesh);
+            if (slot < 0 && core.grave.waiting() > 0) {
+                // Memory that is buried but not yet swept may be all that is missing.
+                self.drain();
+                slot = self.meshes.create(ctx, mut core.heap, mesh);
+            }
+            return slot;
         }
-        var slot : i32 = self.meshes.create(self.ctx, mut self.heap, mesh);
-        if (slot < 0 && self.grave.waiting() > 0) {
-            // Memory that is buried but not yet swept may be all that is missing.
-            self.drain();
-            slot = self.meshes.create(self.ctx, mut self.heap, mesh);
-        }
-        return slot;
     }
 
     /** Replace a mesh's geometry; whether it was. */
     pub(crate) fn updateMesh(mut self, slot : i32, mesh : MeshBuilder) : bool {
-        if (self.finished()) {
-            return false;
-        }
-        if (self.meshes.update(
-            self.ctx,
-            mut self.heap,
-            mut self.grave,
-            slot,
-            mesh,
-            self.burialSerial()
-        )) {
-            return true;
-        }
-        if (self.grave.waiting() > 0) {
-            // A full graveyard, or memory that is buried but not yet swept: either way a
-            // drain may be all that is missing.
-            self.drain();
-            return self.meshes.update(
-                self.ctx,
-                mut self.heap,
-                mut self.grave,
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            let ctx = core.vulkan.ctx;
+            if (self.finished()) {
+                return false;
+            }
+            if (self.meshes.update(
+                ctx,
+                mut core.heap,
+                mut core.grave,
                 slot,
                 mesh,
                 self.burialSerial()
-            );
+            )) {
+                return true;
+            }
+            if (core.grave.waiting() > 0) {
+                // A full graveyard, or memory that is buried but not yet swept: either way a
+                // drain may be all that is missing.
+                self.drain();
+                return self.meshes.update(
+                    ctx,
+                    mut core.heap,
+                    mut core.grave,
+                    slot,
+                    mesh,
+                    self.burialSerial()
+                );
+            }
+            return false;
         }
-        return false;
     }
 
     /**
@@ -525,59 +440,61 @@ pub(crate) class VkBackend : GpuBackend {
      * drained first, after which it has room: the second bury cannot fail.
      */
     pub(crate) fn destroyMesh(mut self, slot : i32) : void {
-        if (self.released) {
-            return;
-        }
-        if (!self.meshes.destroy(mut self.grave, slot, self.burialSerial())) {
-            self.drain();
-            self.meshes.destroy(mut self.grave, slot, self.burialSerial());
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            if (self.released) {
+                return;
+            }
+            if (!self.meshes.destroy(mut core.grave, slot, self.burialSerial())) {
+                self.drain();
+                self.meshes.destroy(mut core.grave, slot, self.burialSerial());
+            }
         }
     }
 
     /** One try at an upload; the slot or -1, leaving the backend lost on a device failure. */
     pub(file) fn tryTexture(mut self, image : Image, sampler : SamplerDesc) : i32 {
+        let core = self.core();
         let slot : i32 = self.textures.create(
-            self.ctx,
-            mut self.heap,
-            mut self.cmd,
+            mut core,
             self.pipes,
-            mut self.grave,
             self.burialSerial(),
             image,
             sampler
         );
-        self.note(self.textures.lastError);
+        self.frames.note(self.textures.lastError);
         return slot;
     }
 
     /** Upload an image; the slot or -1. */
     pub(crate) fn createTexture(mut self, image : Image, sampler : SamplerDesc) : i32 {
-        if (self.finished()) {
-            return -1;
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            if (self.finished()) {
+                return -1;
+            }
+            var slot : i32 = self.tryTexture(image, sampler);
+            if (slot < 0 && !self.isLost() && core.grave.waiting() > 0) {
+                // Buried memory, or buried descriptor sets the pool still counts, may be all
+                // that is missing.
+                self.drain();
+                slot = self.tryTexture(image, sampler);
+            }
+            return slot;
         }
-        var slot : i32 = self.tryTexture(image, sampler);
-        if (slot < 0 && !self.lost && self.grave.waiting() > 0) {
-            // Buried memory, or buried descriptor sets the pool still counts, may be all
-            // that is missing.
-            self.drain();
-            slot = self.tryTexture(image, sampler);
-        }
-        return slot;
     }
 
     /** One try at a compressed upload; the slot or -1, leaving the backend lost on a device failure. */
     pub(file) fn tryCompressed(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
+        let core = self.core();
         let slot : i32 = self.textures.createCompressed(
-            self.ctx,
-            mut self.heap,
-            mut self.cmd,
+            mut core,
             self.pipes,
-            mut self.grave,
             self.burialSerial(),
             image,
             sampler
         );
-        self.note(self.textures.lastError);
+        self.frames.note(self.textures.lastError);
         return slot;
     }
 
@@ -588,24 +505,27 @@ pub(crate) class VkBackend : GpuBackend {
      * The slot or -1, with the reason in `textureProblem`.
      */
     pub(crate) fn createCompressedTexture(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
-        self.problem = "";
-        if (self.finished()) {
-            self.problem = "the renderer is closed or its device is lost";
-            return -1;
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            self.problem = "";
+            if (self.finished()) {
+                self.problem = "the renderer is closed or its device is lost";
+                return -1;
+            }
+            let format : i32 = TextureShape::bcFormat(image.format(), sampler.srgb);
+            if (!self.takesBc(format)) {
+                return self.createDecoded(image, sampler);
+            }
+            var slot : i32 = self.tryCompressed(image, sampler);
+            if (slot < 0 && !self.isLost() && core.grave.waiting() > 0) {
+                self.drain();
+                slot = self.tryCompressed(image, sampler);
+            }
+            if (slot < 0) {
+                self.problem = "the GPU could not take the texture (no free slot or descriptor set, larger than the device allows, or out of memory)";
+            }
+            return slot;
         }
-        let format : i32 = VkTextures::bcFormat(image.format(), sampler.srgb);
-        if (!self.ctx.takesBc(format)) {
-            return self.createDecoded(image, sampler);
-        }
-        var slot : i32 = self.tryCompressed(image, sampler);
-        if (slot < 0 && !self.lost && self.grave.waiting() > 0) {
-            self.drain();
-            slot = self.tryCompressed(image, sampler);
-        }
-        if (slot < 0) {
-            self.problem = "the GPU could not take the texture (no free slot or descriptor set, larger than the device allows, or out of memory)";
-        }
-        return slot;
     }
 
     /** The fallback of `createCompressedTexture`: the blocks decoded to an `Image`, uploaded the ordinary way. */
@@ -632,41 +552,82 @@ pub(crate) class VkBackend : GpuBackend {
         return slot;
     }
 
-    /** Whether every BC format is sampled as it is: the feature is on and each format has its features. */
-    pub(crate) fn takesCompressed(self) : bool {
-        let c : VkContext = self.ctx;
-        return c.takesBc(VkTextures::bcFormat(BcFormat::Bc1, false))
-            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc1, true))
-            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc2, false))
-            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc2, true))
-            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc3, false))
-            && c.takesBc(VkTextures::bcFormat(BcFormat::Bc3, true));
+    /** A texture that is an image of the device's; the slot or -1, with the reason. */
+    pub(crate) fn createTextureFrom(
+        mut self,
+        image : ImageHandle,
+        sampler : SamplerHandle
+    ) : i32 {
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            self.problem = "";
+            try {
+                let given : BindingHandle = core.bindTexture(image, sampler);
+                let slot : i32 = self.textures.adopt(given);
+                if (slot < 0) {
+                    core.objects.bindings.release(mut core.objects.layouts, given);
+                    self.problem = "no free texture slot (RendererDesc.maxTextures)";
+                }
+                return slot;
+            } catch e : GpuError {
+                self.problem = e.message;
+                return -1;
+            }
+        }
     }
 
-    /** Why the last compressed upload was refused; empty after one that worked. */
+    /** Whether every BC format is sampled as it is. */
+    pub(crate) fn takesCompressed(self) : bool {
+        let formats : BcFormat[] = [BcFormat::Bc1, BcFormat::Bc2, BcFormat::Bc3];
+        synchronized (self.frames.screen.gpu) {
+            for (i of 0..formats.length) {
+                if (!self.takesBc(TextureShape::bcFormat(formats[i], false))
+                    || !self.takesBc(TextureShape::bcFormat(formats[i], true))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Whether textures of block-compressed `format` are kept as they are. */
+    pub(file) fn takesBc(self, format : i32) : bool {
+        return self.packs && self.ctx().takesBc(format);
+    }
+
+    /** Why the last compressed upload or image was refused as a texture; empty after one taken. */
     pub(crate) fn textureProblem(self) : string {
         return self.problem;
     }
 
     /** Release a texture; safe while frames that sampled it are in flight. See `destroyMesh`. */
     pub(crate) fn destroyTexture(mut self, slot : i32) : void {
-        if (self.released) {
-            return;
-        }
-        self.uploads.forget(slot);
-        if (!self.textures.destroy(
-            mut self.grave,
-            slot,
-            self.pipes.pool,
-            self.burialSerial()
-        )) {
-            self.drain();
-            self.textures.destroy(
-                mut self.grave,
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            if (self.released) {
+                return;
+            }
+            let given : BindingHandle = self.textures.givenOf(slot);
+            if (!given.isNone()) {
+                core.objects.bindings.release(mut core.objects.layouts, given);
+                self.textures.disown(slot);
+                return;
+            }
+            self.uploads.forget(slot);
+            if (!self.textures.destroy(
+                mut core.grave,
                 slot,
                 self.pipes.pool,
                 self.burialSerial()
-            );
+            )) {
+                self.drain();
+                self.textures.destroy(
+                    mut core.grave,
+                    slot,
+                    self.pipes.pool,
+                    self.burialSerial()
+                );
+            }
         }
     }
 
@@ -683,58 +644,85 @@ pub(crate) class VkBackend : GpuBackend {
 
     /** Make a shader of the program's; the slot or -1. */
     pub(crate) fn createShader(mut self, desc : ShaderDesc) : i32 {
-        if (self.finished()) {
-            return -1;
+        synchronized (self.frames.screen.gpu) {
+            if (self.finished()) {
+                return -1;
+            }
+            try {
+                let input : ShaderInput = self.inputOf(desc);
+                return self.shaders.create(self.ctx(), self.pipes, desc, input);
+            } catch e : GpuError {
+                return -1;
+            }
         }
-        return self.shaders.create(self.ctx, self.pipes, desc);
+    }
+
+    /** What the stages of `desc` find in set 3; an error when the GPU does not take that much. */
+    pub(file) fn inputOf(mut self, desc : ShaderDesc) : ShaderInput ! GpuError {
+        if (desc.buffers <= 0 && desc.images <= 0) {
+            return ShaderInput { shape: BoundShape::reading(0, 0) };
+        }
+        let core = self.core();
+        let buffers : i32 = desc.buffers.max(0);
+        let images : i32 = desc.images.max(0);
+        DeviceCore::refuse(
+            "uploadShader",
+            core.info.limits.countProblem(buffers, images + VKB_OWN_SAMPLERS, 0)
+        );
+        let shape : BoundShape = BoundShape::reading(buffers, images);
+        return ShaderInput {
+            shape: shape,
+            layout: core.objects.layouts.layoutFor(core.vulkan.ctx, shape),
+        };
     }
 
     /** Release a shader: wait for the device, then destroy it (see `vk_shaders`). */
     pub(crate) fn destroyShader(mut self, slot : i32) : void {
-        if (self.released) {
-            return;
+        synchronized (self.frames.screen.gpu) {
+            let ctx = self.ctx();
+            if (self.released) {
+                return;
+            }
+            self.frames.note(ctx.waitIdle());
+            self.shaders.destroy(ctx, slot);
         }
-        self.note(self.ctx.waitIdle());
-        self.shaders.destroy(self.ctx, slot);
     }
 
     /** Read back the next frame shown. */
     pub(crate) fn captureNext(mut self) : void {
-        self.readback.wanted = true;
+        self.frames.captureNext();
     }
 
     /** The pixels last read back. */
     pub(crate) fn captured(self) : FramePixels {
-        return self.readback.view();
+        return self.frames.captured();
     }
 
-    /** Rebuild the swapchain for the requested size; whether one now exists. */
-    pub(file) fn rebuildSwapchain(mut self) : bool {
-        if (self.reqW <= 0 || self.reqH <= 0) {
-            return false;
-        }
-        // The next frame plus two rounds: the last presents have had a full round of frames
-        // on top of the one that proves their drawing done.
-        let restUntil : i64 = self.frameNo + 1 + (FRAMES_IN_FLIGHT as i64) * 2;
-        var r : i32 = self.swap.recreate(self.ctx, self.surface, self.swapRequest(), restUntil);
+    /** Build a swapchain for the window as it is, and its targets; what the driver answered. */
+    pub(file) fn fitWindow(mut self) : i32 {
+        var r : i32 = self.frames.rebuild(self.pipes.presentPass);
         if (r == VK_SUCCESS) {
-            // The device is idle (`recreate` waited): the targets can be remade on the spot.
-            self.targets.destroy(self.ctx, mut self.heap, self.pipes);
-            r = self.targets.build(self.ctx, mut self.heap, self.pipes, self.swap.w, self.swap.h);
+            r = self.fitTargets();
         }
-        if (r == VK_SUCCESS) {
-            self.dirty = false;
-            return true;
+        if (r != VK_SUCCESS) {
+            // Out of date (the surface changed under the call), or no area: the next frame tries
+            // again. A lost device or no memory is the end, not a frame skipped for ever.
+            self.frames.spoil();
+            self.frames.note(r);
         }
-        // Out of date (the surface changed under the call) or no area: try next frame. A
-        // lost surface or device, or no memory, is the end — not a frame skipped forever.
-        self.note(r);
-        return false;
+        return r;
     }
 
-    /** Whether the window's size has moved away from the swapchain's. */
-    pub(file) fn sizeMoved(self) : bool {
-        return self.reqW != self.swap.w || self.reqH != self.swap.h;
+    /** Remake the targets at the swapchain's size. The device is idle: `rebuild` waited. */
+    pub(file) fn fitTargets(mut self) : i32 {
+        let w : i32 = self.frames.width();
+        let h : i32 = self.frames.height();
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            let ctx = core.vulkan.ctx;
+            self.targets.destroy(ctx, mut core.heap, self.pipes);
+            return self.targets.build(ctx, mut core.heap, self.pipes, w, h);
+        }
     }
 
     /**
@@ -746,12 +734,14 @@ pub(crate) class VkBackend : GpuBackend {
      * between, so the overlay keeps its place in the table.
      */
     pub(file) fn stageOverlay(mut self, f : i32, ov : OverlayView) : bool {
+        let core = self.core();
+        let ctx = core.vulkan.ctx;
         if (ov.w <= 0 || ov.h <= 0) {
             return false;
         }
         if (self.overlay.needsTexture(ov.w, ov.h)) {
-            let tw : i32 = VkOverlay::capacityFor(ov.w, self.ctx.limits.maxImage2D);
-            let th : i32 = VkOverlay::capacityFor(ov.h, self.ctx.limits.maxImage2D);
+            let tw : i32 = VkOverlay::capacityFor(ov.w, ctx.limits.maxImage2D);
+            let th : i32 = VkOverlay::capacityFor(ov.h, ctx.limits.maxImage2D);
             if (self.overlay.slot >= 0) {
                 self.destroyTexture(self.overlay.slot);
             }
@@ -761,7 +751,7 @@ pub(crate) class VkBackend : GpuBackend {
                 return false;
             }
         }
-        return self.overlay.stage(self.ctx, mut self.heap, f, ov);
+        return self.overlay.stage(ctx, mut core.heap, f, ov);
     }
 
     /**
@@ -770,20 +760,21 @@ pub(crate) class VkBackend : GpuBackend {
      */
     pub(file) fn bindPipe(mut self, rec : FrameRec, pipe : i64, layout : i64) : void {
         if (pipe != self.curPipe) {
-            self.ctx.table.cmdBindPipeline(rec.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            self.ctx().table.cmdBindPipeline(rec.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             self.curPipe = pipe;
         }
         if (layout != self.curLayout) {
             self.bindSet(rec, layout, 0, self.slots.sets[rec.f as i64]);
             self.curLayout = layout;
             self.curSet = 0;
+            self.curGiven = 0;
         }
     }
 
     /** Bind descriptor `set` as set `index` of `layout`. */
     pub(file) fn bindSet(mut self, rec : FrameRec, layout : i64, index : i32, set : i64) : void {
         Mem::putQword(self.block, BLK_SET, set);
-        self.ctx.table.cmdBindDescriptorSets(
+        self.ctx().table.cmdBindDescriptorSets(
             rec.cb,
             VK_PIPELINE_BIND_POINT_GRAPHICS,
             layout,
@@ -803,9 +794,45 @@ pub(crate) class VkBackend : GpuBackend {
         }
     }
 
+    /** The descriptor set of texture `slot`; 0 when there is none, or its image was released. */
+    pub(file) fn textureSet(self, slot : i32) : i64 {
+        let given : BindingHandle = self.textures.givenOf(slot);
+        if (given.isNone()) {
+            return self.textures.setOf(slot);
+        }
+        let core = self.core();
+        return self.reads.setOf(core.objects, given, BoundShape::reading(0, 1));
+    }
+
+    /** Whether the shader in `slot` can read all it wants of what `h` gives. */
+    pub(file) fn canGive(self, slot : i32, h : BindingHandle) : bool {
+        return self.shaders.shapeOf(slot).count() == 0 || self.givenSet(slot, h) != 0;
+    }
+
+    /** The descriptor set of `h` for the shader in `slot`; 0 when it cannot be given. */
+    pub(file) fn givenSet(self, slot : i32, h : BindingHandle) : i64 {
+        let core = self.core();
+        return self.reads.setOf(core.objects, h, self.shaders.shapeOf(slot));
+    }
+
+    /** Bind `h` as set 3 of `layout`, if the shader in `slot` has one, when it changed. */
+    pub(file) fn bindGiven(
+        mut self,
+        rec : FrameRec,
+        layout : i64,
+        slot : i32,
+        h : BindingHandle
+    ) : void {
+        let set : i64 = self.givenSet(slot, h);
+        if (set != 0 && set != self.curGiven) {
+            self.bindSet(rec, layout, 3, set);
+            self.curGiven = set;
+        }
+    }
+
     /** Push the `Draw` block written into `push`. */
     pub(file) fn pushDraw(mut self, rec : FrameRec, layout : i64) : void {
-        self.ctx.table.cmdPushConstants(
+        self.ctx().table.cmdPushConstants(
             rec.cb,
             layout,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -817,59 +844,64 @@ pub(crate) class VkBackend : GpuBackend {
 
     /** One draw of the scene, with the built-in stages or the program's mesh shader. */
     pub(file) fn recordDraw(mut self, rec : FrameRec, it : DrawItem) : void {
+        let ctx = self.ctx();
         let vb : i64 = self.meshes.vertexBuffer(it.meshSlot);
         let ib : i64 = self.meshes.indexBuffer(it.meshSlot);
         let count : i32 = self.meshes.indexCount(it.meshSlot);
-        let set : i64 = self.textures.setOf(it.texSlot);
+        let set : i64 = self.textureSet(it.texSlot);
         if (vb == 0 || ib == 0 || count <= 0 || set == 0) {
             return;
         }
         let blend : bool = it.material.opacity < 1.0;
         let cullNone : bool = !it.material.cullBackface;
-        var pipe : i64 = self.pipes.scenePipeline(blend, cullNone);
+        var layout : i64 = self.pipes.layout;
         if (self.shaders.holds(it.shaderSlot, ShaderKind::Mesh)) {
-            pipe = self.shaders.meshPipeline(it.shaderSlot, blend, cullNone);
+            if (!self.canGive(it.shaderSlot, it.bindings)) {
+                return;
+            }
+            layout = self.shaders.layoutOf(it.shaderSlot, layout);
+            self.bindPipe(rec, self.shaders.meshPipeline(it.shaderSlot, blend, cullNone), layout);
+            self.bindGiven(rec, layout, it.shaderSlot, it.bindings);
+        } else {
+            self.bindPipe(rec, self.pipes.scenePipeline(blend, cullNone), layout);
         }
-        if (pipe == 0) {
-            return;
-        }
-        let layout : i64 = self.pipes.layout;
-        self.bindPipe(rec, pipe, layout);
         self.bindTexture(rec, layout, set);
         VkFrame::writeDraw(self.push, it);
         self.pushDraw(rec, layout);
         Mem::putQword(self.block, BLK_VERTEX, vb);
-        self.ctx.table.cmdBindVertexBuffers(
+        ctx.table.cmdBindVertexBuffers(
             rec.cb,
             0,
             1,
             Raw::at(self.block + BLK_VERTEX),
             Raw::at(self.block + BLK_OFFSET)
         );
-        self.ctx.table.cmdBindIndexBuffer(rec.cb, ib, 0, self.meshes.indexType(it.meshSlot));
-        self.ctx.table.cmdDrawIndexed(rec.cb, count, 1, 0, 0, 0);
+        ctx.table.cmdBindIndexBuffer(rec.cb, ib, 0, self.meshes.indexType(it.meshSlot));
+        ctx.table.cmdDrawIndexed(rec.cb, count, 1, 0, 0, 0);
     }
 
     /** The full-screen triangle, with `item`'s vector pushed. */
     pub(file) fn drawFullscreen(mut self, rec : FrameRec, item : PassItem, layout : i64) : void {
         VkFrame::writePass(self.push, item);
         self.pushDraw(rec, layout);
-        self.ctx.table.cmdDraw(rec.cb, 3, 1, 0, 0);
+        self.ctx().table.cmdDraw(rec.cb, 3, 1, 0, 0);
     }
 
     /** The background, behind every draw of the scene pass. */
     pub(file) fn recordBackground(mut self, rec : FrameRec, back : PassItem) : void {
-        let set : i64 = self.textures.setOf(back.texSlot);
-        if (!self.shaders.holds(back.shaderSlot, ShaderKind::Background) || set == 0) {
+        let set : i64 = self.textureSet(back.texSlot);
+        if (!self.shaders.holds(back.shaderSlot, ShaderKind::Background) || set == 0
+            || !self.canGive(back.shaderSlot, back.bindings)) {
             return;
         }
-        let layout : i64 = self.pipes.layout;
+        let layout : i64 = self.shaders.layoutOf(back.shaderSlot, self.pipes.layout);
         self.bindPipe(rec, self.shaders.backgroundPipeline(back.shaderSlot), layout);
+        self.bindGiven(rec, layout, back.shaderSlot, back.bindings);
         self.bindTexture(rec, layout, set);
         self.drawFullscreen(rec, back, layout);
     }
 
-    /** A program's pass, reading `inputs`, into a colour target or into the window. */
+    /** A program's pass, which can run, reading `inputs`, into a colour target or into the window. */
     pub(file) fn recordPass(
         mut self,
         rec : FrameRec,
@@ -878,13 +910,10 @@ pub(crate) class VkBackend : GpuBackend {
         inputs : PassInputs
     ) : void {
         let pipe : i64 = self.shaders.passPipeline(pass.shaderSlot, toWindow);
-        let set : i64 = self.textures.setOf(pass.texSlot);
-        if (pipe == 0 || set == 0) {
-            return;
-        }
-        let layout : i64 = self.pipes.passLayout;
+        let layout : i64 = self.shaders.layoutOf(pass.shaderSlot, self.pipes.passLayout);
         self.bindPipe(rec, pipe, layout);
-        self.bindTexture(rec, layout, set);
+        self.bindGiven(rec, layout, pass.shaderSlot, pass.bindings);
+        self.bindTexture(rec, layout, self.textureSet(pass.texSlot));
         self.bindSet(rec, layout, 2, self.targets.passSet(inputs.prev, inputs.kept));
         self.drawFullscreen(rec, pass, layout);
     }
@@ -902,8 +931,9 @@ pub(crate) class VkBackend : GpuBackend {
      * with it. The clear values are the colour's, then a depth of 1 for a pass that has one.
      */
     pub(file) fn beginPass(mut self, rec : FrameRec, begin : PassBegin) : void {
-        let w : i32 = self.swap.w;
-        let h : i32 = self.swap.h;
+        let ctx = self.ctx();
+        let w : i32 = self.frames.swap.w;
+        let h : i32 = self.frames.swap.h;
         Mem::putFloatOf(self.block, BLK_CLEAR / 4, begin.clear.r);
         Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 1, begin.clear.g);
         Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 2, begin.clear.b);
@@ -911,38 +941,25 @@ pub(crate) class VkBackend : GpuBackend {
         Mem::putFloatOf(self.block, BLK_CLEAR / 4 + 4, self.farDepth());
         Mem::putDword(self.block, BLK_CLEAR + 20, 0);
 
+        let all : VkRect2D = ViewArea::rect(0, 0, w, h);
         var info : VkRenderPassBeginInfo = VkInit::renderPassBeginInfo();
         info.renderPass = begin.pass;
         info.framebuffer = begin.framebuffer;
-        info.renderArea = VkRect2D {
-            offset: VkOffset2D { x: 0, y: 0 },
-            extent: VkExtent2D { width: w, height: h },
-        };
+        info.renderArea = all;
         info.clearValueCount = 2;
         info.pClearValues = Raw::at(self.block + BLK_CLEAR);
-        self.ctx.table.cmdBeginRenderPass(rec.cb, info, VK_SUBPASS_CONTENTS_INLINE);
+        ctx.table.cmdBeginRenderPass(rec.cb, info, VK_SUBPASS_CONTENTS_INLINE);
 
-        self.vp[0] = VkViewport {
-            x: (0.0 as f32),
-            y: (0.0 as f32),
-            width: ((w as f64) as f32),
-            height: ((h as f64) as f32),
-            minDepth: (0.0 as f32),
-            maxDepth: (1.0 as f32),
-        };
-        self.sc[0] = VkRect2D {
-            offset: VkOffset2D { x: 0, y: 0 },
-            extent: VkExtent2D { width: w, height: h },
-        };
-        self.ctx.table.cmdSetViewport(rec.cb, 0, 1, VkAddr::viewport(self.vp));
-        self.ctx.table.cmdSetScissor(rec.cb, 0, 1, VkAddr::rect2D(self.sc));
+        self.view.set(ctx, rec.cb, all, all);
         self.curPipe = 0;
         self.curLayout = 0;
         self.curSet = 0;
+        self.curGiven = 0;
     }
 
     /** The scene pass: the background, then every draw, into colour target 0 and the depth. */
     pub(file) fn recordScene(mut self, rec : FrameRec, scene : Scene) : void {
+        let ctx = self.ctx();
         if (self.pipes.samples > 1) {
             // The scene's depth is multisampled and not kept; this empty pass gives a
             // program's pass a one-sample depth that is defined (the far value) and in the
@@ -952,7 +969,7 @@ pub(crate) class VkBackend : GpuBackend {
                 framebuffer: self.targets.depthClearFrame,
                 clear: Color { r: self.farDepth(), g: 0.0, b: 0.0 },
             });
-            self.ctx.table.cmdEndRenderPass(rec.cb);
+            ctx.table.cmdEndRenderPass(rec.cb);
         }
         self.beginPass(rec, PassBegin {
             pass: self.pipes.scenePass,
@@ -965,17 +982,24 @@ pub(crate) class VkBackend : GpuBackend {
         for (k of 0..scene.drawCount()) {
             self.recordDraw(rec, scene.item(scene.orderAt(k)));
         }
-        self.ctx.table.cmdEndRenderPass(rec.cb);
+        ctx.table.cmdEndRenderPass(rec.cb);
+    }
+
+    /** Whether `pass` has its shader, its texture, and all else that its shader reads. */
+    pub(file) fn canRun(self, pass : PassItem) : bool {
+        return self.shaders.holds(pass.shaderSlot, ShaderKind::Pass)
+            && self.textureSet(pass.texSlot) != 0
+            && self.canGive(pass.shaderSlot, pass.bindings);
     }
 
     /**
      * Every pass of the program's but the last, each into the target its inputs leave
-     * free (`VkTargets::other`). A pass whose shader is gone is skipped.
+     * free (`VkTargets::other`). A pass that cannot run is skipped.
      */
     pub(file) fn recordPasses(mut self, rec : FrameRec, scene : Scene) : PassChain {
         var runnable : i32 = 0;
         for (i of 0..scene.passCount()) {
-            if (self.shaders.holds(scene.passAt(i).shaderSlot, ShaderKind::Pass)) {
+            if (self.canRun(scene.passAt(i))) {
                 runnable += 1;
             }
         }
@@ -987,7 +1011,7 @@ pub(crate) class VkBackend : GpuBackend {
         var seen : i32 = 0;
         for (i of 0..scene.passCount()) {
             let p : PassItem = scene.passAt(i);
-            if (self.shaders.holds(p.shaderSlot, ShaderKind::Pass)) {
+            if (self.canRun(p)) {
                 seen += 1;
                 if (seen == runnable) {
                     chain.last = p;
@@ -999,7 +1023,7 @@ pub(crate) class VkBackend : GpuBackend {
                         clear: Color::black(),
                     });
                     self.recordPass(rec, p, false, chain.inputs);
-                    self.ctx.table.cmdEndRenderPass(rec.cb);
+                    self.ctx().table.cmdEndRenderPass(rec.cb);
                     var kept : i32 = chain.inputs.kept;
                     if (p.keep) {
                         kept = t;
@@ -1019,9 +1043,10 @@ pub(crate) class VkBackend : GpuBackend {
         chain : PassChain,
         drawOverlay : bool
     ) : void {
+        let ctx = self.ctx();
         self.beginPass(rec, PassBegin {
             pass: self.pipes.presentPass,
-            framebuffer: self.swap.framebuffer(index),
+            framebuffer: self.frames.swap.framebuffer(index),
             clear: Color::black(),
         });
         if (chain.hasLast) {
@@ -1031,16 +1056,16 @@ pub(crate) class VkBackend : GpuBackend {
         }
         if (drawOverlay) {
             self.overlay.recordDraw(
-                self.ctx,
+                ctx,
                 self.pipes,
                 self.textures,
                 rec.cb,
                 self.block + BLK_SET,
-                self.swap.w,
-                self.swap.h
+                self.frames.swap.w,
+                self.frames.swap.h
             );
         }
-        self.ctx.table.cmdEndRenderPass(rec.cb);
+        ctx.table.cmdEndRenderPass(rec.cb);
     }
 
     /** Record the whole frame into `rec` against swapchain image `index`. */
@@ -1051,232 +1076,92 @@ pub(crate) class VkBackend : GpuBackend {
         scene : Scene,
         drawOverlay : bool
     ) : bool {
-        if (!self.cmd.begin(self.ctx, rec.cb)) {
+        let core = self.core();
+        let ctx = core.vulkan.ctx;
+        if (!core.cmd.begin(ctx, rec.cb)) {
             return false;
         }
         if (drawOverlay) {
-            self.overlay.recordUpload(self.ctx, mut self.cmd, self.textures, rec.cb, rec.f);
+            self.overlay.recordUpload(ctx, mut core.cmd, self.textures, rec.cb, rec.f);
         }
-        self.uploads.record(self.ctx, mut self.cmd, self.textures, rec.cb, rec.f);
+        self.uploads.record(ctx, mut core.cmd, self.textures, rec.cb, rec.f);
+        self.reads.gather(core.objects, self.textures, scene);
+        core.encoder.beforeDraws(
+            core.vulkan,
+            mut core.cmd,
+            rec.cb,
+            core.objects,
+            self.reads.used,
+            self.reads.count
+        );
         self.recordScene(rec, scene);
         let chain : PassChain = self.recordPasses(rec, scene);
         self.recordPresent(rec, index, chain, drawOverlay);
-        if (self.swap.readable) {
-            self.readback.record(self.ctx, mut self.heap, mut self.cmd, rec.cb, ReadSource {
-                image: self.swap.image(index),
-                w: self.swap.w,
-                h: self.swap.h,
-                format: self.swap.format,
-            });
-        }
-        return VkErr::ok(self.ctx.table.endCommandBuffer(rec.cb));
-    }
-
-    /** Submit `cb` for image `index`; whether it was submitted (false leaves the backend lost). */
-    pub(file) fn submit(mut self, cb : i64, f : i32, index : i32) : bool {
-        let signal : i64 = self.swap.finished(index);
-        Mem::putQword(self.block, BLK_WAIT, self.slots.avail[f as i64]);
-        Mem::putDword(self.block, BLK_STAGE, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-        Mem::putQword(self.block, BLK_CB, cb);
-        Mem::putQword(self.block, BLK_SIGNAL, signal);
-        var si : VkSubmitInfo = VkInit::submitInfo();
-        si.waitSemaphoreCount = 1;
-        si.pWaitSemaphores = Raw::at(self.block + BLK_WAIT);
-        si.pWaitDstStageMask = Raw::at(self.block + BLK_STAGE);
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = Raw::at(self.block + BLK_CB);
-        si.signalSemaphoreCount = 1;
-        si.pSignalSemaphores = Raw::at(self.block + BLK_SIGNAL);
-        return self.send(f, si);
-    }
-
-    /** Send `info` as frame slot `f`'s submission; whether it was. */
-    pub(file) fn send(mut self, f : i32, info : VkSubmitInfo) : bool {
-        if (!VkErr::ok(self.subs.submit(self.ctx, info))) {
-            // The acquire semaphore is signalled and nothing will consume it: the slot
-            // cannot be used again. Whatever the code, the backend is finished.
-            self.lost = true;
-            return false;
-        }
-        self.slots.sent[f as i64] = self.subs.sent();
-        return true;
-    }
-
-    /**
-     * Present image `index` once the submit's signal semaphore is; whether the image was
-     * shown. Out of date marks the swapchain for a rebuild, and so does suboptimal when the
-     * window's size has moved; any other failure leaves the backend lost.
-     */
-    pub(file) fn present(mut self) : bool {
-        Mem::putQword(self.block, BLK_SWAP, self.swap.handle);
-        var pi : VkPresentInfoKHR = VkInit::presentInfo();
-        pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores = Raw::at(self.block + BLK_SIGNAL);
-        pi.swapchainCount = 1;
-        pi.pSwapchains = Raw::at(self.block + BLK_SWAP);
-        pi.pImageIndices = Raw::at(self.block + BLK_INDEX);
-        let pr : i32 = self.surface.table.queuePresentKHR(self.ctx.queue, pi);
-        if (pr == VK_ERROR_OUT_OF_DATE_KHR || (pr == VK_SUBOPTIMAL_KHR && self.sizeMoved())) {
-            self.dirty = true;
-        }
-        self.note(pr);
-        return pr >= 0;
-    }
-
-    /**
-     * Give up on a frame whose image was acquired but will not be drawn: an empty submit
-     * consumes the acquire semaphore, and the swapchain is rebuilt to get the unpresented
-     * image back; always false. A backend that is lost is sent nothing more.
-     */
-    pub(file) fn abandon(mut self, f : i32) : bool {
-        if (!self.lost) {
-            self.submitEmpty(f);
-        }
-        self.dirty = true;
-        return false;
+        self.frames.readBack(index, ImageUse::drawnForWindow());
+        return VkErr::ok(ctx.table.endCommandBuffer(rec.cb));
     }
 
     /** Draw `scene`, composite `overlay`, and present; whether a frame was shown. */
     pub(crate) fn render(mut self, scene : Scene, overlay : OverlayView, win : Window) : bool {
-        if (self.finished() || win.minimised() || !win.isOpen()) {
+        if (self.finished() || !self.frames.isVisible(win)) {
             return false;
         }
-        if (self.reqW <= 0 || self.reqH <= 0) {
+        if (self.frames.isStale() && self.fitWindow() != VK_SUCCESS) {
             return false;
         }
-        if ((self.dirty || !self.swap.isBuilt()) && !self.rebuildSwapchain()) {
+        if (!self.frames.awaitSlot()) {
             return false;
         }
-        let f : i32 = ((self.frameNo + 1) % (FRAMES_IN_FLIGHT as i64)) as i32;
-        if (!self.reclaimSlot(f)) {
-            return false;
-        }
-        let index : i32 = self.acquire(f);
+        let index : i32 = self.frames.acquire();
         if (index < 0) {
             return false;
         }
-        // From here on the acquire semaphore is pending: every way out either submits the
-        // frame or `abandon`s it, and both consume it.
-        if (self.swap.framebuffer(index) == 0 || !self.drawFrame(f, index, scene, overlay)) {
-            return self.abandon(f);
-        }
-        let shown : bool = self.present();
-        self.finishReadback(f);
-        return shown;
-    }
-
-    /**
-     * Wait until the GPU has finished with frame slot `f`, and destroy what no unfinished
-     * work can name; false leaves the backend lost.
-     */
-    pub(file) fn reclaimSlot(mut self, f : i32) : bool {
-        let sent : i64 = self.slots.sent[f as i64];
-        if (!VkErr::ok(self.subs.wait(self.ctx, sent, VkSubmissions::FOREVER))) {
-            // Device lost or out of memory: what that slot's frame used may still be in
-            // use, so nothing is swept and nothing more is drawn.
-            self.lost = true;
+        if (!self.drawFrame(index, scene, overlay)) {
+            self.frames.abandon(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
             return false;
         }
-        self.grave.sweep(self.ctx, mut self.heap, self.subs.completed);
-        self.swap.sweep(self.ctx, self.frameNo + 1);
-        return true;
-    }
-
-    /**
-     * The swapchain image to draw into, its availability signalled on slot `f`'s
-     * semaphore; -1 when there is none now, which the next frame asks again unless the
-     * backend was left lost.
-     */
-    pub(file) fn acquire(mut self, f : i32) : i32 {
-        let r : i32 = self.surface.table.acquireNextImageKHR(
-            self.ctx.device,
-            self.swap.handle,
-            VKB_ACQUIRE_TIMEOUT,
-            self.slots.avail[f as i64],
-            0,
-            Raw::at(self.block + BLK_INDEX)
-        );
-        if (r == VK_TIMEOUT || r == VK_NOT_READY) {
-            // No image yet, and nothing was signalled.
-            return -1;
-        }
-        if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-            self.dirty = true;
-            return -1;
-        }
-        if (!VkErr::ok(r)) {
-            // Device lost, surface lost, out of memory: none is recoverable from here.
-            self.lost = true;
-            return -1;
-        }
-        if (r == VK_SUBOPTIMAL_KHR && self.sizeMoved()) {
-            // Good for this frame; rebuilt before the next.
-            self.dirty = true;
-        }
-        return Mem::dwordAt(self.block, BLK_INDEX);
+        return self.frames.present();
     }
 
     /** Write, record and submit the frame into swapchain image `index`; whether it was sent. */
     pub(file) fn drawFrame(
         mut self,
-        f : i32,
         index : i32,
         scene : Scene,
         overlay : OverlayView
     ) : bool {
-        let k : i64 = f as i64;
+        synchronized (self.frames.screen.gpu) {
+            let f : i32 = self.frames.slot();
+            let drawOverlay : bool = self.stageFrame(f, scene, overlay);
+            if (self.isLost()) {
+                return false;
+            }
+            let core = self.core();
+            let rec : FrameRec = FrameRec { cb: self.frames.commands(), f: f };
+            if (!self.record(rec, index, scene, drawOverlay)
+                || !self.frames.submit(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)) {
+                core.encoder.cancel();
+                return false;
+            }
+            core.encoder.settle();
+            self.reads.sent(mut core.objects, core.subs.sent());
+            return true;
+        }
+    }
+
+    /** Write what the frame reads into slot `f`'s memory; whether there is an overlay to draw. */
+    pub(file) fn stageFrame(mut self, f : i32, scene : Scene, overlay : OverlayView) : bool {
+        let core = self.core();
         VkFrame::writeFrame(
-            self.slots.blockAt(k),
+            self.slots.blockAt(f as i64),
             scene,
-            self.swap.w,
-            self.swap.h,
+            self.frames.width(),
+            self.frames.height(),
             self.pipes.reverseZ
         );
         let drawOverlay : bool = overlay.used && self.stageOverlay(f, overlay);
-        self.uploads.stage(self.ctx, mut self.heap, f);
-        if (self.lost) {
-            // Making the overlay's texture met a lost device.
-            return false;
-        }
-        let cb : i64 = self.slots.commands(k);
-        if (!VkErr::ok(self.ctx.table.resetCommandBuffer(cb, 0))) {
-            return false;
-        }
-        if (!self.record(FrameRec { cb: cb, f: f }, index, scene, drawOverlay)) {
-            return false;
-        }
-        if (!self.submit(cb, f, index)) {
-            return false;
-        }
-        self.frameNo += 1;
-        return true;
-    }
-
-    /**
-     * If frame slot `f`'s frame copied itself out, wait for it and convert its pixels: the
-     * one wait for the GPU a frame can ask for (`Renderer::captureNext`).
-     */
-    pub(file) fn finishReadback(mut self, f : i32) : void {
-        if (!self.readback.isPending()) {
-            return;
-        }
-        let sent : i64 = self.slots.sent[f as i64];
-        if (!VkErr::ok(self.subs.wait(self.ctx, sent, VkSubmissions::FOREVER))) {
-            self.lost = true;
-            return;
-        }
-        self.readback.finish();
-    }
-
-    /** Submit no commands, but wait on frame slot `f`'s acquire semaphore, which consumes it. */
-    pub(file) fn submitEmpty(mut self, f : i32) : void {
-        Mem::putQword(self.block, BLK_WAIT, self.slots.avail[f as i64]);
-        Mem::putDword(self.block, BLK_STAGE, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-        var si : VkSubmitInfo = VkInit::submitInfo();
-        si.waitSemaphoreCount = 1;
-        si.pWaitSemaphores = Raw::at(self.block + BLK_WAIT);
-        si.pWaitDstStageMask = Raw::at(self.block + BLK_STAGE);
-        self.send(f, si);
+        self.uploads.stage(core.vulkan.ctx, mut core.heap, f);
+        return drawOverlay;
     }
 
     /**
@@ -1284,31 +1169,28 @@ pub(crate) class VkBackend : GpuBackend {
      * backend, and a second call does nothing.
      */
     pub(crate) fn release(mut self) : void {
-        if (self.released) {
-            return;
+        synchronized (self.frames.screen.gpu) {
+            let core = self.core();
+            let ctx = core.vulkan.ctx;
+            if (self.released) {
+                return;
+            }
+            self.released = true;
+            ctx.waitIdle();
+            self.slots.release(ctx, mut core.heap);
+            self.overlay.release(ctx, mut core.heap);
+            self.uploads.release(ctx, mut core.heap);
+            self.shaders.destroyAll(ctx);
+            self.targets.release(ctx, mut core.heap, self.pipes);
+            self.meshes.destroyAll(ctx, mut core.heap);
+            self.textures.destroyAll(ctx, mut core.heap, self.pipes);
+            core.grave.flush(ctx, mut core.heap);
+            self.pipes.destroy(ctx);
+            Mem::release(self.block);
+            Mem::release(self.push);
+            self.block = 0;
+            self.push = 0;
+            self.frames.release();
         }
-        self.released = true;
-        self.ctx.waitIdle();
-        self.slots.release(self.ctx, mut self.heap);
-        self.overlay.release(self.ctx, mut self.heap);
-        self.uploads.release(self.ctx, mut self.heap);
-        self.readback.release(self.ctx, mut self.heap);
-        self.shaders.destroyAll(self.ctx);
-        self.targets.release(self.ctx, mut self.heap, self.pipes);
-        self.meshes.destroyAll(self.ctx, mut self.heap);
-        self.textures.destroyAll(self.ctx, mut self.heap, self.pipes);
-        self.grave.flush(self.ctx, mut self.heap);
-        self.swap.release(self.ctx, self.surface);
-        self.pipes.destroy(self.ctx);
-        self.cmd.destroy(self.ctx);
-        self.subs.destroy(self.ctx);
-        self.heap.destroy(self.ctx);
-        Mem::release(self.block);
-        Mem::release(self.push);
-        self.block = 0;
-        self.push = 0;
-        self.ctx.closeDevice();
-        self.surface.close(self.ctx);
-        self.ctx.close();
     }
 }

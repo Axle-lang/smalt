@@ -17,11 +17,15 @@
 // Vulkan itself would allow more; the window system underneath does not.
 
 use crate::gpu::bc_image::BcImage;
+use crate::gpu::device::gpu_caps::Cap;
+use crate::gpu::device::gpu_device::GpuDevice;
+use crate::gpu::device::gpu_error::GpuError;
+use crate::gpu::device::gpu_handles::{ImageHandle, SamplerHandle};
+use crate::gpu::frame_pixels::FramePixels;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::Scene;
 use crate::gpu::shader::ShaderDesc;
-use crate::render::frame::Frame;
 use crate::video::window::Window;
 
 /** Which way of drawing a `Renderer` should use. */
@@ -109,6 +113,18 @@ pub struct RendererDesc {
 
     /** The application's name, as the driver is told it. */
     pub appName : string = "smalt";
+
+    /**
+     * What `Renderer::device` has to be able to do beyond Vulkan 1.0: a GPU lacking one is not
+     * drawn with. As `GpuDesc.need`.
+     */
+    pub need : Cap[] = [Cap::Core];
+
+    /**
+     * Keep a shader or a kernel that reaches past the end of a buffer inside it. Off by default:
+     * smalt's own shaders never do, and some GPUs pay for it. As `GpuDesc.robust`.
+     */
+    pub robust : bool = false;
 }
 
 /** Where a frame was drawn, as the 2-D layer sees it. */
@@ -126,34 +142,6 @@ pub struct OverlayView {
     pub used : bool = false;
 }
 
-/** A frame's pixels, read back: `0x00RRGGBB` words, row 0 at the top — a `Frame`'s layout. */
-pub struct FramePixels {
-    /** Address of the first word; 0 when nothing was read. */
-    pub base : i64 = 0;
-
-    /** Width in pixels. */
-    pub w : i32 = 0;
-
-    /** Height in pixels. */
-    pub h : i32 = 0;
-
-    /** Whether there are pixels to read. */
-    pub fn isEmpty(self) : bool {
-        return self.base == 0 || self.w <= 0 || self.h <= 0;
-    }
-
-    /**
-     * The pixels as a `Frame` — what `Bmp::write` takes. Valid while the pixels are; an
-     * empty capture is a frame of no pixels, which draws nothing and writes no file.
-     */
-    pub fn frame(self) : Frame {
-        if (self.isEmpty()) {
-            return Frame::over(0, 0, 0);
-        }
-        return Frame::over(self.base, self.w, self.h);
-    }
-}
-
 /** One way of drawing a scene. */
 trait GpuBackend {
     /** A short description of what is drawing — "vulkan: <device kind>" or "software". */
@@ -161,6 +149,9 @@ trait GpuBackend {
 
     /** Whether the work is done by a GPU. */
     fn isGpu(self) : bool;
+
+    /** The device the work is done on; an error where there is none. */
+    fn device(self) : GpuDevice ! GpuError;
 
     /**
      * Whether the backend stopped working for good — the device or the surface was lost,
@@ -206,8 +197,17 @@ trait GpuBackend {
      */
     fn takesCompressed(self) : bool;
 
-    /** Why the last `createCompressedTexture` answered -1, in words; empty after one that worked. */
+    /**
+     * Why the last `createCompressedTexture` or `createTextureFrom` answered -1, in words; empty
+     * after one that worked.
+     */
     fn textureProblem(self) : string;
+
+    /**
+     * A texture that is `image` of the device's, sampled through `sampler`; the backend's slot,
+     * or -1 (and `textureProblem` says why).
+     */
+    fn createTextureFrom(mut self, image : ImageHandle, sampler : SamplerHandle) : i32;
 
     /** Release the texture in `slot`. Safe while frames that read it are in flight. */
     fn destroyTexture(mut self, slot : i32) : void;

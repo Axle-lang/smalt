@@ -19,6 +19,9 @@
 //               what came before it (`Scene::addPass`, `shaders/post.glsl`) — bloom,
 //               a tone curve, an underwater haze
 //
+// Any of them can also read what the program made on the renderer's device: buffers a kernel
+// filled, images drawn elsewhere (`ShaderDesc.buffers`, `images`).
+//
 // A Background or Pass shader has no vertex stage of its own: smalt's full-screen
 // triangle (`shaders/overlay.vert`) feeds it `vUv` at location 0.
 //
@@ -58,4 +61,12 @@ pub struct ShaderDesc {
 
     /** Its size in bytes. */
     pub fragBytes : i64 = 0;
+
+    /**
+     * How many of the device's buffers its stages read, and how many images after them: bindings
+     * 0, 1, 2… of set 3, which `Scene::useBindings` gives. They are only read: a buffer is
+     * declared `readonly`, an image a sampler.
+     */
+    pub buffers : i32 = 0;
+    pub images  : i32 = 0;
 }

@@ -149,10 +149,11 @@ pub(crate) struct PipeSpec {
     pub(crate) cullNone : bool = true;
 }
 
-/** A mesh shader's two stages, as modules. */
+/** A mesh shader's two stages, as modules, and the layout they bind through. */
 pub(crate) struct MeshStages {
-    pub(crate) vs : i64;
-    pub(crate) fs : i64;
+    pub(crate) vs     : i64;
+    pub(crate) fs     : i64;
+    pub(crate) layout : i64;
 }
 
 /** The objects that describe how a frame is drawn. */
@@ -187,7 +188,10 @@ pub(crate) class VkPipelines {
     /** `VkDescriptorSetLayout` of set 0 — the frame block. */
     pub(crate) frameLayout : i64 = 0;
 
-    /** `VkDescriptorSetLayout` of set 1 — one texture. */
+    /**
+     * `VkDescriptorSetLayout` of set 1 — one texture. It is the device's own for a sampled image,
+     * so that an image made there can be a texture here (`Renderer::textureFrom`).
+     */
     pub(crate) textureLayout : i64 = 0;
 
     /** `VkDescriptorSetLayout` of set 2 — the targets a pass reads. */
@@ -216,7 +220,7 @@ pub(crate) class VkPipelines {
     modules : i64[];
 
     /**
-     * Build the layouts, the pool and the shader modules, then the three render passes
+     * Build the other layouts, the pool and the shader modules, then the three render passes
      * for a window of `colorFormat`, then the built-in pipelines.
      *
      * Returns with something unmade (and everything made so far still to be destroyed)
@@ -224,6 +228,7 @@ pub(crate) class VkPipelines {
      */
     constructor(
         ctx : VkContext,
+        textureLayout : i64,
         colorFormat : i32,
         textureSlots : i32,
         wantSamples : i32,
@@ -237,6 +242,7 @@ pub(crate) class VkPipelines {
         for (i of 0..PIPE_MODULES) {
             self.modules[i as i64] = 0;
         }
+        self.textureLayout = textureLayout;
         self.depthFormat = self.pickDepthFormat(ctx);
         self.reverseZ = reverseZ;
         self.samples = VkMsaa::chooseSamples(
@@ -246,11 +252,8 @@ pub(crate) class VkPipelines {
         );
         self.targetFormat = self.pickTargetFormat(ctx, colorFormat);
         // Each step runs only if the one before it worked.
-        if (self.depthFormat != 0 && colorFormat != 0
-            && self.makeLayouts(
-                ctx,
-                textureSlots
-            )
+        if (textureLayout != 0 && self.depthFormat != 0 && colorFormat != 0
+            && self.makeLayouts(ctx, textureSlots)
             && self.makeShaders(ctx)
             && self.makeRenderPasses(ctx, colorFormat)) {
             self.makePipelines(ctx);
@@ -283,7 +286,7 @@ pub(crate) class VkPipelines {
             let f : i32 = candidates[i];
             let need : i32 = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT
                 | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-            if ((ctx.formatFeatures(f) & need) == need) {
+            if (ctx.formatDoes(f, need)) {
                 return f;
             }
         }
@@ -299,7 +302,7 @@ pub(crate) class VkPipelines {
             | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
             | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-        if ((ctx.formatFeatures(VK_FORMAT_R16G16B16A16_SFLOAT) & need) == need) {
+        if (ctx.formatDoes(VK_FORMAT_R16G16B16A16_SFLOAT, need)) {
             return VK_FORMAT_R16G16B16A16_SFLOAT;
         }
         return colorFormat;
@@ -329,13 +332,14 @@ pub(crate) class VkPipelines {
 
     /**
      * A pipeline layout over the push block and the first `sets` of: frame, texture, pass
-     * targets. 0 on failure.
+     * targets, and what a program's shader is given, whose set layout is `given`. 0 on failure.
      */
-    pub(file) fn makePipelineLayout(self, ctx : VkContext, sets : i32) : i64 {
-        var layouts : i64[] = new i64[3];
+    pub(crate) fn makePipelineLayout(self, ctx : VkContext, sets : i32, given : i64) : i64 {
+        var layouts : i64[] = new i64[4];
         layouts[0] = self.frameLayout;
         layouts[1] = self.textureLayout;
         layouts[2] = self.passSetLayout;
+        layouts[3] = given;
         var push : VkPushConstantRange[] = new VkPushConstantRange[1];
         push[0] = VkPushConstantRange {
             stageFlags: VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -354,7 +358,7 @@ pub(crate) class VkPipelines {
         return Mem::qwordAt(ctx.scratch, 0);
     }
 
-    /** The three set layouts, the two pipeline layouts, and the descriptor pool. */
+    /** The frame's and the passes' set layouts, the two pipeline layouts, and the descriptor pool. */
     pub(file) fn makeLayouts(mut self, ctx : VkContext, textureSlots : i32) : bool {
         self.frameLayout = self.makeSetLayout(
             ctx,
@@ -362,23 +366,17 @@ pub(crate) class VkPipelines {
             VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
         );
-        self.textureLayout = self.makeSetLayout(
-            ctx,
-            1,
-            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            VK_SHADER_STAGE_FRAGMENT_BIT
-        );
         self.passSetLayout = self.makeSetLayout(
             ctx,
             PIPE_PASS_BINDINGS,
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             VK_SHADER_STAGE_FRAGMENT_BIT
         );
-        if (self.frameLayout == 0 || self.textureLayout == 0 || self.passSetLayout == 0) {
+        if (self.frameLayout == 0 || self.passSetLayout == 0) {
             return false;
         }
-        self.layout = self.makePipelineLayout(ctx, 2);
-        self.passLayout = self.makePipelineLayout(ctx, 3);
+        self.layout = self.makePipelineLayout(ctx, 2, 0);
+        self.passLayout = self.makePipelineLayout(ctx, 3, 0);
         if (self.layout == 0 || self.passLayout == 0) {
             return false;
         }
@@ -598,7 +596,7 @@ pub(crate) class VkPipelines {
             vs: stages.vs,
             fs: stages.fs,
             renderPass: self.scenePass,
-            layout: self.layout,
+            layout: stages.layout,
             meshInput: true,
             depthTest: true,
             depthWrite: !blend,
@@ -610,7 +608,11 @@ pub(crate) class VkPipelines {
     /** All the built-in pipelines. */
     pub(file) fn makePipelines(mut self, ctx : VkContext) : void {
         // index = blend * 2 + cullNone, for the four scene pipelines.
-        let scene : MeshStages = MeshStages { vs: self.modules[0], fs: self.modules[1] };
+        let scene : MeshStages = MeshStages {
+            vs: self.modules[0],
+            fs: self.modules[1],
+            layout: self.layout,
+        };
         self.pipelines[0] = self.meshPipeline(ctx, scene, false, false);
         self.pipelines[1] = self.meshPipeline(ctx, scene, false, true);
         self.pipelines[2] = self.meshPipeline(ctx, scene, true, false);
@@ -710,7 +712,7 @@ pub(crate) class VkPipelines {
                 ctx.table.destroyPipelineLayout(ctx.device, layouts[i]);
             }
         }
-        let sets : i64[] = [self.passSetLayout, self.textureLayout, self.frameLayout];
+        let sets : i64[] = [self.passSetLayout, self.frameLayout];
         for (i of 0..sets.length) {
             if (sets[i] != 0) {
                 ctx.table.destroyDescriptorSetLayout(ctx.device, sets[i]);
@@ -720,7 +722,6 @@ pub(crate) class VkPipelines {
         self.passLayout = 0;
         self.layout = 0;
         self.passSetLayout = 0;
-        self.textureLayout = 0;
         self.frameLayout = 0;
     }
 }

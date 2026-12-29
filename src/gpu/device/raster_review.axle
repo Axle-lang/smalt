@@ -11,7 +11,6 @@ use crate::gpu::device::image_format::{ImageFormat, ImageFormats};
 use crate::gpu::device::image_review::ImageReview;
 use crate::gpu::device::kernel_review::KernelReview;
 use crate::gpu::device::pass_builder::PASS_COLORS;
-use crate::gpu::device::pipeline_table::PipelineEntry;
 use crate::gpu::device::raster_desc::{Blend, RasterDesc, ShaderCode, VertexField};
 use crate::gpu::device::raster_state::RasterState;
 use crate::gpu::device::spirv_scan::{SPIRV_FRAGMENT, SPIRV_VERTEX, SpirvScan};
@@ -182,9 +181,9 @@ pub(crate) class RasterReview {
             if (ImageFormats::isDepth(format) || !ImageReview::takes(ctx, format, false, true)) {
                 return "the GPU does not draw into colour ${i} (GpuDevice.takes)";
             }
-            let does : i32 = ctx.formatFeatures(ImageFormats::vulkan(format));
+            let blends : i32 = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
             if (desc.blend != Blend::Replace
-                && (does & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) == 0) {
+                && !ctx.formatDoes(ImageFormats::vulkan(format), blends)) {
                 return "the GPU does not blend into colour ${i}";
             }
         }

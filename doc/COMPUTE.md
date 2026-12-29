@@ -5,9 +5,8 @@ needs no `Platform`, no display and no renderer, and a program that uses only th
 of the window system. What is built from it — a solver, a matcher, a sort — is the program's; smalt
 provides the parts and knows none of the uses.
 
-> **Status.** Computing, images and drawing work on Vulkan 1.0 and later. Sharing a device with
-> `Renderer`, and showing an image in a window, are not there yet: today a `Renderer` and a `GpuDevice`
-> are two devices, and what one makes the other cannot see.
+> **Status.** Computing, images and drawing work on Vulkan 1.0 and later, on a device of their own, on
+> a `Renderer`'s, or shown in a window by a `GpuPresenter`.
 
 ## A whole program
 
@@ -189,6 +188,44 @@ refused, since the device was not made with it.
 one. Otherwise the best is taken: discrete before integrated, never a software Vulkan unless
 `GpuDesc.software` is set. `GpuDesc.maxVersion` lowers the version, to test what an older driver would do.
 
+## On a renderer's GPU
+
+A program that draws with `Renderer` has a device already, and `renderer.device()` is it: same GPU, same
+memory, same queue. It is used like any other, with two differences.
+
+* **What it can do is asked of the renderer**: `RendererDesc.need` is `GpuDesc.need`, and `robust`,
+  `softwareVulkan` and `validation` have their namesakes there too.
+* **It goes with the renderer.** Closing it does nothing; close the renderer. When the CPU draws there is no
+  device, and `device()` throws `GpuFault::Unavailable`; `isGpu()` says it beforehand.
+
+Work and frames run in the order they are sent, so what is submitted before a `render` is over when that
+frame is drawn, with no wait on the CPU. The frame reads it without a copy: buffers and images through
+`scene.useBindings`, in shaders of the program's; images as textures, after `renderer.textureFrom`
+([`GPU.md`](GPU.md#a-programs-own-shading)). `examples/compute_draw` does both.
+
+## In a window, without a renderer
+
+A program that makes its whole picture itself needs a window and nothing else of `Renderer`:
+
+```rs
+let screen = new GpuPresenter(win, GpuDesc { need: [Cap::Draw] }, true);   // true: at the display's pace
+defer screen.close();
+let gpu = screen.device();
+
+gpu.submit(work);                                 // draws or computes `picture`
+screen.show(picture, win);
+```
+
+`show` copies the first level and layer of the image over all of the window, stretched to fit, after
+the work sent before it. It follows the window's size, and answers false when there is nothing to
+show in: a minimised window, or one between two sizes. Texels are shown as they are, 0 black and 1
+white; an sRGB image goes through a window that encodes the same way. Depths, whole numbers, volumes
+and images of several samples are refused.
+
+`captureNext` and `captured` read back what was shown, as a `Renderer`'s do. A window has one
+presenter or one renderer at a time, on the window's thread; the device is for any thread, and is
+closed by the presenter. `examples/compute_draw --picture` is one.
+
 ## Errors
 
 Everything raises `GpuError`, and its `kind` says what can be done:
@@ -228,7 +265,8 @@ and the CPU, floats may differ. A sum is only reproducible if the kernel adds in
 ## How it is built
 
 ```
-gpu_device          the public face: the lock, the checks, the order of things
+gpu_device          the public face: the lock, the checks
+device_core         what is behind the lock, which a Renderer draws on too: sending, waiting, sweeping
   gpu_opening         instance -> gpu_survey (every GPU, what each can do) -> device
   device_objects      device_buffers, device_images, device_samplers, device_bindings
     device_kernels, device_rasters      both keep their pipelines in a pipeline_table
@@ -239,7 +277,7 @@ gpu_device          the public face: the lock, the checks, the order of things
     image_encoder, raster_encoder       those on images, and those that draw
   batch_slots         what each batch in flight has of its own; gpu_clock reads its times
   staging_shelf       the memory uploads go through
-  vk_submissions, vk_graveyard, vk_heap      shared with the renderer (doc/GPU.md)
+  vk_submissions, vk_graveyard, vk_heap      described in doc/GPU.md
 ```
 
 Some choices worth knowing:

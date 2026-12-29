@@ -13,8 +13,8 @@ because it is the reason the work was done — how a CPU-rasterised game such as
 > validation layer (CI does, on every push); the Wayland port's Vulkan path has not been run — see
 > [How it is checked](#how-it-is-checked-and-what-is-not).
 
-A program that wants the GPU to compute and not to draw uses `GpuDevice`, which needs no window:
-[`COMPUTE.md`](COMPUTE.md).
+Work of the program's own — kernels, draws into images — goes to a `GpuDevice`: one without a window, or
+the one a `Renderer` draws with, which `renderer.device()` lends. [`COMPUTE.md`](COMPUTE.md).
 
 ## The idea
 
@@ -63,6 +63,7 @@ while (running) {
 | | |
 |---|---|
 | `Renderer` | The one object. Picks a backend, owns every GPU resource, draws a `Scene`. `Backend::Auto` (default) takes a Vulkan GPU and falls back to the CPU (a software Vulkan device is skipped unless `RendererDesc.softwareVulkan`); `Gpu` refuses to fall back and raises `PlatformError`; `Software` never asks. `backendName()` and `fallbackReason()` say what happened. |
+| `renderer.device()` | The `GpuDevice` it draws with, for the program's own work. `RendererDesc.need` asks for capabilities. |
 | `Scene` | One frame, *described*: camera, sun, ambient, fog, clear colour, up to eight `PointLight`s, and a list of draws. Reused every frame (`reset()` keeps the storage), so a frame allocates nothing. |
 | `MeshBuilder` | Triangles, assembled in the GPU's vertex format (below). `clear()` keeps capacity, so re-meshing a chunk is allocation-free after the first few. |
 | `Image` / `SamplerDesc` | RGBA texels with **layers** (a texture array) and how to sample them: nearest or linear, mip chain, anisotropy, repeat or clamp, and `cutout` — the alpha-test threshold a texture is drawn with, so its mip levels keep their coverage. |
@@ -194,6 +195,24 @@ A mesh shader also has the two vertex fields the built-in stages leave alone: th
 fourth component and bits 8–31 of the layer word (`MeshBuilder::vertexRaw(RawVertex { … })`
 writes them; bits 0–7 stay the texture layer).
 
+**What the program made on the device** is read as set 3. A shader says how many buffers and images
+it reads (`ShaderDesc.buffers`, then `images`), its GLSL declares them at bindings 0, 1, 2…, buffers
+first and `readonly`, and `scene.useBindings(h)` gives them — bindings of `renderer.device()`, taken
+like `setDrawUser` by what is added after it:
+
+```glsl
+layout(std430, set = 3, binding = 0) readonly buffer Heights { float heights[]; };
+```
+
+A kernel sent before the frame can fill them, and nothing is copied (`examples/compute_draw`). A draw
+whose shader is not given what it reads, or is given something that was released, is left out. The
+GPU has to take that many (`GpuLimits.buffers`, and four images more than `images`), or the shader is
+refused.
+
+**An image of the device is a texture** after `renderer.textureFrom(image, sampler)`, for the built-in
+shading and the program's alike, and shows what was last written to it. A flat image with one sample a
+texel will do, whatever its layers and levels; `textureProblem` says why another will not.
+
 **A pass** samples what came before it (`shaders/post.glsl`): `prevColor`, what the pass before
 drew (the 3-D frame, for the first); `baseColor`, the last pass added with `keep` (or the 3-D
 frame); `sceneDepth`, the 3-D frame's depth, 0 at the near plane and 1 at the far one — 1 where
@@ -219,16 +238,18 @@ a frame read back and checked.
    your game                                  uses: Renderer Scene MeshBuilder Image Material ...
  ┌──────────────────────────────────────────────────────────────────────────────────────┐
  │ gpu/        renderer · scene · handle · mesh_builder · image · light · shader        │
- │             backend (trait GpuBackend)                                               │
+ │             backend (trait GpuBackend) · frame_pixels · free_slot                    │
  │   soft/     backend_soft          (the CPU rasteriser, behind the same trait)        │
- │   vk/       vk_backend · vk_frame_slots · vk_overlay · vk_pipelines · vk_textures    │
- │             vk_targets · vk_shaders · vk_uploads · vk_readback · vk_meshes · vk_msaa │
- │             vk_passes · vk_frame · spirv · vk_check (the headless test door)         │
- │   present/  vk_surface · vk_surface_query · vk_swapchain · vk_semaphore_rest         │
+ │   vk/       vk_backend · vk_frame_slots · vk_frame_reads · vk_overlay · vk_pipelines │
+ │             vk_textures · vk_targets · vk_shaders · vk_uploads · vk_meshes           │
+ │             vk_msaa · vk_passes · vk_frame · vk_sets · texture_shape · spirv         │
+ │             vk_check (the headless test door)                                        │
+ │   present/  window_device · window_frames · vk_surface · vk_surface_query            │
+ │             vk_swapchain · vk_semaphore_rest · vk_readback · gpu_presenter           │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
- │             vk_mem · vk_heap · heap_ranges · heap_check                              │
- │             pass_builder · pipeline_builder                                          │
+ │             vk_mem · vk_heap · heap_ranges · heap_check · image_move                 │
+ │             pass_builder · pipeline_builder · vk_make · roomy_buffer · view_area     │
  │             and what `GpuDevice` adds, in COMPUTE.md                                 │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
  │ render/  video/  calx                                                                │
@@ -252,9 +273,13 @@ The Vulkan code is three directories, each above the next. `device/` is the GPU 
 an instance, a device, memory, numbered submissions. It imports neither `video/` nor `render/`,
 which `check_seam.sh` holds, so work that shows nothing can be built on it alone. `present/` is a
 window as Vulkan sees one, and the only directory of the three that is handed a `Window`. `vk/` is
-the renderer's backend, built on both. A `VkContext` is opened in two steps for that reason: the
-instance; then, once the caller has made its surface, the device — chosen by a `QueueFilter`
-that `present/` implements by asking which GPU can show the surface.
+the renderer's backend, built on both. A device is opened in steps for that reason (`gpu_opening`):
+the instance; then, once `window_device` has made its surface, the choice of a GPU, from which a
+`QueueFilter` of `present/` leaves out those that cannot show it.
+
+**There is one device.** The backend draws on the core of a `GpuDevice` (`device_core`) and has no
+queue, memory or graveyard of its own, which is why it can lend that device. A program may use it from
+other threads, so whatever the backend does with it is done under the device's lock.
 
 ### Why the seams are where they are
 
@@ -283,17 +308,17 @@ none.
 | Resolved mesh / texture / shader slot of each draw, background and pass | `DrawItem.meshSlot` / `.texSlot` / `.shaderSlot`, `PassItem` | `Renderer::render` | inside `render()`, before the backend call | the backend |
 | A program shader's modules and pipelines | `VkShaders` slot | `VkShaders` (upload / release; a release waits for the device to go idle) | any time, single thread | `VkBackend` when recording |
 | New texels for a texture | `VkUploads` queue | `Renderer::updateTexture` (copied to the CPU at once, to the slot's staging buffer once its submission is waited on) | recorded ahead of the next frame's scene pass | that frame's draws |
-| A frame read back | `VkReadback` | `captureNext` arms it; the frame's commands copy the window's image; its fence's wait converts it | until the next `captureNext` | `captured()` |
+| A frame read back | `VkReadback`, of `WindowFrames` | `captureNext` arms it; the frame's commands copy the window's image; `present` waits for them and converts it | until the next `captureNext` | `captured()` |
 | Draw order (opaque in submission order, then blended far to near) | `Scene.order` | `Scene::prepare`, called by `Renderer::render` | inside `render()` | the backend |
 | Which backend slot a handle names | `HandleTable` | `Renderer` (upload / release) | any time, single thread | `Renderer` |
 | A mesh's GPU buffers | `VkMeshes` slot | `VkMeshes::create` / `update` | `update` writes a *new* pair and buries the old | `VkBackend::recordDraw` |
 | When a GPU object may be destroyed | `VkGraveyard` | `bury…` at release; `sweep` at frame start | `sweep` runs after the slot's submission is waited on | — |
-| Which work has finished | `VkSubmissions.completed` | `VkSubmissions::wait` | only grows | `VkGraveyard`, `VkBackend` |
+| Which work has finished | `VkSubmissions.completed` | `VkSubmissions::wait`, under the device's lock | only grows | `VkGraveyard`, `VkBackend`, `GpuDevice` |
 | Device memory ranges | `HeapRanges`, one a block | `GpuHeap::alloc` / `release` | one thread at a time | `GpuHeap` |
 | The `Frame` and `Draw` shader blocks | mapped uniform / push memory | `VkFrame::writeFrame` / `writeDraw` | before submit | the shaders |
 | The 2-D layer's pixels | `Renderer.layer` (a block that only grows; outgrown ones kept until `close()`) | the program, through `overlay()` | cleared on first `overlay()` of a frame | the backend |
-| Whether the swapchain is stale | `VkBackend.dirty` | set by `resize`, an out-of-date (or, at a moved size, suboptimal) acquire or present, and `abandon`; cleared only by a build that succeeded | read at the start of `render()` | `VkBackend::render` |
-| Whether the GPU is gone | `VkBackend.lost` | `VkBackend::note` (any `VkErr::isFatal` code) and the submit / fence paths | permanent once set | `isLost`, every entry point |
+| Whether the swapchain is stale | `WindowFrames.stale` | set by `resize`, an out-of-date (or, at a moved size, suboptimal) acquire or present, `abandon`, and targets that could not be remade; cleared only by a rebuild that succeeded | read at the start of `render()` | `VkBackend::render` |
+| Whether the window can show no more | `WindowFrames.lost`, or the device's own `lost` | `WindowFrames::note` (any `VkErr::isFatal` code) and the submit / wait paths | permanent once set | `isLost`, every entry point |
 | Where a renderer's handle generations start | `HandleTable` seed | `Renderer`'s constructor (clock mixed with the window) | once | `HandleTable` |
 
 ## The CPU fallback, and what it cannot show
@@ -313,6 +338,7 @@ can predict it:
 | `Material::baked()` / `Material::voxel()`, `Scene::setSkyLight` | shades from vertex colour (and the sky colour) | switches the sun off for the draw; the sky colour is ignored — evenly lit |
 | `directLight` between 0 and 1 | scales the sun, highlight included | on below 0.5, off above |
 | A program's shaders (`uploadShader`) | yes | **none**: the handle is none, a mesh shader's draws take the built-in shading, a background or pass is not drawn |
+| Images of the device (`textureFrom`) | yes | **none**: there is no device |
 | `updateTexture`, `captureNext` | yes | yes |
 | Compressed textures (`uploadCompressedTexture`) | sampled as they are (with `textureCompressionBC`), levels from the data | layer 0, level 0 decoded to opaque RGB |
 
@@ -325,7 +351,8 @@ its first format; if that is an sRGB one the picture comes out lighter than the 
 
 **Vulkan 1.0 plus `VK_KHR_surface` / `VK_KHR_swapchain`.** Not 1.3 with dynamic rendering: the
 floor every driver, every Vulkan-over-Metal layer and the software rasteriser answers. Nothing
-here needs a later feature, so the backend runs where a loader does.
+here needs a later feature, so the backend runs where a loader does. The device is opened with up to
+1.2 where there is one, for the capabilities a program may ask of it.
 
 **The bindings** (`src/sys/vk/`) were written from the Khronos registry — about 85 commands and
 60 records — with every size and offset measured by a C compiler against the real
@@ -336,10 +363,12 @@ a compiler that laid one out differently sends `Auto` to the CPU instead of hand
 garbage. Output records the driver fills (properties, capabilities) are not declared as structs
 but read at measured offsets (`vk_out`).
 
-**One frame**, with two in flight: wait for the slot's last submission → sweep the graveyard → acquire an
+**One frame**, with two in flight (what it takes to show one is `window_frames`, what is drawn in it
+is `vk_backend`): wait for the slot's last submission → sweep the graveyard → acquire an
 image, waiting at most a tenth of a second (an out-of-date swapchain is rebuilt and the frame
 skipped — that is how a resize is absorbed) → write the frame block, stage the overlay and any
-texture updates → record (the uploads; the scene pass: background, opaque then blended draws;
+texture updates → record (the uploads; one barrier for what the shaders read of the program's own
+work, `vk_frame_reads`; the scene pass: background, opaque then blended draws;
 each program pass; the present pass: the last pass or a copy, then the overlay; a read-back when
 one was asked for) → submit → present. A steady frame allocates nothing; a swapchain rebuild
 (which remakes the targets with it) and an overlay that outgrew its texture (made with room to
@@ -410,8 +439,9 @@ All of it is Axle, plus `check_seam.sh`:
 | `examples/gpu_cube --gpu --smoke` / `--software --smoke` | A real device (or the CPU) opens, draws 120 frames with a mesh and a texture released and re-uploaded halfway — while the frames that drew them are in flight — reads one frame back, then the renderer is closed twice and a closed renderer is shown to refuse a frame and an upload. Exit code 0 when all held. |
 | `examples/bc_check` | Block-compressed upload: the BC1, BC2 and BC3 decoders against hand-computed blocks; the layout arithmetic and every refusal a `BcImage` makes; a BC1 array of 8 x 8, two layers and four levels uploaded and read back, every level and layer (nearest and linear, UNORM and sRGB) within 3 of what the blocks decode to; BC2 and BC3 colour and alpha read back through an alpha test; the textured cube against the same texture uploaded as RGBA8 (the maximum and mean per-channel difference are printed); and, with `--bench`, the upload times, the bytes sent and a 30-cycle memory loop that must stay flat. `--nofeature` runs the decode fallback on a GPU that has the feature, `--software` the CPU rasteriser. |
 | `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
+| `examples/compute_draw --smoke` | Kernels and frames on one device: a mesh raised by a buffer and coloured by an image that kernels rewrite before each frame, read back and compared with what the CPU computes; bindings remade while a frame reads them; a pass skipped once the image it samples is released, a draw left out once its buffer is; an image refused as a texture. Then, with no renderer, what a `GpuPresenter` shows: an image stretched over the window and released right after, one in sRGB, one refused. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
-| `tools/vulkan_check.sh` | `device_check`, `gpu_shaders` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
+| `tools/vulkan_check.sh` | `device_check`, `gpu_shaders`, `compute_draw --smoke` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
 | `VkContext` at start-up | The record layouts again, on the machine that is about to use them, before any reaches a driver. |
 | `check_seam.sh` (`--selftest`) | The OS stays inside the port directories — an `extern "C" from`, a bare `extern "C" fn`, a `native fn` or an `@link` outside a port is refused, and so is a `use` that crosses into another port, or one in `gpu/device/` that reaches a window. |
 
@@ -453,8 +483,8 @@ pixels within four levels of each other.
 * **Linux: the Vulkan path has run on a software device only**, through X11; on Wayland it has not run.
 * **A program's shaders are SPIR-V it compiles itself** (`tools/spirv_tables.py`); the CPU
   fallback cannot run them. A pass reads two colour targets and the depth, no more.
-* **No shadow maps, no MSAA, no instancing.** A program draws shadows the way voxel does — baked
-  into its vertices — or not at all.
+* **No shadow maps, no instancing**, and MSAA only when asked for (`RendererDesc.samples`). A program
+  draws shadows the way voxel does — baked into its vertices — or not at all.
 * **Meshes are host-visible**, written by `memcpy`. A discrete GPU reads them across the bus (the
   heap prefers device-local host-visible memory where it exists). A staged upload to device-only
   memory is the next step for large static scenes.

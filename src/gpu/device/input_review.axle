@@ -53,7 +53,7 @@ pub(crate) class InputReview {
     }
 
     /** Whether all that `bindings` gives is still there. */
-    pub(file) static fn released(bindings : BindingHandle, objects : DeviceObjects) : string {
+    pub(crate) static fn released(bindings : BindingHandle, objects : DeviceObjects) : string {
         for (i of 0..objects.bindings.shapeOf(bindings).count()) {
             let gone : string = BindingReview::released(objects, objects.bindings.at(bindings, i));
             if (gone.byteLength != 0) {

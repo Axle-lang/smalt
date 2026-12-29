@@ -1,0 +1,57 @@
+// roomy_buffer — a buffer the CPU sees, remade when what goes through it outgrows it.
+//
+// It keeps the largest size it was asked for, so a program that settles stops allocating. What it
+// held is lost when it grows: the GPU has to be done with it by then, which its owner sees to.
+
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::{GpuBuffer, MemUse, VkMem};
+
+/** A mapped buffer that grows. */
+pub(crate) class RoomyBuffer {
+    buffer : GpuBuffer;
+    bytes  : i64 = 0;
+
+    /** Its `VkBufferUsageFlags`, and the memory it is in. */
+    usage  : i32;
+    memory : MemUse;
+
+    /** With no room yet. */
+    constructor(usage : i32, memory : MemUse) {
+        self.buffer = GpuBuffer::none();
+        self.usage = usage;
+        self.memory = memory;
+    }
+
+    /** Have room for `bytes` bytes at least; whether there is. */
+    pub(crate) fn makeRoom(mut self, ctx : VkContext, mut heap : GpuHeap, bytes : i64) : bool {
+        if (self.bytes >= bytes) {
+            return true;
+        }
+        self.release(ctx, mut heap);
+        self.buffer = VkMem::makeBuffer(ctx, mut heap, bytes, self.usage, self.memory);
+        if (self.buffer.isNone() || self.buffer.mapped() == 0) {
+            self.release(ctx, mut heap);
+            return false;
+        }
+        self.bytes = bytes;
+        return true;
+    }
+
+    /** The `VkBuffer`. */
+    pub(crate) fn handle(self) : i64 {
+        return self.buffer.buffer;
+    }
+
+    /** Where the CPU reads and writes it. */
+    pub(crate) fn mapped(self) : i64 {
+        return self.buffer.mapped();
+    }
+
+    /** Destroy it; `makeRoom` makes another. */
+    pub(crate) fn release(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
+        VkMem::destroyBuffer(ctx, mut heap, self.buffer);
+        self.buffer = GpuBuffer::none();
+        self.bytes = 0;
+    }
+}

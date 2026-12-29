@@ -1,0 +1,43 @@
+// options — the command line.
+
+use std::sys::process::{argAt, argc};
+
+use smalt::{Backend, Cap, GpuDesc, RendererDesc};
+
+/** What was asked for. */
+pub(crate) class Options {
+    /** Whether `flag` is on the command line. */
+    pub(crate) static fn has(flag : string) : bool {
+        for (i of 1..argc()) {
+            try {
+                if (argAt(i) == flag) {
+                    return true;
+                }
+            } catch e : IndexOutOfBoundsException {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** The renderer to open: on a CPU Vulkan and nothing less when that is what was asked for. */
+    pub(crate) static fn renderer() : RendererDesc {
+        let software : bool = Options::has("--software-vulkan");
+        return RendererDesc {
+            appName: "compute_draw",
+            backend: software ? Backend::Gpu : Backend::Auto,
+            softwareVulkan: software,
+            validation: Options::has("--validate"),
+        };
+    }
+
+    /** The device to open when there is no renderer. */
+    pub(crate) static fn device() : GpuDesc {
+        return GpuDesc {
+            appName: "compute_draw",
+            need: [Cap::Draw],
+            software: Options::has("--software-vulkan"),
+            validation: Options::has("--validate"),
+        };
+    }
+}

@@ -50,7 +50,18 @@ pub(crate) class ImageReview {
         } else if (target) {
             need = need | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
         }
-        return (ctx.formatFeatures(ImageFormats::vulkan(format)) & need) == need;
+        return ctx.formatDoes(ImageFormats::vulkan(format), need);
+    }
+
+    /** Why a filter cannot make colours of the texels of an image made with `desc`, or "". */
+    pub(crate) static fn colorProblem(desc : ImageDesc) : string {
+        if (desc.samples > 1) {
+            return "the image has several samples a texel: resolve it into another";
+        }
+        if (ImageFormats::isWhole(desc.format)) {
+            return "the texels are whole numbers, not colours";
+        }
+        return "";
     }
 
     /** The size, for the shape. */

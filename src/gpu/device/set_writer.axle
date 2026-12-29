@@ -82,7 +82,9 @@ pub(crate) class SetWriter {
             sampler = samplers.at(one.sampler);
         }
         var view : i64 = 0;
-        if (one.mip == ALL_MIPS) {
+        if (one.layered) {
+            view = images.layeredView(ctx, one.image);
+        } else if (one.mip == ALL_MIPS) {
             view = images.wholeView(ctx, one.image);
         } else {
             view = images.levelView(ctx, one.image, one.mip);

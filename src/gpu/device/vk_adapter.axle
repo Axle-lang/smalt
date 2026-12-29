@@ -4,10 +4,10 @@
 // discrete GPU, then integrated, then anything else. A Vulkan that runs on the CPU is a
 // way to run this code path, not a GPU: it is skipped unless the program asked for it.
 //
-// What a queue family must be able to do is a `QueueFilter`'s to say. This file asks
-// only that; it does not know what a window is. `gpu::present` answers "can draw, and can
-// present to this surface" — asked of the surface, not assumed, because a laptop's second
-// GPU often cannot show a window. A device with no window takes `GpuSurvey`'s.
+// What a queue family must be able to do is a `QueueFilter`'s to say, and this file does not know
+// what a window is. `GpuSurvey` answers "has what the program needs, and computes"; for a device
+// that shows its work, it first asks `gpu::present`, which asks the surface: a laptop's second
+// GPU often cannot show a window.
 
 use crate::core::error::PlatformError;
 use crate::gpu::device::gpu_kind::GpuKind;
@@ -24,7 +24,7 @@ use crate::sys::vk::vk_table::VkTable;
 /** Physical devices considered, at most. */
 const ADAPTER_MAX_DEVICES : i32 = 32;
 
-/** Queue families read from a device, at most. */
+/** Queue families read from a device, at most: `GpuSurvey` keeps a bit for each in an `i32`. */
 const ADAPTER_MAX_FAMILIES : i32 = 32;
 
 /** Decides which queue families will do. */
@@ -67,6 +67,9 @@ pub(crate) class FlagFilter : QueueFilter {
 pub(crate) struct VkFamily {
     /** Its number; -1 when none would do. */
     pub index : i32 = -1;
+
+    /** Its `VkQueueFlags`. */
+    pub flags : i32 = 0;
 
     /** `timestampValidBits`: how many bits of its clock count. */
     pub clockBits : i32 = 0;
@@ -176,6 +179,21 @@ pub(crate) struct VkAdapter {
         physical : i64,
         mut filter : QueueFilter
     ) : VkFamily ! PlatformError {
+        let families : VkFamily[] = VkAdapter::familiesOf(table, physical);
+        var found : VkFamily = VkFamily { index: -1 };
+        var best : i32 = 0;
+        for (i of 0..families.length) {
+            let score : i32 = filter.score(physical, families[i].index, families[i].flags);
+            if (score > best) {
+                best = score;
+                found = families[i];
+            }
+        }
+        return found;
+    }
+
+    /** Every queue family of `physical`. */
+    pub(crate) static fn familiesOf(table : VkTable, physical : i64) : VkFamily[] ! PlatformError {
         let bytes : i64 = (ADAPTER_MAX_FAMILIES as i64) * VKO_QUEUE_FAMILY_PROPERTIES_BYTES;
         let props : i64 = Mem::takeZeroed(bytes + 8);
         if (props == 0) {
@@ -185,20 +203,16 @@ pub(crate) struct VkAdapter {
         let countAt : i64 = props + bytes;
         Mem::putDword(countAt, 0, ADAPTER_MAX_FAMILIES);
         table.getPhysicalDeviceQueueFamilyProperties(physical, Raw::at(countAt), Raw::at(props));
-        var found : VkFamily = VkFamily { index: -1 };
-        var best : i32 = 0;
-        for (i of 0..Mem::dwordAt(countAt, 0).min(ADAPTER_MAX_FAMILIES)) {
+        let n : i32 = Mem::dwordAt(countAt, 0).min(ADAPTER_MAX_FAMILIES);
+        let families : VkFamily[] = new VkFamily[n as i64];
+        for (i of 0..n) {
             let one : i64 = props + (i as i64) * VKO_QUEUE_FAMILY_PROPERTIES_BYTES;
-            let flags : i32 = Mem::dwordAt(one, VKO_QUEUE_FAMILY_PROPERTIES_QUEUE_FLAGS);
-            let score : i32 = filter.score(physical, i, flags);
-            if (score > best) {
-                best = score;
-                found = VkFamily {
-                    index: i,
-                    clockBits: Mem::dwordAt(one, VKO_QUEUE_FAMILY_PROPERTIES_TIMESTAMP_VALID_BITS),
-                };
-            }
+            families[i as i64] = VkFamily {
+                index: i,
+                flags: Mem::dwordAt(one, VKO_QUEUE_FAMILY_PROPERTIES_QUEUE_FLAGS),
+                clockBits: Mem::dwordAt(one, VKO_QUEUE_FAMILY_PROPERTIES_TIMESTAMP_VALID_BITS),
+            };
         }
-        return found;
+        return families;
     }
 }

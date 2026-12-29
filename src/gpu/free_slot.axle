@@ -1,0 +1,11 @@
+// free_slot — where the next thing of a fixed table goes.
+
+/** The first slot of `live` that holds nothing (0), or -1 when all are taken. */
+pub(crate) fn firstFree(live : i32[]) : i32 {
+    for (i of 0..live.length) {
+        if (live[i] == 0) {
+            return i as i32;
+        }
+    }
+    return -1;
+}

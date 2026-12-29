@@ -78,9 +78,12 @@ pub(crate) class BarrierCheck {
             }
         }
         if (self.dice.roll(4) == 0) {
-            self.plan.cancel();
             BarrierCheck::keep(self.started, mut self.layouts);
+        } else {
+            self.plan.settle();
         }
+        // After a batch that was sent, this is one that failed before anything was planned.
+        self.plan.cancel();
         return true;
     }
 
@@ -104,6 +107,30 @@ pub(crate) class BarrierCheck {
             }
         }
         return found;
+    }
+
+    /**
+     * Whether draws outside a batch wait for what a batch wrote: once, and again when the draws
+     * that waited were never sent.
+     */
+    pub(crate) static fn drawsWait() : bool {
+        let plan = new BarrierPlan();
+        plan.start();
+        plan.add(ResourceUse { resource: 0, lane: Lane::Compute, writes: true });
+        plan.step(BarrierMode::Auto);
+        plan.settle();
+        let first : bool = BarrierCheck::drawWaits(mut plan);
+        plan.cancel();
+        let second : bool = BarrierCheck::drawWaits(mut plan);
+        plan.settle();
+        return first && second && !BarrierCheck::drawWaits(mut plan);
+    }
+
+    /** Whether a draw that reads resource 0 gets a barrier. */
+    pub(file) static fn drawWaits(mut plan : BarrierPlan) : bool {
+        plan.begin();
+        plan.add(ResourceUse { resource: 0, lane: Lane::VertexShader });
+        return !plan.step(BarrierMode::Auto).isNone();
     }
 
     /** The use written at `at`: a letter, a capital for a copy, then the resource's digit. */

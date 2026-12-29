@@ -45,6 +45,7 @@
 // else does; backends only read. The three never overlap.
 use calx::{Aabb3d, Containment, Frustumd, Mat4d, Vec3d, Vec4d};
 
+use crate::gpu::device::gpu_handles::BindingHandle;
 use crate::gpu::handle::{MeshHandle, ShaderHandle, TextureHandle};
 use crate::gpu::light::{Fog, PointLight};
 use crate::render::camera::Camera;
@@ -83,6 +84,9 @@ pub struct DrawItem {
     /** The backend's shader slot, written by the renderer in `render`; -1 for built-in. */
     pub shaderSlot : i32 = -1;
 
+    /** What its shader reads of the renderer's device, as set 3; none for nothing. */
+    pub bindings : BindingHandle = BindingHandle { index: -1, gen: 0 };
+
     /** The program's per-draw vector, read by its shader as `dr.user`. */
     pub user : Vec4d = Vec4d { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
 }
@@ -110,6 +114,9 @@ pub struct PassItem {
 
     /** The backend's texture slot, written by the renderer in `render`; -1 until then. */
     pub texSlot : i32 = -1;
+
+    /** As `DrawItem.bindings`. */
+    pub bindings : BindingHandle = BindingHandle { index: -1, gen: 0 };
 
     /** The program's per-pass vector, read by its shader as `dr.user`. */
     pub user : Vec4d = Vec4d { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
@@ -155,9 +162,10 @@ pub class Scene {
     /** `USER_VECTORS` x 4 values, the frame's `fr.user`. */
     userVals : f64[];
 
-    /** The shader and per-draw vector the next draws are added with. */
-    curShader : ShaderHandle = ShaderHandle::none();
-    curUser   : Vec4d = Vec4d::zero();
+    /** The shader, its bindings and the per-draw vector the next draws are added with. */
+    curShader   : ShaderHandle = ShaderHandle::none();
+    curBindings : BindingHandle = BindingHandle::none();
+    curUser     : Vec4d = Vec4d::zero();
 
     /** The full-screen draw behind every other, when `hasBack`. */
     back    : PassItem = PassItem { keep: false };
@@ -183,8 +191,8 @@ pub class Scene {
     }
 
     /**
-     * Start a new frame: no draws, no lamps, no passes, the built-in shading and a zero
-     * per-draw vector. The camera, sun, ambient, fog, clear colour, background and
+     * Start a new frame: no draws, no lamps, no passes, the built-in shading, no bindings and
+     * a zero per-draw vector. The camera, sun, ambient, fog, clear colour, background and
      * `user` vectors are kept — they usually do not change between frames, and a
      * program that changes one calls its setter.
      */
@@ -195,6 +203,7 @@ pub class Scene {
         self.lampCount = 0;
         self.passN = 0;
         self.curShader = ShaderHandle::none();
+        self.curBindings = BindingHandle::none();
         self.curUser = Vec4d::zero();
     }
 
@@ -235,6 +244,17 @@ pub class Scene {
         self.curShader = shader;
     }
 
+    /**
+     * What the shaders of the draws, background and passes added from now on read as set 3
+     * (`ShaderDesc.buffers`, `images`), made with `bind` or `bindAll` on `Renderer::device`.
+     * Everything the work submitted before the frame wrote to it is there. A draw whose shader
+     * wants bindings and is given none, others than it wants, or some that were released, is not
+     * drawn.
+     */
+    pub fn useBindings(mut self, bindings : BindingHandle) : void {
+        self.curBindings = bindings;
+    }
+
     /** The vector the draws added from now on carry, read by their shader as `dr.user`. */
     pub fn setDrawUser(mut self, v : Vec4d) : void {
         self.curUser = v;
@@ -242,11 +262,16 @@ pub class Scene {
 
     /**
      * Draw `shader` (a `ShaderKind::Background` one) over the whole frame before any
-     * draw, sampling `tex`; kept from frame to frame like the camera, with the draw
-     * vector (`setDrawUser`) as it was when this was called.
+     * draw, sampling `tex`; kept from frame to frame like the camera, with the bindings
+     * (`useBindings`) and the draw vector (`setDrawUser`) as they were when this was called.
      */
     pub fn setBackground(mut self, shader : ShaderHandle, tex : TextureHandle) : void {
-        self.back = PassItem { shader: shader, tex: tex, user: self.curUser };
+        self.back = PassItem {
+            shader: shader,
+            tex: tex,
+            bindings: self.curBindings,
+            user: self.curUser,
+        };
         self.hasBack = !shader.isNone();
     }
 
@@ -258,8 +283,8 @@ pub class Scene {
     /**
      * Run `shader` (a `ShaderKind::Pass` one) over the frame after the draws and the
      * passes added before it, sampling `tex`; with `keep`, what it draws is the
-     * `baseColor` of the passes after it; the pass takes the draw vector as it is now
-     * (`setDrawUser`). False at `MAX_PASSES`, or for no shader.
+     * `baseColor` of the passes after it; the pass takes the bindings and the draw vector as
+     * they are now (`useBindings`, `setDrawUser`). False at `MAX_PASSES`, or for no shader.
      */
     pub fn addPass(mut self, shader : ShaderHandle, tex : TextureHandle, keep : bool) : bool {
         if (self.passN >= Scene::MAX_PASSES || shader.isNone()) {
@@ -269,6 +294,7 @@ pub class Scene {
             shader: shader,
             tex: tex,
             keep: keep,
+            bindings: self.curBindings,
             user: self.curUser,
         };
         self.passN += 1;
@@ -434,6 +460,7 @@ pub class Scene {
             model: model,
             centre: centre,
             shader: self.curShader,
+            bindings: self.curBindings,
             user: self.curUser,
         };
         self.count += 1;

@@ -758,6 +758,7 @@ fn checkBarriers() : i32 {
     fails += expect(GpuCheck::barrierCount("r0w1r0w2r1r2") == 1, "one wait covers two writers");
     fails += expect(GpuCheck::barrierCount("r0r1w0w1") == 1, "a write waits for the readers");
     fails += expect(GpuCheck::barrierCount("w0w0w0w0") == 1, "a write waits for a write");
+    fails += expect(GpuCheck::drawsWait(), "a frame waits for a batch, once");
     fails += expect(
         GpuCheck::barrierCount("W0W0r0w1R1R1R0R0") == 3,
         "a copy waits for a copy itself, not through the dispatch between them"
