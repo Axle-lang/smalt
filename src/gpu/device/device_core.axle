@@ -154,6 +154,7 @@ pub(crate) class DeviceCore {
         info.commandBufferCount = 1;
         info.pCommandBuffers = VkAddr::handles(self.sending);
         GpuFaults::check(self.subs.submit(ctx, info), "sending a batch");
+        self.encoder.settle();
         let serial : i64 = self.subs.sent();
         self.objects.noteUse(batch, serial);
         slot.sent(serial, batch);

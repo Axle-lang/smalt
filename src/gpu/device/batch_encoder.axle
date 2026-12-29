@@ -82,7 +82,12 @@ pub(crate) class BatchEncoder {
         GpuFaults::check(vulkan.ctx.table.endCommandBuffer(cb), "recording a batch");
     }
 
-    /** The batch just recorded will not be sent. */
+    /** What was just recorded was sent. */
+    pub(crate) fn settle(mut self) : void {
+        self.uses.plan.settle();
+    }
+
+    /** What was recorded since the last `settle`, if anything, will not be sent. */
     pub(crate) fn cancel(mut self) : void {
         self.uses.plan.cancel();
     }

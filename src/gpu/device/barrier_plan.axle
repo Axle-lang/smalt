@@ -27,8 +27,9 @@
 // than the image has adds a `LayoutChange` to the barrier. Changing the layout rewrites the
 // texels, so it waits as a write does, and the use then stands for the writer.
 //
-// Layouts outlive the batch. One that is planned and then never sent must be taken back
-// (`cancel`), or the next would start from layouts the GPU never made.
+// Layouts outlive the batch. One that was sent is settled (`settle`); one that is planned and
+// then never sent must be taken back (`cancel`), or the next would start from layouts the GPU
+// never made.
 
 use crate::gpu::device::gpu_batch::BarrierMode;
 use crate::gpu::device::gpu_lanes::{GpuLanes, LANES, Lane};
@@ -146,7 +147,16 @@ pub(crate) class BarrierPlan {
         return self.explicit();
     }
 
-    /** The batch will not be sent: its layout changes never happen. */
+    /** The batch was sent: what it did can no longer be taken back. */
+    pub(crate) fn settle(mut self) : void {
+        self.nChanges = 0;
+        self.fresh = 0;
+    }
+
+    /**
+     * What was planned since the last `settle` will not be sent: its layout changes never happen.
+     * There may be nothing of the kind, when a batch fails before it is recorded.
+     */
     pub(crate) fn cancel(mut self) : void {
         while (self.nChanges > 0) {
             self.nChanges -= 1;

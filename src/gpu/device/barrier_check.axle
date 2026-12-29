@@ -78,9 +78,12 @@ pub(crate) class BarrierCheck {
             }
         }
         if (self.dice.roll(4) == 0) {
-            self.plan.cancel();
             BarrierCheck::keep(self.started, mut self.layouts);
+        } else {
+            self.plan.settle();
         }
+        // After a batch that was sent, this is one that failed before anything was planned.
+        self.plan.cancel();
         return true;
     }
 
