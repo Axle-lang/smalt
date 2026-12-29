@@ -306,7 +306,7 @@ none.
 |---|---|---|---|---|
 | The frame's description (camera, sun, lamps, fog, draws) | `Scene` fields | the program | between `reset()` and `render()` | `Renderer::render`, backends |
 | Resolved mesh / texture / shader slot of each draw, background and pass | `DrawItem.meshSlot` / `.texSlot` / `.shaderSlot`, `PassItem` | `Renderer::render` | inside `render()`, before the backend call | the backend |
-| A program shader's modules and pipelines | `VkShaders` slot | `VkShaders` (upload / release; a release waits for the device to go idle) | any time, single thread | `VkBackend` when recording |
+| A program shader's modules and pipelines | `VkShaders` slot | `VkShaders` (upload / release; a release buries the pipelines) | any time, single thread | `VkBackend` when recording |
 | New texels for a texture | `VkUploads` queue | `Renderer::updateTexture` (copied to the CPU at once, to the slot's staging buffer once its submission is waited on) | recorded ahead of the next frame's scene pass | that frame's draws |
 | A frame read back | `VkReadback`, of `WindowFrames` | `captureNext` arms it; the frame's commands copy the window's image; `present` waits for them and converts it | until the next `captureNext` | `captured()` |
 | Draw order (opaque in submission order, then blended far to near) | `Scene.order` | `Scene::prepare`, called by `Renderer::render` | inside `render()` | the backend |
