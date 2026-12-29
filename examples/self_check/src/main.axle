@@ -19,7 +19,7 @@
 use smalt::AssetFile;
 use calx::{Aabb3d, Containment, Frustumd, Mat4d, Quatd, Sphere3d, Vec3d};
 use smalt::{
-    Camera, Clock, Frame, FramePacer, Surface, Rect, Color, BitmapFont,
+    Camera, Clock, EventQueue, Frame, FramePacer, Surface, Rect, Color, BitmapFont,
     Face, Scratch, Mem, BytePool, SlotIndex};
 
 /** Ticks per second of the counter on Linux, and on most Windows machines. */
@@ -177,6 +177,7 @@ fn main() : i32 {
     fails += checkFileName();
     fails += checkFmt();
     fails += checkStore();
+    fails += checkQueue();
     fails += checkTicks();
     fails += checkWide();
 
@@ -739,6 +740,16 @@ fn checkStore() : i32 {
     }
     idx.close();
     return fails;
+}
+
+/** An event queue given more than it holds: the newest are kept, and a request to quit. */
+fn checkQueue() : i32 {
+    let problem : string = EventQueue::overflowProblem();
+    if (problem.byteLength != 0) {
+        println("FAIL queue: ${problem}");
+        return 1;
+    }
+    return 0;
 }
 
 /**
