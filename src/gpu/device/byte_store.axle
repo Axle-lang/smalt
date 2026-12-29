@@ -1,7 +1,8 @@
 // byte_store — bytes that pile up and are read back by offset.
 //
-// Kept in an `i64[]`, so an object that holds one has nothing to close. Offsets are
-// multiples of 8; an address is good only until the next `add`, which may move everything.
+// Kept in an `i64[]`, so an object that holds one has nothing to close. Offsets are multiples
+// of 16, the size of the largest texel; an address is good only until the next `add`, which may
+// move everything.
 
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
@@ -25,8 +26,9 @@ pub(crate) class ByteStore {
     /** Copy `bytes` bytes from `address`; the offset they are at. */
     pub(crate) fn add(mut self, address : i64, bytes : i64) : i64 {
         let at : i64 = self.used;
-        self.reserve(at + (bytes + 7) / 8);
-        self.used = at + (bytes + 7) / 8;
+        let past : i64 = at + (bytes + 15) / 16 * 2;
+        self.reserve(past);
+        self.used = past;
         Mem::copy(self.addressAt(at * 8), address, bytes);
         return at * 8;
     }

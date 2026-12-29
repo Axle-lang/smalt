@@ -44,7 +44,7 @@ pub(crate) class VkCmd {
     pub(crate) pool : i64 = 0;
 
     /** The reusable one-element barrier arrays. */
-    barrier    : VkImageMemoryBarrier[];
+    change     : VkImageMemoryBarrier[];
     memBarrier : VkMemoryBarrier[];
 
     /** The reusable one-element submit array. */
@@ -58,7 +58,7 @@ pub(crate) class VkCmd {
 
     /** Make the pool for `ctx`'s queue family; 0 in `pool` when the driver refused. */
     constructor(ctx : VkContext) {
-        self.barrier = new VkImageMemoryBarrier[1];
+        self.change = new VkImageMemoryBarrier[1];
         self.memBarrier = new VkMemoryBarrier[1];
         self.submit = new VkSubmitInfo[1];
         var info : VkCommandPoolCreateInfo = VkInit::commandPoolCreateInfo();
@@ -75,7 +75,7 @@ pub(crate) class VkCmd {
         return self.pool != 0;
     }
 
-    /** Allocate `count` primary command buffers into the block at `out` (8 bytes each); whether it worked. */
+    /** Put `count` new primary command buffers, 8 bytes each, at `out`; whether it worked. */
     pub(crate) fn allocate(self, ctx : VkContext, count : i32, out : i64) : bool {
         var info : VkCommandBufferAllocateInfo = VkInit::commandBufferAllocateInfo();
         info.commandPool = self.pool;
@@ -190,7 +190,7 @@ pub(crate) class VkCmd {
             baseArrayLayer: 0,
             layerCount: layers,
         };
-        self.barrier[0] = b;
+        self.change[0] = b;
         ctx.table.cmdPipelineBarrier(
             cb,
             srcStage,
@@ -201,11 +201,40 @@ pub(crate) class VkCmd {
             0,
             Raw::nil(),
             1,
-            VkAddr::imageMemoryBarrier(self.barrier)
+            VkAddr::imageMemoryBarrier(self.change)
         );
     }
 
-    /** Record a memory dependency over everything: `srcAccess` at `srcStage` before `dstAccess` at `dstStage`. */
+    /**
+     * Record a memory dependency over everything, `b`, with the `nImages` layout changes at
+     * `images`: `srcStage` before `dstStage`.
+     */
+    pub(crate) fn barrier(
+        mut self,
+        ctx : VkContext,
+        cb : i64,
+        b : VkMemoryBarrier,
+        images : ptr,
+        nImages : i32,
+        srcStage : i32,
+        dstStage : i32
+    ) : void {
+        self.memBarrier[0] = b;
+        ctx.table.cmdPipelineBarrier(
+            cb,
+            srcStage,
+            dstStage,
+            0,
+            1,
+            VkAddr::memoryBarrier(self.memBarrier),
+            0,
+            Raw::nil(),
+            nImages,
+            images
+        );
+    }
+
+    /** `barrier`, with no image: `srcAccess` at `srcStage` before `dstAccess` at `dstStage`. */
     pub(crate) fn memoryBarrier(
         mut self,
         ctx : VkContext,
@@ -218,19 +247,7 @@ pub(crate) class VkCmd {
         var b : VkMemoryBarrier = VkInit::memoryBarrier();
         b.srcAccessMask = srcAccess;
         b.dstAccessMask = dstAccess;
-        self.memBarrier[0] = b;
-        ctx.table.cmdPipelineBarrier(
-            cb,
-            srcStage,
-            dstStage,
-            0,
-            1,
-            VkAddr::memoryBarrier(self.memBarrier),
-            0,
-            Raw::nil(),
-            0,
-            Raw::nil()
-        );
+        self.barrier(ctx, cb, b, Raw::nil(), 0, srcStage, dstStage);
     }
 
     /** Destroy the pool (and with it every command buffer made from it). */

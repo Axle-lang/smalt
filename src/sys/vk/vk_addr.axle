@@ -114,6 +114,13 @@ pub class VkAddr {
         }
     }
 
+    /** The address of `a[i]`, which must exist. */
+    pub static fn descriptorBufferInfoAt(a : VkDescriptorBufferInfo[], i : i64) : ptr {
+        unsafe {
+            return (&a[i]) as ptr;
+        }
+    }
+
     /** The address of `a[0]`, for a `VkDescriptorImageInfo[]` the driver reads. */
     pub static fn descriptorImageInfo(a : VkDescriptorImageInfo[]) : ptr {
         if (a.length == 0) {
@@ -121,6 +128,13 @@ pub class VkAddr {
         }
         unsafe {
             return (&a[0]) as ptr;
+        }
+    }
+
+    /** The address of `a[i]`, which must exist. */
+    pub static fn descriptorImageInfoAt(a : VkDescriptorImageInfo[], i : i64) : ptr {
+        unsafe {
+            return (&a[i]) as ptr;
         }
     }
 

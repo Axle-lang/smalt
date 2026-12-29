@@ -39,6 +39,30 @@ pub(crate) trait QueueFilter {
     fn refusal(self) : string;
 }
 
+/** Takes the families that do everything asked for. */
+pub(crate) class FlagFilter : QueueFilter {
+    /** The `VkQueueFlags` a family has to have. */
+    flags : i32;
+
+    /** For families with all of `flags`. */
+    constructor(flags : i32) {
+        self.flags = flags;
+    }
+
+    /** 1 for a family with all the flags. */
+    pub(crate) fn score(mut self, physical : i64, family : i32, flags : i32) : i32 {
+        if ((flags & self.flags) == self.flags) {
+            return 1;
+        }
+        return 0;
+    }
+
+    /** Why there was none. */
+    pub(crate) fn refusal(self) : string {
+        return "vulkan: no GPU with such a queue";
+    }
+}
+
 /** A queue family. */
 pub(crate) struct VkFamily {
     /** Its number; -1 when none would do. */
@@ -147,7 +171,7 @@ pub(crate) struct VkAdapter {
     }
 
     /** The queue family of `physical` that `filter` scores highest. */
-    pub(file) static fn familyOf(
+    pub(crate) static fn familyOf(
         table : VkTable,
         physical : i64,
         mut filter : QueueFilter

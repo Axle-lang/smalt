@@ -1,4 +1,4 @@
-// compute_check — the GPU as a calculator: no window, no picture.
+// device_check — the GPU as a calculator: no window, no picture.
 //
 // Everything `GpuDevice` does, checked against the CPU:
 //
@@ -6,13 +6,15 @@
 //     wait everywhere, and with the program's own; a hundred batches in flight; a dispatch
 //     whose size the GPU wrote;
 //   * random batches, equal to the CPU doing one thing after the other;
+//   * images of every shape and format, copied, cleared, shrunk, written and sampled by kernels;
+//   * draws read back texel by texel: vertices, instances, depth, shadows, several targets;
 //   * the nearest of thousands of 256-bit words, equal to the CPU's to the last bit;
 //   * a conjugate gradient in 64-bit floats that decides by itself when to stop;
 //   * mistakes, each refused with an error that says what it is;
 //   * thousands of buffers released while they are in use;
 //   * four threads sending work to one device.
 //
-//     compute_check [--gpu=N] [--vulkan-1.0] [--software-vulkan] [--validate]
+//     device_check [--gpu=N] [--vulkan-1.0] [--software-vulkan] [--validate]
 //
 // The exit code is the number of claims that failed; 0 is green. On a machine with no GPU it
 // says so and exits 0, unless a certain GPU or a software Vulkan was asked for.
@@ -22,14 +24,22 @@
 use smalt::{Cap, CapSet, Clock, GpuDevice, GpuError, GpuFault, GpuInfo};
 
 use crate::basics::Basics;
+use crate::draw_refusals::DrawRefusals;
+use crate::draws::Draws;
 use crate::gradient::Gradient;
+use crate::grids::Grids;
 use crate::hamming::Hamming;
+use crate::image_kernels::ImageKernels;
+use crate::image_refusals::ImageRefusals;
+use crate::images::Images;
 use crate::lifetimes::Lifetimes;
 use crate::options::Options;
 use crate::refusals::Refusals;
+use crate::scenes::Scenes;
 use crate::shuffle::Shuffle;
 use crate::threads::Threads;
 
+/** The exit code: how many claims failed. */
 fn main() : i32 {
     try {
         list();
@@ -64,6 +74,8 @@ fn describe(info : GpuInfo) : string {
         Cap::Timestamps,
         Cap::FloatControls,
         Cap::MemoryBudget,
+        Cap::Draw,
+        Cap::StorageFormats,
     ];
     var text : string = "";
     for (i of 0..known.length) {
@@ -77,31 +89,65 @@ fn describe(info : GpuInfo) : string {
 
 /** Every check on `gpu`; how many claims failed. */
 fn checkAll(mut gpu : GpuDevice) : i32 ! GpuError {
-    let clock = new Clock();
-    defer clock.close();
+    introduce(gpu);
+    var fails : i32 = checkParts(mut gpu);
+    fails += checkPrograms(mut gpu);
+    fails += checkMisuse(mut gpu);
+    if (fails == 0) {
+        println("device_check: all assertions passed");
+    } else {
+        println("device_check: ${fails} failed");
+    }
+    return fails;
+}
+
+/** Say which GPU is checked, and whether its use is validated. */
+fn introduce(gpu : GpuDevice) : void ! GpuError {
     let name : string = gpu.identity().name;
     println("using ${name}");
     if (Options::has("--validate") && !gpu.isValidating()) {
         println("the validation layer is not installed: nothing is validated");
     }
+}
+
+/** Each thing a GPU does: buffers, images, draws. */
+fn checkParts(mut gpu : GpuDevice) : i32 ! GpuError {
     println("basics");
     var fails : i32 = Basics::run(mut gpu);
     println("random batches");
     fails += Shuffle::run(mut gpu);
+    println("images");
+    fails += Images::run(mut gpu);
+    fails += ImageKernels::run(mut gpu);
+    if (!gpu.has(Cap::Draw)) {
+        println("the GPU lacks Draw: nothing is drawn");
+        return fails;
+    }
+    println("draws");
+    fails += Draws::run(mut gpu);
+    fails += Grids::run(mut gpu);
+    return fails + Scenes::run(mut gpu);
+}
+
+/** Two small programs made of these parts, against the CPU. */
+fn checkPrograms(mut gpu : GpuDevice) : i32 ! GpuError {
+    let clock = new Clock();
+    defer clock.close();
     println("nearest words");
-    fails += Hamming::run(mut gpu, mut clock);
+    let fails : i32 = Hamming::run(mut gpu, mut clock);
     println("conjugate gradient");
-    fails += Gradient::run(mut gpu);
+    return fails + Gradient::run(mut gpu);
+}
+
+/** Mistakes, objects released in use, and threads that share a device. */
+fn checkMisuse(mut gpu : GpuDevice) : i32 ! GpuError {
     println("refusals");
-    fails += Refusals::run(mut gpu);
+    var fails : i32 = Refusals::run(mut gpu) + ImageRefusals::run(mut gpu);
+    if (gpu.has(Cap::Draw)) {
+        fails += DrawRefusals::run(mut gpu);
+    }
     println("lifetimes");
     fails += Lifetimes::run(mut gpu);
     println("threads");
-    fails += Threads::run(Options::desc());
-    if (fails == 0) {
-        println("compute_check: all assertions passed");
-    } else {
-        println("compute_check: ${fails} failed");
-    }
-    return fails;
+    return fails + Threads::run(Options::desc());
 }

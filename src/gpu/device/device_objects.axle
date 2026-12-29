@@ -1,22 +1,34 @@
 // device_objects — everything a program made on a device, in one place.
 //
 // What checks a batch, what records it and what notes that it is running all need the
-// buffers, the kernels and the bindings together.
+// buffers, the images, the kernels and the bindings together.
 
 use crate::gpu::device::binding_layouts::BindingLayouts;
+use crate::gpu::device::bound::{Bound, BoundShape};
 use crate::gpu::device::device_bindings::DeviceBindings;
 use crate::gpu::device::device_buffers::DeviceBuffers;
+use crate::gpu::device::device_images::DeviceImages;
 use crate::gpu::device::device_kernels::DeviceKernels;
+use crate::gpu::device::device_passes::DevicePasses;
+use crate::gpu::device::device_rasters::DeviceRasters;
+use crate::gpu::device::device_samplers::DeviceSamplers;
+use crate::gpu::device::draw_desc::DrawDesc;
 use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, OpKind};
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
 use crate::gpu::device::gpu_handles::{BindingHandle, BufferHandle};
+use crate::gpu::device::set_writer::SetWriter;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_heap::GpuHeap;
 
-/** A device's buffers, kernels and bindings. */
+/** A device's buffers, images, samplers, kernels, rasters and bindings. */
 pub(crate) class DeviceObjects {
     pub(crate) buffers  : DeviceBuffers;
     pub(crate) kernels  : DeviceKernels;
+    pub(crate) rasters  : DeviceRasters;
+    pub(crate) passes   : DevicePasses;
     pub(crate) bindings : DeviceBindings;
+    pub(crate) images   : DeviceImages;
+    pub(crate) samplers : DeviceSamplers;
     pub(crate) layouts  : BindingLayouts;
 
     /**
@@ -26,8 +38,25 @@ pub(crate) class DeviceObjects {
     constructor(seed : i32) {
         self.buffers = new DeviceBuffers(seed);
         self.kernels = new DeviceKernels(seed);
+        self.rasters = new DeviceRasters(seed);
+        self.passes = new DevicePasses();
         self.bindings = new DeviceBindings(seed);
+        self.images = new DeviceImages(seed);
+        self.samplers = new DeviceSamplers(seed);
         self.layouts = new BindingLayouts();
+    }
+
+    /**
+     * What `barrier_plan` calls buffer `h`. Buffers have the even numbers and parts of images the
+     * odd ones, so that neither has to know how many of the other there are.
+     */
+    pub(crate) static fn numberOfBuffer(h : BufferHandle) : i32 {
+        return h.index * 2;
+    }
+
+    /** What it calls part `part` of the images (`DeviceImages::partOf`). */
+    pub(crate) static fn numberOfPart(part : i32) : i32 {
+        return part * 2 + 1;
     }
 
     /** Note that submission `serial` runs `batch`, which has been checked. */
@@ -36,10 +65,22 @@ pub(crate) class DeviceObjects {
             let op : BatchOp = batch.op(i);
             self.noteBuffer(op.target, serial);
             self.noteBuffer(op.source, serial);
-            if (op.kind == OpKind::Dispatch || op.kind == OpKind::Indirect) {
+            if (!op.bindings.isNone()) {
                 self.noteBindings(op.bindings, serial);
             }
+            if (op.kind == OpKind::Draw) {
+                self.noteDraw(batch.drawOf(op), serial);
+            }
         }
+    }
+
+    /** `noteUse` for the vertices, the indices and the counts of `draw`. */
+    pub(file) fn noteDraw(mut self, draw : DrawDesc, serial : i64) : void {
+        for (i of 0..self.rasters.factsOf(draw.raster).streams) {
+            self.noteBuffer(draw.vertices.at(i).buffer, serial);
+        }
+        self.noteBuffer(draw.indices.buffer, serial);
+        self.noteBuffer(draw.counts.buffer, serial);
     }
 
     /** `noteUse` for one buffer, if there is one. */
@@ -49,18 +90,43 @@ pub(crate) class DeviceObjects {
         }
     }
 
-    /** `noteUse` for bindings and their buffers. */
+    /** Bindings of `list`, which has been checked; the work up to `completed` is over. */
+    pub(crate) fn bind(
+        mut self,
+        ctx : VkContext,
+        list : Bound[],
+        completed : i64
+    ) : BindingHandle ! GpuError {
+        if (!self.bindings.hasRoom()) {
+            throw GpuError(GpuFault::OutOfMemory, "bind: the device has as many as it can");
+        }
+        let shape : BoundShape = BoundShape::given(list);
+        let set : i64 = self.layouts.takeSet(ctx, shape, completed);
+        try {
+            SetWriter::write(ctx, self.buffers, mut self.images, self.samplers, set, list);
+        } catch e : GpuError {
+            self.layouts.giveSet(shape, set, 0);
+            throw GpuError(e.kind, e.message);
+        }
+        return self.bindings.make(set, list);
+    }
+
+    /** `noteUse` for bindings and their buffers. The CPU never touches an image. */
     pub(file) fn noteBindings(mut self, h : BindingHandle, serial : i64) : void {
         self.bindings.markUse(h, serial);
-        for (k of 0..self.bindings.count(h)) {
-            self.buffers.markUse(self.bindings.buffer(h, k), serial);
+        for (k of 0..self.bindings.shapeOf(h).count()) {
+            self.noteBuffer(self.bindings.at(h, k).buffer, serial);
         }
     }
 
     /** Destroy everything: teardown, on an idle device. */
     pub(crate) fn destroyAll(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
         self.kernels.destroyAll(ctx);
+        self.rasters.destroyAll(ctx);
+        self.passes.destroyAll(ctx);
         self.layouts.destroyAll(ctx);
+        self.samplers.destroyAll(ctx);
+        self.images.destroyAll(ctx, mut heap);
         self.buffers.destroyAll(ctx, mut heap);
     }
 }

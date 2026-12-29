@@ -1,0 +1,225 @@
+// pipeline_builder — a graphics pipeline, put together a state at a time.
+//
+// Vulkan takes the whole state of a draw as one record that points at ten others. They are
+// here, each in the one-element array the driver reads it from, and start as the plainest
+// draw there is: filled triangles, both faces, one sample, no depth, no colour. Each method
+// changes one thing. Viewport and scissor are always given while drawing.
+
+use crate::gpu::device::pass_builder::PASS_COLORS;
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_COMPARE_OP_ALWAYS, VK_CULL_MODE_NONE, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_VIEWPORT,
+    VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_LOGIC_OP_COPY, VK_POLYGON_MODE_FILL,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_SAMPLE_COUNT_1_BIT
+};
+use crate::sys::vk::vk_types::{
+    VkGraphicsPipelineCreateInfo, VkInit, VkPipelineColorBlendAttachmentState,
+    VkPipelineColorBlendStateCreateInfo, VkPipelineDepthStencilStateCreateInfo,
+    VkPipelineDynamicStateCreateInfo, VkPipelineInputAssemblyStateCreateInfo,
+    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
+    VkPipelineShaderStageCreateInfo, VkPipelineVertexInputStateCreateInfo,
+    VkPipelineViewportStateCreateInfo, VkVertexInputAttributeDescription,
+    VkVertexInputBindingDescription
+};
+
+/** A graphics pipeline being described. */
+pub(crate) class PipelineBuilder {
+    stages  : VkPipelineShaderStageCreateInfo[];
+    nStages : i32 = 0;
+
+    /** What the driver reads through `input`. */
+    streams    : VkVertexInputBindingDescription[];
+    attributes : VkVertexInputAttributeDescription[];
+    input      : VkPipelineVertexInputStateCreateInfo[];
+
+    assembly    : VkPipelineInputAssemblyStateCreateInfo[];
+    view        : VkPipelineViewportStateCreateInfo[];
+    faces       : VkPipelineRasterizationStateCreateInfo[];
+    multisample : VkPipelineMultisampleStateCreateInfo[];
+    depths      : VkPipelineDepthStencilStateCreateInfo[];
+
+    /** What the driver reads through `blend`. */
+    colors : VkPipelineColorBlendAttachmentState[];
+    blend  : VkPipelineColorBlendStateCreateInfo[];
+
+    /** What the driver reads through `moving`. */
+    movingStates : i32[];
+    moving       : VkPipelineDynamicStateCreateInfo[];
+
+    /** The plainest draw, with no stage yet. */
+    constructor() {
+        self.stages = new VkPipelineShaderStageCreateInfo[2];
+        self.streams = new VkVertexInputBindingDescription[0];
+        self.attributes = new VkVertexInputAttributeDescription[0];
+        self.input = new VkPipelineVertexInputStateCreateInfo[1];
+        self.input[0] = VkInit::pipelineVertexInputStateCreateInfo();
+        self.assembly = PipelineBuilder::triangles();
+        self.view = PipelineBuilder::oneView();
+        self.faces = PipelineBuilder::filledFaces();
+        self.multisample = PipelineBuilder::oneSample();
+        self.depths = PipelineBuilder::noDepth();
+        self.colors = new VkPipelineColorBlendAttachmentState[PASS_COLORS as i64];
+        self.blend = PipelineBuilder::noColor();
+        self.movingStates = [VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR];
+        self.moving = PipelineBuilder::movingBy(self.movingStates);
+    }
+
+    /** Every three vertices are a triangle. */
+    pub(file) static fn triangles() : VkPipelineInputAssemblyStateCreateInfo[] {
+        var state = new VkPipelineInputAssemblyStateCreateInfo[1];
+        state[0] = VkInit::pipelineInputAssemblyStateCreateInfo();
+        state[0].topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        return state;
+    }
+
+    /** One viewport and one scissor, given while drawing. */
+    pub(file) static fn oneView() : VkPipelineViewportStateCreateInfo[] {
+        var state = new VkPipelineViewportStateCreateInfo[1];
+        state[0] = VkInit::pipelineViewportStateCreateInfo();
+        state[0].viewportCount = 1;
+        state[0].scissorCount = 1;
+        return state;
+    }
+
+    /** Both faces, filled; the front is the one whose corners turn counter-clockwise. */
+    pub(file) static fn filledFaces() : VkPipelineRasterizationStateCreateInfo[] {
+        var state = new VkPipelineRasterizationStateCreateInfo[1];
+        state[0] = VkInit::pipelineRasterizationStateCreateInfo();
+        state[0].polygonMode = VK_POLYGON_MODE_FILL;
+        state[0].cullMode = VK_CULL_MODE_NONE;
+        state[0].frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        state[0].lineWidth = (1.0 as f32);
+        return state;
+    }
+
+    /** One sample a texel. */
+    pub(file) static fn oneSample() : VkPipelineMultisampleStateCreateInfo[] {
+        var state = new VkPipelineMultisampleStateCreateInfo[1];
+        state[0] = VkInit::pipelineMultisampleStateCreateInfo();
+        state[0].rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        return state;
+    }
+
+    /** Depth neither tested nor written. */
+    pub(file) static fn noDepth() : VkPipelineDepthStencilStateCreateInfo[] {
+        var state = new VkPipelineDepthStencilStateCreateInfo[1];
+        state[0] = VkInit::pipelineDepthStencilStateCreateInfo();
+        state[0].depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        state[0].maxDepthBounds = (1.0 as f32);
+        return state;
+    }
+
+    /** No colour written. */
+    pub(file) static fn noColor() : VkPipelineColorBlendStateCreateInfo[] {
+        var state = new VkPipelineColorBlendStateCreateInfo[1];
+        state[0] = VkInit::pipelineColorBlendStateCreateInfo();
+        state[0].logicOp = VK_LOGIC_OP_COPY;
+        return state;
+    }
+
+    /** `states` (`VkDynamicState`) are given while drawing. */
+    pub(file) static fn movingBy(states : i32[]) : VkPipelineDynamicStateCreateInfo[] {
+        var state = new VkPipelineDynamicStateCreateInfo[1];
+        state[0] = VkInit::pipelineDynamicStateCreateInfo();
+        state[0].dynamicStateCount = states.length as i32;
+        state[0].pDynamicStates = VkAddr::ints(states);
+        return state;
+    }
+
+    /** Add `stage`; a pipeline has one or two. */
+    pub(crate) fn stage(mut self, stage : VkPipelineShaderStageCreateInfo) : void {
+        self.stages[self.nStages as i64] = stage;
+        self.nStages += 1;
+    }
+
+    /** Read vertices from buffers. */
+    pub(crate) fn vertices(
+        mut self,
+        streams : VkVertexInputBindingDescription[],
+        attributes : VkVertexInputAttributeDescription[]
+    ) : void {
+        if (streams.length == 0) {
+            return;
+        }
+        self.streams = streams;
+        self.attributes = attributes;
+        self.input[0].vertexBindingDescriptionCount = streams.length as i32;
+        let streamsAt : ptr = VkAddr::vertexInputBindingDescription(self.streams);
+        self.input[0].pVertexBindingDescriptions = streamsAt;
+        self.input[0].vertexAttributeDescriptionCount = attributes.length as i32;
+        let attributesAt : ptr = VkAddr::vertexInputAttributeDescription(self.attributes);
+        self.input[0].pVertexAttributeDescriptions = attributesAt;
+    }
+
+    /** Make `VkPrimitiveTopology` `kind` of the vertices. */
+    pub(crate) fn topology(mut self, kind : i32) : void {
+        self.assembly[0].topology = kind;
+    }
+
+    /** Add to each depth `constant` steps of the format, and `slope` times how steep it is. */
+    pub(crate) fn bias(mut self, constant : f64, slope : f64) : void {
+        if (constant != 0.0 || slope != 0.0) {
+            self.faces[0].depthBiasEnable = 1;
+            self.faces[0].depthBiasConstantFactor = constant as f32;
+            self.faces[0].depthBiasSlopeFactor = slope as f32;
+        }
+    }
+
+    /** Leave out the faces of `VkCullModeFlags` `mode`. */
+    pub(crate) fn cull(mut self, mode : i32) : void {
+        self.faces[0].cullMode = mode;
+    }
+
+    /** Draw into attachments of `count` samples a texel. */
+    pub(crate) fn samples(mut self, count : i32) : void {
+        self.multisample[0].rasterizationSamples = count;
+    }
+
+    /** Keep what `VkCompareOp` `compare` says of its depth, and write it if `writes`. */
+    pub(crate) fn depth(mut self, compare : i32, writes : bool) : void {
+        self.depths[0].depthTestEnable = 1;
+        self.depths[0].depthCompareOp = compare;
+        if (writes) {
+            self.depths[0].depthWriteEnable = 1;
+        }
+    }
+
+    /** Write the next colour of the pass, mixed with what is there as `mix` says. */
+    pub(crate) fn color(mut self, mix : VkPipelineColorBlendAttachmentState) : void {
+        let at : i32 = self.blend[0].attachmentCount;
+        self.colors[at as i64] = mix;
+        self.blend[0].attachmentCount = at + 1;
+        self.blend[0].pAttachments = VkAddr::pipelineColorBlendAttachmentState(self.colors);
+    }
+
+    /**
+     * Make it, for `VkRenderPass` `pass`. The result code; the `VkPipeline` is the first word
+     * of the context's scratch block.
+     */
+    pub(crate) fn make(self, ctx : VkContext, layout : i64, pass : i64) : i32 {
+        var infos : VkGraphicsPipelineCreateInfo[] = new VkGraphicsPipelineCreateInfo[1];
+        infos[0] = VkInit::graphicsPipelineCreateInfo();
+        infos[0].stageCount = self.nStages;
+        infos[0].pStages = VkAddr::pipelineShaderStageCreateInfo(self.stages);
+        infos[0].pVertexInputState = VkAddr::pipelineVertexInputStateCreateInfo(self.input);
+        infos[0].pInputAssemblyState = VkAddr::pipelineInputAssemblyStateCreateInfo(self.assembly);
+        infos[0].pViewportState = VkAddr::pipelineViewportStateCreateInfo(self.view);
+        infos[0].pRasterizationState = VkAddr::pipelineRasterizationStateCreateInfo(self.faces);
+        infos[0].pMultisampleState = VkAddr::pipelineMultisampleStateCreateInfo(self.multisample);
+        infos[0].pDepthStencilState = VkAddr::pipelineDepthStencilStateCreateInfo(self.depths);
+        infos[0].pColorBlendState = VkAddr::pipelineColorBlendStateCreateInfo(self.blend);
+        infos[0].pDynamicState = VkAddr::pipelineDynamicStateCreateInfo(self.moving);
+        infos[0].layout = layout;
+        infos[0].renderPass = pass;
+        infos[0].basePipelineIndex = -1;
+        return ctx.table.createGraphicsPipelines(
+            ctx.device,
+            0,
+            1,
+            VkAddr::graphicsPipelineCreateInfo(infos),
+            Raw::at(ctx.scratch)
+        );
+    }
+}

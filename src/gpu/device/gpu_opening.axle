@@ -13,6 +13,7 @@ use crate::gpu::device::vk_context::{ContextDesc, VkContext};
 use crate::gpu::device::vk_features::FeatureWish;
 use crate::gpu::device::vk_names::VkNames;
 use crate::sys::vk::vk_compute_table::VkComputeTable;
+use crate::sys::vk::vk_raster_table::VkRasterTable;
 use crate::sys::vk::vk_const::{VK_API_VERSION_1_0, VK_API_VERSION_1_1, VK_API_VERSION_1_2};
 use crate::sys::vk::vk_probe_table::VkProbeTable;
 
@@ -21,6 +22,7 @@ pub(crate) class GpuOpening : Closeable {
     pub(crate) ctx     : VkContext;
     pub(crate) probe   : VkProbeTable;
     pub(crate) compute : VkComputeTable;
+    pub(crate) raster  : VkRasterTable;
 
     /** The GPUs. */
     pub(crate) survey : GpuSurvey;
@@ -34,26 +36,32 @@ pub(crate) class GpuOpening : Closeable {
                 appName: desc.appName,
                 validation: desc.validation,
                 software: desc.software || desc.index >= 0,
-                wish: FeatureWish { robust: desc.robust, wideTypes: true },
+                wish: FeatureWish { robust: desc.robust, kernels: true },
                 version: GpuOpening::versionOf(desc.maxVersion),
             },
             none
         );
         self.probe = new VkProbeTable();
         self.compute = new VkComputeTable();
+        self.raster = new VkRasterTable();
         // On a 1.0 instance the queries of 1.1 are missing, and `has11` says so.
         self.probe.load(ctx.table, ctx.instance);
         try {
-            let missing : string = self.compute.load(ctx.table, ctx.instance);
-            if (missing.byteLength != 0) {
-                throw PlatformError("vulkan: the instance does not provide ${missing}");
-            }
+            GpuOpening::checkLoaded(self.compute.load(ctx.table, ctx.instance));
+            GpuOpening::checkLoaded(self.raster.load(ctx.table, ctx.instance));
             self.survey = new GpuSurvey(ctx, self.probe, desc);
         } catch e : PlatformError {
             ctx.close();
             throw PlatformError(e.message);
         }
         self.ctx = ctx;
+    }
+
+    /** Raise the want of command `missing`, unless it is "". */
+    pub(file) static fn checkLoaded(missing : string) : void ! PlatformError {
+        if (missing.byteLength != 0) {
+            throw PlatformError("vulkan: the instance does not provide ${missing}");
+        }
     }
 
     /** `GpuOpening` of `desc`, with the error a program sees. */

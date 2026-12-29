@@ -1,0 +1,173 @@
+// device_rasters — a device's rasters, by handle, and how one is made.
+
+use crate::gpu::device::binding_layouts::BindingLayouts;
+use crate::gpu::device::device_passes::DevicePasses;
+use crate::gpu::device::gpu_error::{GpuError, GpuFaults};
+use crate::gpu::device::gpu_handles::RasterHandle;
+use crate::gpu::device::pipeline_builder::PipelineBuilder;
+use crate::gpu::device::pipeline_table::{PipelineEntry, PipelineTable};
+use crate::gpu::device::raster_desc::{RasterDesc, ShaderCode};
+use crate::gpu::device::raster_state::RasterState;
+use crate::gpu::device::shader_stage::ShaderStage;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::kernel::growing::longerArray;
+use crate::kernel::mem::Mem;
+use crate::sys::vk::vk_const::{VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT};
+
+/** The `VkShaderStageFlags` of what draws. */
+pub(crate) const RASTER_STAGES : i32 = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+
+/** What a draw has to fit. */
+pub(crate) struct RasterFacts {
+    /** The look of the passes it draws in (`PassShape::look`). */
+    pub look : i64 = 0;
+
+    /** How many streams of vertices it reads. */
+    pub streams : i32 = 0;
+}
+
+/** The rasters. */
+pub(crate) class DeviceRasters {
+    /** Rasters a device can have at once. */
+    pub static MAX : i32 = 4096;
+
+    pipelines : PipelineTable;
+
+    /** By index. */
+    facts : RasterFacts[];
+
+    /** None; the handles' generations start at `seed`. */
+    constructor(seed : i32) {
+        self.pipelines = new PipelineTable(DeviceRasters::MAX, seed);
+        self.facts = new RasterFacts[0];
+    }
+
+    /** The raster of `desc`, which has been checked. */
+    pub(crate) fn make(
+        mut self,
+        ctx : VkContext,
+        mut sets : BindingLayouts,
+        mut passes : DevicePasses,
+        desc : RasterDesc
+    ) : RasterHandle ! GpuError {
+        self.pipelines.checkRoom("raster");
+        let pass : i64 = passes.find(ctx, RasterState::shapeOf(desc));
+        var entry : PipelineEntry = PipelineEntry::begin(
+            ctx,
+            mut sets,
+            desc.access,
+            desc.pushBytes,
+            RASTER_STAGES
+        );
+        try {
+            entry.pipeline = DeviceRasters::compile(ctx, entry.layout, pass, desc);
+        } catch e : GpuError {
+            ctx.table.destroyPipelineLayout(ctx.device, entry.layout);
+            throw GpuError(e.kind, e.message);
+        }
+        let index : i32 = self.pipelines.keep(entry);
+        self.note(index as i64, desc);
+        return RasterHandle { index: index, gen: self.pipelines.generation(index) };
+    }
+
+    /** Write down what a draw with the raster at `i` has to fit. */
+    pub(file) fn note(mut self, i : i64, desc : RasterDesc) : void {
+        if (i >= self.facts.length) {
+            self.facts = longerArray<RasterFacts>(self.facts, i);
+        }
+        self.facts[i] = RasterFacts {
+            look: RasterState::shapeOf(desc).look(),
+            streams: RasterState::streamCount(desc),
+        };
+    }
+
+    /** The `VkPipeline` of `desc`, with `layout`, for `VkRenderPass` `pass`. */
+    pub(file) static fn compile(
+        ctx : VkContext,
+        layout : i64,
+        pass : i64,
+        desc : RasterDesc
+    ) : i64 ! GpuError {
+        let pipeline : PipelineBuilder = RasterState::begin(desc);
+        let vertex : ShaderStage = DeviceRasters::stageOf(
+            ctx,
+            VK_SHADER_STAGE_VERTEX_BIT,
+            desc.vertex,
+            desc
+        );
+        defer vertex.destroy(ctx);
+        pipeline.stage(vertex.info());
+        if (desc.fragment.bytes == 0) {
+            return DeviceRasters::finish(ctx, pipeline, layout, pass);
+        }
+        let fragment : ShaderStage = DeviceRasters::stageOf(
+            ctx,
+            VK_SHADER_STAGE_FRAGMENT_BIT,
+            desc.fragment,
+            desc
+        );
+        defer fragment.destroy(ctx);
+        pipeline.stage(fragment.info());
+        return DeviceRasters::finish(ctx, pipeline, layout, pass);
+    }
+
+    /** `shader` as stage `stage`, with the constants of `desc`. */
+    pub(file) static fn stageOf(
+        ctx : VkContext,
+        stage : i32,
+        shader : ShaderCode,
+        desc : RasterDesc
+    ) : ShaderStage ! GpuError {
+        return new ShaderStage(
+            ctx,
+            stage,
+            shader.code,
+            shader.bytes,
+            shader.entry,
+            desc.constants
+        );
+    }
+
+    /** Compile `pipeline`, whose stages are still there. */
+    pub(file) static fn finish(
+        ctx : VkContext,
+        pipeline : PipelineBuilder,
+        layout : i64,
+        pass : i64
+    ) : i64 ! GpuError {
+        GpuFaults::check(pipeline.make(ctx, layout, pass), "compiling a raster");
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** Whether `h` names a raster. */
+    pub(crate) fn holds(self, h : RasterHandle) : bool {
+        return self.pipelines.holds(h.index, h.gen);
+    }
+
+    /** The pipeline of `h`, which must be held. */
+    pub(crate) fn at(self, h : RasterHandle) : PipelineEntry {
+        return self.pipelines.at(h.index);
+    }
+
+    /** What a draw with `h` has to fit. */
+    pub(crate) fn factsOf(self, h : RasterHandle) : RasterFacts {
+        return self.facts[h.index as i64];
+    }
+
+    /** Let `h` go, once the submissions before `serial` are over. */
+    pub(crate) fn release(
+        mut self,
+        ctx : VkContext,
+        mut grave : VkGraveyard,
+        h : RasterHandle,
+        serial : i64
+    ) : void {
+        self.pipelines.release(ctx, mut grave, h.index, h.gen, serial);
+    }
+
+    /** Destroy them all: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext) : void {
+        self.pipelines.destroyAll(ctx);
+    }
+}

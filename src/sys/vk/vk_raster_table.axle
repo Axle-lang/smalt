@@ -1,0 +1,103 @@
+// vk_raster_table — the commands of images and drawing that only a `GpuDevice` calls: copies
+// between images, clears, and draws whose counts are in a buffer.
+//
+// All of them are Vulkan 1.0's. Same conventions as `vk_compute_table`.
+
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_raster_types::VkImageCopy;
+use crate::sys::vk::vk_resolver::VkResolver;
+use crate::sys::vk::vk_table::VkTable;
+use crate::sys::vk::vk_types::{VkClearValue, VkImageSubresourceRange};
+
+/** The loaded entry points. */
+pub class VkRasterTable {
+    pCmdCopyImage           : ptr = Raw::nil();
+    pCmdClearColorImage     : ptr = Raw::nil();
+    pCmdDrawIndirect        : ptr = Raw::nil();
+    pCmdDrawIndexedIndirect : ptr = Raw::nil();
+
+    /** An empty table; `load` fills it. */
+    constructor() {}
+
+    /** Resolve every command through `table` against `instance`; the first missing name, or "". */
+    pub fn load(mut self, table : VkTable, instance : i64) : string {
+        let found = new VkResolver(instance);
+        self.pCmdCopyImage = found.need(table, "vkCmdCopyImage");
+        self.pCmdClearColorImage = found.need(table, "vkCmdClearColorImage");
+        self.pCmdDrawIndirect = found.need(table, "vkCmdDrawIndirect");
+        self.pCmdDrawIndexedIndirect = found.need(table, "vkCmdDrawIndexedIndirect");
+        return found.missing;
+    }
+
+    /** `void vkCmdCopyImage(VkCommandBuffer commandBuffer, VkImage srcImage, VkImageLayout srcImageLayout, VkImage dstImage, VkImageLayout dstImageLayout, uint32_t regionCount, const VkImageCopy* pRegions)`, with one region. */
+    pub fn cmdCopyImage(
+        self,
+        commandBuffer : i64,
+        srcImage : i64,
+        srcImageLayout : i32,
+        dstImage : i64,
+        dstImageLayout : i32,
+        region : VkImageCopy
+    ) : void {
+        unsafe {
+            let one : VkImageCopy = region;
+            let f : extern "C" (i64, i64, i32, i64, i32, i32, ptr) => void = self.pCmdCopyImage as extern "C" (i64, i64, i32, i64, i32, i32, ptr) => void;
+            f(
+                commandBuffer,
+                srcImage,
+                srcImageLayout,
+                dstImage,
+                dstImageLayout,
+                1,
+                (&one) as ptr
+            );
+        }
+    }
+
+    /** `void vkCmdClearColorImage(VkCommandBuffer commandBuffer, VkImage image, VkImageLayout imageLayout, const VkClearColorValue* pColor, uint32_t rangeCount, const VkImageSubresourceRange* pRanges)`, with one range. */
+    pub fn cmdClearColorImage(
+        self,
+        commandBuffer : i64,
+        image : i64,
+        imageLayout : i32,
+        color : VkClearValue,
+        range : VkImageSubresourceRange
+    ) : void {
+        unsafe {
+            let value : VkClearValue = color;
+            let one : VkImageSubresourceRange = range;
+            let f : extern "C" (i64, i64, i32, ptr, i32, ptr) => void = self.pCmdClearColorImage as extern "C" (i64, i64, i32, ptr, i32, ptr) => void;
+            f(commandBuffer, image, imageLayout, (&value) as ptr, 1, (&one) as ptr);
+        }
+    }
+
+    /** `void vkCmdDrawIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride)`. */
+    pub fn cmdDrawIndirect(
+        self,
+        commandBuffer : i64,
+        buffer : i64,
+        offset : i64,
+        drawCount : i32,
+        stride : i32
+    ) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, i64, i32, i32) => void = self.pCmdDrawIndirect as extern "C" (i64, i64, i64, i32, i32) => void;
+            f(commandBuffer, buffer, offset, drawCount, stride);
+        }
+    }
+
+    /** `void vkCmdDrawIndexedIndirect(VkCommandBuffer commandBuffer, VkBuffer buffer, VkDeviceSize offset, uint32_t drawCount, uint32_t stride)`. */
+    pub fn cmdDrawIndexedIndirect(
+        self,
+        commandBuffer : i64,
+        buffer : i64,
+        offset : i64,
+        drawCount : i32,
+        stride : i32
+    ) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, i64, i32, i32) => void = self.pCmdDrawIndexedIndirect as extern "C" (i64, i64, i64, i32, i32) => void;
+            f(commandBuffer, buffer, offset, drawCount, stride);
+        }
+    }
+}

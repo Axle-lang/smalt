@@ -28,6 +28,15 @@ pub enum Cap as i32 {
 
     /** `GpuDevice::space` knows how much is free, not only how much there is. */
     MemoryBudget = 6,
+
+    /** Drawing into images, and averaging one into its smaller levels. */
+    Draw = 7,
+
+    /**
+     * Kernels store images of any format; without it, those of four channels and the 32-bit ones
+     * of one.
+     */
+    StorageFormats = 8,
 }
 
 /** A set of capabilities. */
@@ -73,6 +82,8 @@ pub struct CapSet {
             Cap::Timestamps => "Timestamps",
             Cap::FloatControls => "FloatControls",
             Cap::MemoryBudget => "MemoryBudget",
+            Cap::Draw => "Draw",
+            Cap::StorageFormats => "StorageFormats",
         };
     }
 }

@@ -1,0 +1,107 @@
+// image_format — what one texel of an image is.
+//
+// A closed list, each with its Vulkan number and its size: what a program stores, samples,
+// draws into or reads back. Whether a GPU takes a format for a given use is asked of the GPU
+// (`GpuDevice::takes`), because Vulkan promises only some of the pairs.
+
+use crate::sys::vk::vk_const::{
+    VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_FORMAT_B10G11R11_UFLOAT_PACK32, VK_FORMAT_B8G8R8A8_UNORM,
+    VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
+    VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16_SFLOAT,
+    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32_SFLOAT,
+    VK_FORMAT_R32G32_UINT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_UINT,
+    VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_UNORM,
+    VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_UNORM
+};
+
+/** A texel: its channels, their bits, and how they are read. */
+pub enum ImageFormat as i8 {
+    /** 8 bits a channel, read as 0 to 1. */
+    R8 = 0,
+    Rg8 = 1,
+    Rgba8 = 2,
+    Bgra8 = 3,
+
+    /** `Rgba8` with the colour in sRGB: linear once read, and encoded when drawn. */
+    Rgba8Srgb = 4,
+
+    /** 10 bits of colour, 2 of alpha, read as 0 to 1. */
+    Rgb10A2 = 5,
+
+    /** Small floats without a sign: light, in 32 bits. */
+    Rg11B10Float = 6,
+
+    R16Float = 7,
+    Rg16Float = 8,
+    Rgba16Float = 9,
+    R32Float = 10,
+    Rg32Float = 11,
+    Rgba32Float = 12,
+
+    /** Whole numbers, never filtered. */
+    R8Uint = 13,
+    Rgba8Uint = 14,
+    Rgba16Uint = 15,
+    R32Uint = 16,
+    R32Int = 17,
+    Rg32Uint = 18,
+    Rgba32Uint = 19,
+
+    /** Depth: a target's, or a shadow map's. */
+    Depth16 = 20,
+    Depth32 = 21,
+}
+
+/** What is known of the formats. */
+pub class ImageFormats {
+    /** The `VkFormat` of `f`. */
+    pub(crate) static fn vulkan(f : ImageFormat) : i32 {
+        return match f {
+            ImageFormat::R8 => VK_FORMAT_R8_UNORM,
+            ImageFormat::Rg8 => VK_FORMAT_R8G8_UNORM,
+            ImageFormat::Rgba8 => VK_FORMAT_R8G8B8A8_UNORM,
+            ImageFormat::Bgra8 => VK_FORMAT_B8G8R8A8_UNORM,
+            ImageFormat::Rgba8Srgb => VK_FORMAT_R8G8B8A8_SRGB,
+            ImageFormat::Rgb10A2 => VK_FORMAT_A2B10G10R10_UNORM_PACK32,
+            ImageFormat::Rg11B10Float => VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+            ImageFormat::R16Float => VK_FORMAT_R16_SFLOAT,
+            ImageFormat::Rg16Float => VK_FORMAT_R16G16_SFLOAT,
+            ImageFormat::Rgba16Float => VK_FORMAT_R16G16B16A16_SFLOAT,
+            ImageFormat::R32Float => VK_FORMAT_R32_SFLOAT,
+            ImageFormat::Rg32Float => VK_FORMAT_R32G32_SFLOAT,
+            ImageFormat::Rgba32Float => VK_FORMAT_R32G32B32A32_SFLOAT,
+            ImageFormat::R8Uint => VK_FORMAT_R8_UINT,
+            ImageFormat::Rgba8Uint => VK_FORMAT_R8G8B8A8_UINT,
+            ImageFormat::Rgba16Uint => VK_FORMAT_R16G16B16A16_UINT,
+            ImageFormat::R32Uint => VK_FORMAT_R32_UINT,
+            ImageFormat::R32Int => VK_FORMAT_R32_SINT,
+            ImageFormat::Rg32Uint => VK_FORMAT_R32G32_UINT,
+            ImageFormat::Rgba32Uint => VK_FORMAT_R32G32B32A32_UINT,
+            ImageFormat::Depth16 => VK_FORMAT_D16_UNORM,
+            ImageFormat::Depth32 => VK_FORMAT_D32_SFLOAT,
+        };
+    }
+
+    /** The bytes of one texel, in a buffer copied to or from an image. */
+    pub static fn texelBytes(f : ImageFormat) : i32 {
+        return match f {
+            ImageFormat::R8 | ImageFormat::R8Uint => 1,
+            ImageFormat::Rg8 | ImageFormat::R16Float | ImageFormat::Depth16 => 2,
+            ImageFormat::Rgba16Float | ImageFormat::Rgba16Uint => 8,
+            ImageFormat::Rg32Float | ImageFormat::Rg32Uint => 8,
+            ImageFormat::Rgba32Float | ImageFormat::Rgba32Uint => 16,
+            _ => 4,
+        };
+    }
+
+    /** Whether `f` is depth. */
+    pub static fn isDepth(f : ImageFormat) : bool {
+        return f == ImageFormat::Depth16 || f == ImageFormat::Depth32;
+    }
+
+    /** Whether a texel is whole numbers, which nothing filters or blends. */
+    pub static fn isWhole(f : ImageFormat) : bool {
+        return (f as i32) >= (ImageFormat::R8Uint as i32)
+            && (f as i32) <= (ImageFormat::Rgba32Uint as i32);
+    }
+}

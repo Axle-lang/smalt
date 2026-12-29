@@ -1,0 +1,111 @@
+// pass_builder — a render pass of one subpass, put together an attachment at a time.
+//
+// The attachments are numbered in the order they are added, which is the order a framebuffer
+// gives its views in.
+
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_PIPELINE_BIND_POINT_GRAPHICS
+};
+use crate::sys::vk::vk_types::{
+    VkAttachmentDescription, VkAttachmentReference, VkInit, VkRenderPassCreateInfo,
+    VkSubpassDependency, VkSubpassDescription
+};
+
+/** Colours a pass can have: what every GPU takes. */
+pub(crate) const PASS_COLORS : i32 = 4;
+
+/** An attachment: its format, and what becomes of it when the pass begins and ends. */
+pub(crate) struct Attachment {
+    pub format  : i32;
+    pub samples : i32 = 1;
+
+    /** The `VkAttachmentLoadOp` and `VkAttachmentStoreOp`. */
+    pub load  : i32;
+    pub store : i32;
+
+    /** The `VkImageLayout` it is in before, 0 when what it held does not matter, and after. */
+    pub before : i32 = 0;
+    pub after  : i32;
+}
+
+/** A render pass being described. */
+pub(crate) class PassBuilder {
+    attachments : VkAttachmentDescription[];
+    count       : i32 = 0;
+
+    colors   : VkAttachmentReference[];
+    resolves : VkAttachmentReference[];
+    depths   : VkAttachmentReference[];
+    subpass  : VkSubpassDescription[];
+
+    /** No attachment. */
+    constructor() {
+        self.attachments = new VkAttachmentDescription[(PASS_COLORS * 2 + 1) as i64];
+        self.colors = new VkAttachmentReference[PASS_COLORS as i64];
+        self.resolves = new VkAttachmentReference[PASS_COLORS as i64];
+        self.depths = new VkAttachmentReference[1];
+        self.subpass = new VkSubpassDescription[1];
+        self.subpass[0] = VkInit::subpassDescription();
+        self.subpass[0].pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    }
+
+    /** Draw into `attachment`, the next location of the fragment shader. */
+    pub(crate) fn color(mut self, attachment : Attachment) : void {
+        let at : i32 = self.subpass[0].colorAttachmentCount;
+        self.colors[at as i64] = self.add(attachment, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        self.subpass[0].colorAttachmentCount = at + 1;
+        self.subpass[0].pColorAttachments = VkAddr::attachmentReference(self.colors);
+    }
+
+    /** Average the samples of colour number `at` into `attachment`. All colours are, or none. */
+    pub(crate) fn resolve(mut self, at : i32, attachment : Attachment) : void {
+        self.resolves[at as i64] = self.add(attachment, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        self.subpass[0].pResolveAttachments = VkAddr::attachmentReference(self.resolves);
+    }
+
+    /** Test depth against `attachment`, and write it. */
+    pub(crate) fn depth(mut self, attachment : Attachment) : void {
+        self.depths[0] = self.add(attachment, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        self.subpass[0].pDepthStencilAttachment = VkAddr::attachmentReference(self.depths);
+    }
+
+    /** Note `attachment`, which is in `layout` during the pass. */
+    pub(file) fn add(mut self, attachment : Attachment, layout : i32) : VkAttachmentReference {
+        let at : i32 = self.count;
+        self.attachments[at as i64] = VkAttachmentDescription {
+            flags: 0,
+            format: attachment.format,
+            samples: attachment.samples,
+            loadOp: attachment.load,
+            storeOp: attachment.store,
+            stencilLoadOp: VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+            stencilStoreOp: VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            initialLayout: attachment.before,
+            finalLayout: attachment.after,
+        };
+        self.count = at + 1;
+        return VkAttachmentReference { attachment: at, layout: layout };
+    }
+
+    /**
+     * Make it, waiting on both sides as `waits` says. The result code; the `VkRenderPass` is
+     * the first word of the context's scratch block.
+     */
+    pub(crate) fn make(self, ctx : VkContext, waits : VkSubpassDependency[]) : i32 {
+        var info : VkRenderPassCreateInfo = VkInit::renderPassCreateInfo();
+        info.attachmentCount = self.count;
+        info.pAttachments = VkAddr::attachmentDescription(self.attachments);
+        info.subpassCount = 1;
+        info.pSubpasses = VkAddr::subpassDescription(self.subpass);
+        info.dependencyCount = waits.length as i32;
+        if (waits.length > 0) {
+            info.pDependencies = VkAddr::subpassDependency(waits);
+        }
+        return ctx.table.createRenderPass(ctx.device, info, Raw::at(ctx.scratch));
+    }
+}

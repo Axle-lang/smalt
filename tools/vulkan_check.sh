@@ -55,8 +55,8 @@ check() {
     fi
 }
 
-check compute_check --software-vulkan --validate
-check compute_check --software-vulkan --validate --vulkan-1.0
+check device_check --software-vulkan --validate
+check device_check --software-vulkan --validate --vulkan-1.0
 check gpu_shaders --software-vulkan --validate
 check gpu_cube --software-vulkan --validate --smoke
 exit $rc

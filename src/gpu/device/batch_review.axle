@@ -5,10 +5,15 @@
 // recorded, and a batch with a mistake is refused whole, with the number of the command.
 
 use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::draw_review::DrawReview;
 use crate::gpu::device::gpu_batch::{BatchOp, GpuBatch, INDIRECT_BYTES, OpKind};
 use crate::gpu::device::gpu_caps::Cap;
 use crate::gpu::device::gpu_limits::GpuLimits;
 use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::image_work_review::ImageWorkReview;
+use crate::gpu::device::input_review::InputReview;
+use crate::gpu::device::target_desc::TargetDesc;
+use crate::gpu::device::target_review::{OpenTarget, TargetReview};
 
 /** Looks a batch over. */
 pub(crate) class BatchReview {
@@ -22,17 +27,69 @@ pub(crate) class BatchReview {
         if (mistake.byteLength != 0) {
             return mistake;
         }
+        var target : OpenTarget = OpenTarget::none();
         for (i of 0..batch.length()) {
             let op : BatchOp = batch.op(i);
-            let found : string = BatchReview::look(op, objects, info);
+            let found : string = BatchReview::command(batch, op, target, objects, info);
             if (found.byteLength != 0) {
                 return "command ${i}, ${op.name()}: ${found}";
             }
+            if (op.kind == OpKind::TargetBegin) {
+                target = OpenTarget::begin(i, batch.targetOf(op), objects.images);
+            } else if (op.kind == OpKind::TargetEnd) {
+                target = OpenTarget::none();
+            }
+        }
+        if (!target.isNone()) {
+            return "command ${target.begun}, beginTarget: there is no endTarget";
         }
         return "";
     }
 
-    /** What is wrong with `op`, or "". */
+    /** What is wrong with `op` of `batch`, which comes while `target` is drawn into; or "". */
+    pub(file) static fn command(
+        batch : GpuBatch,
+        op : BatchOp,
+        target : OpenTarget,
+        objects : DeviceObjects,
+        info : GpuInfo
+    ) : string {
+        let misplaced : string = BatchReview::order(op.kind, !target.isNone());
+        if (misplaced.byteLength != 0) {
+            return misplaced;
+        }
+        return match op.kind {
+            OpKind::TargetBegin => BatchReview::target(batch.targetOf(op), objects, info),
+            OpKind::Draw => DrawReview::problem(batch.drawOf(op), op.pushBytes, target, objects),
+            _ => BatchReview::look(op, objects, info),
+        };
+    }
+
+    /** The images of `target`, on a GPU that draws. */
+    pub(file) static fn target(
+        target : TargetDesc,
+        objects : DeviceObjects,
+        info : GpuInfo
+    ) : string {
+        if (!info.caps.has(Cap::Draw)) {
+            return "the GPU lacks Draw";
+        }
+        return TargetReview::problem(target, objects.images);
+    }
+
+    /** Whether a command of `kind` can come where it does: `inside` a target, or not. */
+    pub(file) static fn order(kind : OpKind, inside : bool) : string {
+        let draws : bool = kind == OpKind::Draw || kind == OpKind::TargetEnd;
+        if (draws && !inside) {
+            return "there is no beginTarget before it";
+        }
+        if (inside && !draws && kind != OpKind::Mark) {
+            return "only draws and marks go between beginTarget and endTarget";
+        }
+        return "";
+    }
+
+    /** What is wrong with `op`, which draws nothing, or "". */
     pub(file) static fn look(op : BatchOp, objects : DeviceObjects, info : GpuInfo) : string {
         return match op.kind {
             OpKind::Upload => objects.buffers.rangeProblem(op.target, op.at, op.bytes),
@@ -41,7 +98,8 @@ pub(crate) class BatchReview {
             OpKind::Dispatch => BatchReview::dispatch(op, objects, info.limits),
             OpKind::Indirect => BatchReview::indirect(op, objects),
             OpKind::Mark => BatchReview::mark(info),
-            OpKind::Barrier => "",
+            OpKind::Barrier | OpKind::TargetEnd => "",
+            _ => ImageWorkReview::look(op, objects, info),
         };
     }
 
@@ -88,25 +146,12 @@ pub(crate) class BatchReview {
         if (!objects.kernels.holds(op.kernel)) {
             return "the kernel was released, or never was";
         }
-        if (!objects.bindings.holds(op.bindings)) {
-            return "the bindings were released, or never were";
-        }
-        let wanted : i32 = objects.kernels.bufferCount(op.kernel);
-        let given : i32 = objects.bindings.count(op.bindings);
-        if (wanted != given) {
-            return "the kernel has ${wanted} buffers and is given ${given}";
-        }
-        for (i of 0..given) {
-            if (!objects.buffers.holds(objects.bindings.buffer(op.bindings, i))) {
-                return "buffer ${i} of the bindings was released";
-            }
-        }
-        let push : i32 = objects.kernels.pushBytesOf(op.kernel);
-        if (op.pushBytes < push) {
-            let set : i32 = op.pushBytes;
-            return "the kernel reads ${push} bytes of push constants and ${set} were set";
-        }
-        return "";
+        return InputReview::problem(
+            objects.kernels.at(op.kernel),
+            op.bindings,
+            op.pushBytes,
+            objects
+        );
     }
 
     /** Whether the GPU can tell the time. */

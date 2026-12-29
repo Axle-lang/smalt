@@ -7,43 +7,38 @@
 //
 // # What is remembered
 //
-// Time is counted in steps. Of each resource: when it was last written and by which stage, and
-// when each stage last read it. Of each pair of stages: the time before which everything the
-// first did is over, and visible, for the second. An access is in the way when its time is not
-// before that one.
+// Time is counted in steps. Of each resource: when it was last written and in which lane
+// (`gpu_lanes`), and when each lane last read it. Of each pair of lanes: the time before which
+// everything the first did is over, and visible, for the second. An access is in the way when
+// its time is not before that one.
 //
-// So a barrier changes a table of nine numbers, however many resources there are, and a
+// So a barrier changes a table of 64 numbers, however many resources there are, and a
 // command looks only at the resources it names. Barriers are global, and that is what makes one
 // serve every result it covers.
 //
-// A stage that waited for another which had itself waited is ordered after both, by Vulkan's
+// A lane that waited for another which had itself waited is ordered after both, by Vulkan's
 // rules. The planner does not count on it: it would save a barrier now and then, and the
 // validation layers since 1.4 lose track of such chains and report a hazard where there is none.
 //
-// Accesses are not remembered because each stage has a fixed set: a barrier makes available
-// all its source stages write, and visible all its destination stages read or write.
+// # Images
+//
+// An image is a resource for each level of each layer, because each has a layout of its own: the
+// arrangement of its texels that suits what is being done with it. A use that needs another one
+// than the image has adds a `LayoutChange` to the barrier. Changing the layout rewrites the
+// texels, so it waits as a write does, and the use then stands for the writer.
+//
+// Layouts outlive the batch. One that is planned and then never sent must be taken back
+// (`cancel`), or the next would start from layouts the GPU never made.
 
 use crate::gpu::device::gpu_batch::BarrierMode;
+use crate::gpu::device::gpu_lanes::{GpuLanes, LANES, Lane};
 use crate::kernel::growing::longerArray;
-use crate::sys::vk::vk_const::{
-    VK_ACCESS_HOST_READ_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-    VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT
-};
+use crate::sys::vk::vk_const::VK_IMAGE_LAYOUT_UNDEFINED;
 
-/** Every stage a command of a batch can run in. */
-const PLAN_STAGES : i32 = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
-    | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+/** The layout of what has none: a buffer. */
+pub(crate) const NO_LAYOUT : i32 = -1;
 
-/** How many they are; `BarrierPlan::laneOf` numbers them. */
-const PLAN_LANES : i32 = 3;
-
-/** Resources one command can name: well above what a kernel's bindings and its counts make. */
-const PLAN_USES : i32 = 64;
-
-/** A wait: the stages waited for, and the stages that wait. */
+/** A wait: the lanes waited for, and the lanes that wait. */
 pub(crate) struct Barrier {
     pub from : i32 = 0;
     pub to   : i32 = 0;
@@ -53,61 +48,15 @@ pub(crate) struct Barrier {
         return Barrier { from: 0, to: 0 };
     }
 
-    /** Everything a batch does waits for everything before it. */
+    /** Everything waits for everything before it. */
     pub(crate) static fn full() : Barrier {
-        return Barrier { from: VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, to: PLAN_STAGES };
+        let every : i32 = GpuLanes::only(Lane::Every);
+        return Barrier { from: every, to: every };
     }
 
     /** Whether there is no wait. */
     pub(crate) fn isNone(self) : bool {
         return self.from == 0;
-    }
-
-    /** The access mask of what the source stages wrote. */
-    pub(crate) fn sourceAccess(self) : i32 {
-        return Barrier::pick(
-            self.from,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK_ACCESS_MEMORY_WRITE_BIT
-        )
-            | Barrier::pick(
-                self.from,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_ACCESS_SHADER_WRITE_BIT
-            )
-            | Barrier::pick(
-                self.from,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_TRANSFER_WRITE_BIT
-            );
-    }
-
-    /** The access mask of what the destination stages read or write. */
-    pub(crate) fn targetAccess(self) : i32 {
-        return Barrier::pick(
-            self.to,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
-        )
-            | Barrier::pick(
-                self.to,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT
-            )
-            | Barrier::pick(
-                self.to,
-                VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-                VK_ACCESS_INDIRECT_COMMAND_READ_BIT
-            )
-            | Barrier::pick(self.to, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-    }
-
-    /** `access` when `stage` is in `stages`, else 0. */
-    pub(file) static fn pick(stages : i32, stage : i32, access : i32) : i32 {
-        if ((stages & stage) != 0) {
-            return access;
-        }
-        return 0;
     }
 }
 
@@ -116,47 +65,52 @@ pub(crate) struct ResourceUse {
     /** The resource's number, from 0. */
     pub resource : i32;
 
-    /** The stage it is used in. */
-    pub stage : i32;
+    /** Where it is used. */
+    pub lane : Lane;
 
     /** Whether it is written, whatever else is done with it. */
     pub writes : bool = false;
 
     /** Whether the CPU will read it when the batch is over. */
     pub host : bool = false;
+
+    /** The `VkImageLayout` it has to be in; left out (`NO_LAYOUT`), it is a buffer. */
+    pub layout : i32 = -1;
+
+    /** Whether what it held is of no interest: the command writes all of it. */
+    pub discards : bool = false;
 }
 
-/** When a resource was last used. One record, because they are always read together. */
-struct ResourceTimes {
-    pub written : i64 = 0;
+/** An image's level and layer that goes from one `VkImageLayout` to another. */
+pub(crate) struct LayoutChange {
+    pub resource : i32 = 0;
+    pub from     : i32 = 0;
+    pub to       : i32 = 0;
 
-    /** By stage number. */
-    pub readCompute  : i64 = 0;
-    pub readTransfer : i64 = 0;
-    pub readIndirect : i64 = 0;
+    /** Whether what it held can be lost on the way, which some GPUs do faster. */
+    pub discards : bool = false;
+}
 
-    /** The number of the stage that wrote. */
-    pub writer : i32 = 0;
+/** The last write of a resource. */
+struct LastWrite {
+    pub time : i64 = 0;
 
-    /** When stage `lane` last read it. */
-    pub(file) fn readBy(self, lane : i32) : i64 {
-        return match lane {
-            0 => self.readCompute,
-            1 => self.readTransfer,
-            _ => self.readIndirect,
-        };
-    }
+    /** The number of its lane. */
+    pub lane : i32 = 0;
+
+    /** The layout now. */
+    pub layout : i32 = 0;
 }
 
 /** Plans the barriers of one batch at a time. */
 pub(crate) class BarrierPlan {
     /** By resource; as long as the highest number seen asks for. */
-    times : ResourceTimes[];
+    writes : LastWrite[];
 
-    /**
-     * Entry `from * PLAN_LANES + to`: what stage `from` did before this time is over for stage
-     * `to`.
-     */
+    /** Entry `resource * LANES + lane`: when that lane last read it. One cache line a resource. */
+    reads : i64[];
+
+    /** Entry `from * LANES + to`: what lane `from` did before this time is over for lane `to`. */
     ordered : i64[];
 
     /** The step being described. Never goes back, so an older batch is always in the past. */
@@ -164,99 +118,144 @@ pub(crate) class BarrierPlan {
 
     /** What the command being described does. */
     uses  : ResourceUse[];
-    nUses : i32 = 0;
+    nUses : i64 = 0;
 
-    /** The stages that wrote something the CPU will read. */
+    /** The layout changes of this batch, in order; those of the last step start at `fresh`. */
+    changes  : LayoutChange[];
+    nChanges : i64 = 0;
+    fresh    : i64 = 0;
+
+    /** The lanes that wrote something the CPU will read. */
     hostWrites : i32 = 0;
 
     /** Nothing planned yet. */
     constructor() {
-        self.times = new ResourceTimes[0];
-        self.ordered = new i64[(PLAN_LANES * PLAN_LANES) as i64];
-        self.uses = new ResourceUse[PLAN_USES as i64];
+        self.writes = new LastWrite[0];
+        self.reads = new i64[0];
+        self.ordered = new i64[(LANES * LANES) as i64];
+        self.uses = new ResourceUse[0];
+        self.changes = new LayoutChange[0];
     }
 
     /** Start a batch. The barrier that puts it after the work before it. */
     pub(crate) fn start(mut self) : Barrier {
         self.nUses = 0;
+        self.nChanges = 0;
+        self.fresh = 0;
         self.hostWrites = 0;
         return self.explicit();
     }
 
+    /** The batch will not be sent: its layout changes never happen. */
+    pub(crate) fn cancel(mut self) : void {
+        while (self.nChanges > 0) {
+            self.nChanges -= 1;
+            let undone : LayoutChange = self.changes[self.nChanges];
+            self.writes[undone.resource as i64].layout = undone.from;
+        }
+        self.fresh = 0;
+    }
+
+    /** Resource `resource` is a new image: it holds nothing, in no layout. */
+    pub(crate) fn forget(mut self, resource : i32) : void {
+        self.reach(resource as i64);
+        self.writes[resource as i64].layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+
     /** Say one thing the next command does. */
     pub(crate) fn add(mut self, one : ResourceUse) : void {
-        if (one.resource as i64 >= self.times.length) {
-            self.times = longerArray<ResourceTimes>(self.times, one.resource as i64);
+        self.reach(one.resource as i64);
+        if (self.nUses == self.uses.length) {
+            self.uses = longerArray<ResourceUse>(self.uses, self.nUses);
         }
-        if (self.nUses < PLAN_USES) {
-            self.uses[self.nUses as i64] = one;
-            self.nUses += 1;
-        }
+        self.uses[self.nUses] = one;
+        self.nUses += 1;
     }
 
     /** The barrier before the command just described, which is then taken as run. */
     pub(crate) fn step(mut self, mode : BarrierMode) : Barrier {
         self.now += 1;
-        var found : Barrier = Barrier::none();
-        if (mode == BarrierMode::Full) {
-            found = Barrier::full();
-        } else if (mode == BarrierMode::Auto) {
-            found = self.needed();
-            self.pass(found);
+        let found : Barrier = self.choose(mode);
+        self.pass(found);
+        self.fresh = self.nChanges;
+        for (i of 0..self.nUses) {
+            self.apply(self.uses[i]);
         }
-        self.apply();
         self.nUses = 0;
         return found;
+    }
+
+    /** How many layouts the last step's barrier changes. */
+    pub(crate) fn changeCount(self) : i64 {
+        return self.nChanges - self.fresh;
+    }
+
+    /** Layout change `i` of the last step. */
+    pub(crate) fn change(self, i : i64) : LayoutChange {
+        return self.changes[self.fresh + i];
     }
 
     /** A barrier the program asked for. */
     pub(crate) fn explicit(mut self) : Barrier {
         self.now += 1;
-        self.pass(Barrier { from: PLAN_STAGES, to: PLAN_STAGES });
+        self.fresh = self.nChanges;
+        self.pass(Barrier::full());
         return Barrier::full();
     }
 
     /** End the batch: the barrier that lets the CPU read what it will, or none. */
-    pub(crate) fn finish(self) : Barrier {
+    pub(crate) fn finish(mut self) : Barrier {
+        self.fresh = self.nChanges;
         if (self.hostWrites == 0) {
             return Barrier::none();
         }
-        return Barrier { from: self.hostWrites, to: VK_PIPELINE_STAGE_HOST_BIT };
+        return Barrier { from: self.hostWrites, to: GpuLanes::only(Lane::Host) };
     }
 
-    /** The number of `stage`. */
-    pub(file) static fn laneOf(stage : i32) : i32 {
-        if (stage == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT) {
-            return 0;
+    /** Have a place for resource `r`. */
+    pub(file) fn reach(mut self, r : i64) : void {
+        if (r >= self.writes.length) {
+            self.writes = longerArray<LastWrite>(self.writes, r);
+            self.reads = longerArray<i64>(self.reads, self.writes.length * (LANES as i64) - 1);
         }
-        if (stage == VK_PIPELINE_STAGE_TRANSFER_BIT) {
-            return 1;
+    }
+
+    /** The barrier `mode` puts before the command being described. */
+    pub(file) fn choose(self, mode : BarrierMode) : Barrier {
+        if (mode == BarrierMode::Full) {
+            return Barrier::full();
         }
-        return 2;
+        if (mode == BarrierMode::Auto) {
+            return self.needed();
+        }
+        // Layouts are not the program's business, even when the waits are.
+        for (i of 0..self.nUses) {
+            if (self.changesLayout(self.uses[i])) {
+                return Barrier::full();
+            }
+        }
+        return Barrier::none();
     }
 
-    /** The stage numbered `lane`. */
-    pub(file) static fn stageOf(lane : i32) : i32 {
-        return match lane {
-            0 => VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            1 => VK_PIPELINE_STAGE_TRANSFER_BIT,
-            _ => VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-        };
-    }
-
-    /** The time before which what `from` did is over for `to`. */
-    pub(file) fn orderedAt(self, from : i32, to : i32) : i64 {
-        return self.ordered[(from * PLAN_LANES + to) as i64];
+    /** Whether `one` needs another layout than there is. */
+    pub(file) fn changesLayout(self, one : ResourceUse) : bool {
+        return one.layout != NO_LAYOUT && one.layout != self.writes[one.resource as i64].layout;
     }
 
     /** What stands in the way of the command being described. */
     pub(file) fn needed(self) : Barrier {
         var from : i32 = 0;
         var to : i32 = 0;
-        for (i of 0..(self.nUses as i64)) {
+        var changes : bool = false;
+        for (i of 0..self.nUses) {
             let one : ResourceUse = self.uses[i];
-            to = to | one.stage;
+            to = to | GpuLanes::only(one.lane);
             from = from | self.inTheWay(one);
+            changes = changes || self.changesLayout(one);
+        }
+        if (from == 0 && changes) {
+            // Nothing to wait for, but a layout changes in a barrier: after the batch's first.
+            from = to;
         }
         if (from == 0) {
             return Barrier::none();
@@ -264,20 +263,22 @@ pub(crate) class BarrierPlan {
         return Barrier { from: from, to: to };
     }
 
-    /** The stages `one` has to wait for: the last writer, and for a write the readers too. */
+    /** The lanes `one` has to wait for: the last writer, and for a write the readers too. */
     pub(file) fn inTheWay(self, one : ResourceUse) : i32 {
-        let t : ResourceTimes = self.times[one.resource as i64];
-        let to : i32 = BarrierPlan::laneOf(one.stage);
+        let r : i64 = one.resource as i64;
+        let to : i64 = (one.lane as i32) as i64;
+        let last : LastWrite = self.writes[r];
         var found : i32 = 0;
-        if (t.written >= self.orderedAt(t.writer, to)) {
-            found = BarrierPlan::stageOf(t.writer);
+        if (last.time >= self.ordered[(last.lane * LANES) as i64 + to]) {
+            found = 1 << last.lane;
         }
-        if (!one.writes) {
+        if (!one.writes && !self.changesLayout(one)) {
             return found;
         }
-        for (lane of 0..PLAN_LANES) {
-            if (t.readBy(lane) >= self.orderedAt(lane, to)) {
-                found = found | BarrierPlan::stageOf(lane);
+        for (lane of 0..LANES) {
+            let read : i64 = self.reads[r * (LANES as i64) + (lane as i64)];
+            if (read >= self.ordered[(lane * LANES) as i64 + to]) {
+                found = found | (1 << lane);
             }
         }
         return found;
@@ -285,35 +286,46 @@ pub(crate) class BarrierPlan {
 
     /** Note barrier `b`, made before the current step. */
     pub(file) fn pass(mut self, b : Barrier) : void {
-        for (from of 0..PLAN_LANES) {
-            for (to of 0..PLAN_LANES) {
-                if ((b.from & BarrierPlan::stageOf(from)) != 0
-                    && (b.to & BarrierPlan::stageOf(to)) != 0) {
-                    self.ordered[(from * PLAN_LANES + to) as i64] = self.now;
-                }
+        if (b.isNone()) {
+            return;
+        }
+        for (pair of 0..(LANES * LANES)) {
+            if (GpuLanes::has(b.from, pair / LANES) && GpuLanes::has(b.to, pair % LANES)) {
+                self.ordered[pair as i64] = self.now;
             }
         }
     }
 
-    /** Take the command being described as run, at this step. */
-    pub(file) fn apply(mut self) : void {
-        for (i of 0..(self.nUses as i64)) {
-            let one : ResourceUse = self.uses[i];
-            let r : i64 = one.resource as i64;
-            let lane : i32 = BarrierPlan::laneOf(one.stage);
-            if (one.writes) {
-                self.times[r].written = self.now;
-                self.times[r].writer = lane;
-                if (one.host) {
-                    self.hostWrites = self.hostWrites | one.stage;
-                }
-            } else if (lane == 0) {
-                self.times[r].readCompute = self.now;
-            } else if (lane == 1) {
-                self.times[r].readTransfer = self.now;
-            } else {
-                self.times[r].readIndirect = self.now;
-            }
+    /** Take `one` as done, at this step. */
+    pub(file) fn apply(mut self, one : ResourceUse) : void {
+        let r : i64 = one.resource as i64;
+        let lane : i32 = one.lane as i32;
+        if (one.host && one.writes) {
+            self.hostWrites = self.hostWrites | GpuLanes::only(one.lane);
         }
+        if (self.changesLayout(one)) {
+            self.changeLayout(one);
+        } else if (!one.writes) {
+            self.reads[r * (LANES as i64) + (lane as i64)] = self.now;
+            return;
+        }
+        self.writes[r].time = self.now;
+        self.writes[r].lane = lane;
+    }
+
+    /** Write down that `one` changes a layout, and from which. */
+    pub(file) fn changeLayout(mut self, one : ResourceUse) : void {
+        let r : i64 = one.resource as i64;
+        if (self.nChanges == self.changes.length) {
+            self.changes = longerArray<LayoutChange>(self.changes, self.nChanges);
+        }
+        self.changes[self.nChanges] = LayoutChange {
+            resource: one.resource,
+            from: self.writes[r].layout,
+            to: one.layout,
+            discards: one.discards,
+        };
+        self.nChanges += 1;
+        self.writes[r].layout = one.layout;
     }
 }

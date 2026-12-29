@@ -1,0 +1,110 @@
+// pipeline_binder — what a command buffer has bound, so that nothing is bound twice.
+//
+// Compute and drawing each have their own bindings in Vulkan, and so a binder each.
+
+use crate::gpu::device::pipeline_table::PipelineEntry;
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+
+/** What a pipeline is given: a descriptor set, and push constants. */
+pub(crate) struct PipelineInput {
+    /** The `VkDescriptorSet`; 0 for a pipeline without bindings. */
+    pub set : i64 = 0;
+
+    /** Where the push constants are in the batch, which tells them apart, and in memory. */
+    pub push        : i64 = 0;
+    pub pushAddress : i64 = 0;
+}
+
+/** The bindings of one bind point of a command buffer. */
+pub(crate) class PipelineBinder {
+    /** The `VkPipelineBindPoint`, and the `VkShaderStageFlags` that read push constants. */
+    point  : i32;
+    stages : i32;
+
+    /** What is bound: 0 for nothing, and -1 for constants never pushed. */
+    pipeline : i64 = 0;
+    layout   : i64 = 0;
+    set      : i64 = 0;
+    pushed   : i64 = -1;
+
+    /** The one set of a bind: the driver reads it by address. */
+    sets : i64[];
+
+    /** Nothing bound. */
+    constructor(point : i32, stages : i32) {
+        self.point = point;
+        self.stages = stages;
+        self.sets = new i64[1];
+    }
+
+    /** Nothing is bound any more: a new command buffer, or one the other bind point disturbed. */
+    pub(crate) fn clear(mut self) : void {
+        self.pipeline = 0;
+        self.layout = 0;
+        self.set = 0;
+        self.pushed = -1;
+    }
+
+    /** Bind what is not already of `entry` and `input`. */
+    pub(crate) fn bind(
+        mut self,
+        ctx : VkContext,
+        cb : i64,
+        entry : PipelineEntry,
+        input : PipelineInput
+    ) : void {
+        if (entry.pipeline != self.pipeline) {
+            ctx.table.cmdBindPipeline(cb, self.point, entry.pipeline);
+            self.pipeline = entry.pipeline;
+        }
+        self.useLayout(entry.layout);
+        self.bindSet(ctx, cb, input.set);
+        self.push(ctx, cb, entry.pushBytes, input);
+    }
+
+    /** Go on with `layout`; a new one may disturb the set and the constants, so both go again. */
+    pub(file) fn useLayout(mut self, layout : i64) : void {
+        if (layout != self.layout) {
+            self.layout = layout;
+            self.set = 0;
+            self.pushed = -1;
+        }
+    }
+
+    /** Bind descriptor set `set`, unless it is already. */
+    pub(file) fn bindSet(mut self, ctx : VkContext, cb : i64, set : i64) : void {
+        if (set == self.set) {
+            return;
+        }
+        self.sets[0] = set;
+        ctx.table.cmdBindDescriptorSets(
+            cb,
+            self.point,
+            self.layout,
+            0,
+            1,
+            VkAddr::handles(self.sets),
+            0,
+            Raw::nil()
+        );
+        self.set = set;
+    }
+
+    /** Push the `bytes` bytes of constants the pipeline reads, unless they are the last pushed. */
+    pub(file) fn push(
+        mut self,
+        ctx : VkContext,
+        cb : i64,
+        bytes : i32,
+        input : PipelineInput
+    ) : void {
+        if (bytes == 0 || input.push == self.pushed) {
+            return;
+        }
+        let values : ptr = Raw::at(input.pushAddress);
+        ctx.table.cmdPushConstants(cb, self.layout, self.stages, 0, bytes, values);
+        self.pushed = input.push;
+    }
+}

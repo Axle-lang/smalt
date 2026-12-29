@@ -1,0 +1,117 @@
+// image_views — the ways an image is looked at, each made once.
+//
+// A list for each image, short: the whole of it, and the levels or layers written one by one.
+
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::device::vk_mem::{ViewSpec, VkMem};
+use crate::kernel::growing::longerArray;
+
+/** A view, and the next one of the same image. */
+struct ViewEntry {
+    pub spec : ViewSpec;
+
+    /** The `VkImageView`; 0 for an entry not in use. */
+    pub view : i64 = 0;
+
+    /** The next entry plus one; 0 at the end. */
+    pub next : i32 = 0;
+}
+
+/** The views of a device's images. */
+pub(crate) class ImageViews {
+    entries : ViewEntry[];
+    high    : i64 = 0;
+
+    /** The first entry of each image plus one, by the image's index; 0 for none. */
+    heads : i32[];
+
+    /** The first entry to use again plus one. */
+    spare : i32 = 0;
+
+    /** None. */
+    constructor() {
+        self.entries = new ViewEntry[0];
+        self.heads = new i32[0];
+    }
+
+    /** The view `spec` asks for, of the image at `index`. */
+    pub(crate) fn find(mut self, ctx : VkContext, index : i32, spec : ViewSpec) : i64 ! GpuError {
+        let i : i64 = index as i64;
+        if (i >= self.heads.length) {
+            self.heads = longerArray<i32>(self.heads, i);
+        }
+        var at : i32 = self.heads[i];
+        while (at != 0) {
+            let one : ViewEntry = self.entries[(at - 1) as i64];
+            if (one.spec.same(spec)) {
+                return one.view;
+            }
+            at = one.next;
+        }
+        let view : i64 = VkMem::makeViewOf(ctx, spec);
+        if (view == 0) {
+            throw GpuError(GpuFault::OutOfMemory, "vulkan: no memory for a view of an image");
+        }
+        self.keep(i, ViewEntry { spec: spec, view: view, next: self.heads[i] });
+        return view;
+    }
+
+    /** Put `one` at the head of image `i`'s list. */
+    pub(file) fn keep(mut self, i : i64, one : ViewEntry) : void {
+        var at : i64 = self.high;
+        if (self.spare != 0) {
+            at = (self.spare - 1) as i64;
+            self.spare = self.entries[at].next;
+        } else {
+            self.high += 1;
+        }
+        if (at >= self.entries.length) {
+            self.entries = longerArray<ViewEntry>(self.entries, at);
+        }
+        self.entries[at] = one;
+        self.heads[i] = at as i32 + 1;
+    }
+
+    /** Let the views of the image at `index` go, once the submissions before `serial` are over. */
+    pub(crate) fn release(mut self, mut grave : VkGraveyard, index : i32, serial : i64) : void {
+        if (index as i64 >= self.heads.length) {
+            return;
+        }
+        var at : i32 = self.heads[index as i64];
+        self.heads[index as i64] = 0;
+        while (at != 0) {
+            let k : i64 = (at - 1) as i64;
+            let next : i32 = self.entries[k].next;
+            grave.buryView(self.entries[k].view, serial);
+            self.entries[k].view = 0;
+            self.entries[k].next = self.spare;
+            self.spare = at;
+            at = next;
+        }
+    }
+
+    /** How many views the image at `index` has: the graves its release needs. */
+    pub(crate) fn countOf(self, index : i32) : i32 {
+        var n : i32 = 0;
+        if (index as i64 < self.heads.length) {
+            var at : i32 = self.heads[index as i64];
+            while (at != 0) {
+                n += 1;
+                at = self.entries[(at - 1) as i64].next;
+            }
+        }
+        return n;
+    }
+
+    /** Destroy them all: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext) : void {
+        for (i of 0..self.high) {
+            if (self.entries[i].view != 0) {
+                ctx.table.destroyImageView(ctx.device, self.entries[i].view);
+                self.entries[i].view = 0;
+            }
+        }
+    }
+}

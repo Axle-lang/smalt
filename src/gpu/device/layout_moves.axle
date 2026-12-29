@@ -1,0 +1,88 @@
+// layout_moves — the layout changes of one step, as the records a barrier takes.
+//
+// The planner names them part by part. Levels that follow one another in the same layer, and
+// change alike, are one record: a chain of mips costs one, not one a level.
+
+use crate::gpu::device::barrier_plan::{Barrier, BarrierPlan, LayoutChange};
+use crate::gpu::device::device_images::DeviceImages;
+use crate::gpu::device::gpu_lanes::GpuLanes;
+use crate::gpu::device::vk_mem::ViewSpec;
+use crate::kernel::growing::longerArray;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{VK_IMAGE_LAYOUT_UNDEFINED, VK_QUEUE_FAMILY_IGNORED};
+use crate::sys::vk::vk_types::{VkImageMemoryBarrier, VkImageSubresourceRange, VkInit};
+
+/** The records of the last step, reused. */
+pub(crate) class LayoutMoves {
+    records : VkImageMemoryBarrier[];
+    count   : i64 = 0;
+
+    /** None. */
+    constructor() {
+        self.records = new VkImageMemoryBarrier[0];
+    }
+
+    /** Take the changes of `plan`'s last step, made in barrier `b`; how many records they are. */
+    pub(crate) fn gather(mut self, plan : BarrierPlan, images : DeviceImages, b : Barrier) : i32 {
+        self.count = 0;
+        for (i of 0..plan.changeCount()) {
+            let change : LayoutChange = plan.change(i);
+            if (i > 0 && LayoutMoves::follows(plan.change(i - 1), change)
+                && self.extend(images.placeOf(change.resource / 2))) {
+                continue;
+            }
+            self.add(change, images.placeOf(change.resource / 2), b);
+        }
+        return self.count as i32;
+    }
+
+    /** The address of the first record, for the driver. */
+    pub(crate) fn address(self) : ptr {
+        return VkAddr::imageMemoryBarrier(self.records);
+    }
+
+    /** Whether `next` is the part after `last`, and changes the same way. */
+    pub(file) static fn follows(last : LayoutChange, next : LayoutChange) : bool {
+        return next.resource == last.resource + 2 && next.from == last.from && next.to == last.to
+            && next.discards == last.discards;
+    }
+
+    /** Take `place` into the last record, if it is the next level of the same layer. */
+    pub(file) fn extend(mut self, place : ViewSpec) : bool {
+        let last : i64 = self.count - 1;
+        let range : VkImageSubresourceRange = self.records[last].subresourceRange;
+        if (self.records[last].image != place.image || range.baseArrayLayer != place.layer
+            || range.baseMipLevel + range.levelCount != place.mip) {
+            return false;
+        }
+        self.records[last].subresourceRange.levelCount = range.levelCount + 1;
+        return true;
+    }
+
+    /** A record for `change`, of `place`. */
+    pub(file) fn add(mut self, change : LayoutChange, place : ViewSpec, b : Barrier) : void {
+        if (self.count == self.records.length) {
+            self.records = longerArray<VkImageMemoryBarrier>(self.records, self.count);
+        }
+        var one : VkImageMemoryBarrier = VkInit::imageMemoryBarrier();
+        one.srcAccessMask = GpuLanes::writes(b.from);
+        one.dstAccessMask = GpuLanes::accesses(b.to);
+        one.oldLayout = change.from;
+        if (change.discards) {
+            one.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        }
+        one.newLayout = change.to;
+        one.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        one.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        one.image = place.image;
+        one.subresourceRange = VkImageSubresourceRange {
+            aspectMask: place.aspect,
+            baseMipLevel: place.mip,
+            levelCount: 1,
+            baseArrayLayer: place.layer,
+            layerCount: 1,
+        };
+        self.records[self.count] = one;
+        self.count += 1;
+    }
+}

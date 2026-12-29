@@ -1,0 +1,35 @@
+// image_part — one level of one layer of an image, which is what copies work on.
+
+use crate::gpu::device::gpu_handles::ImageHandle;
+
+/** A level of a layer of an image; the whole depth of a volume. */
+pub struct ImagePart {
+    pub image : ImageHandle = ImageHandle { index: -1, gen: 0 };
+    pub mip   : i32 = 0;
+    pub layer : i32 = 0;
+
+    /** The first level of the first layer of `image`. */
+    pub static fn first(image : ImageHandle) : ImagePart {
+        return ImagePart { image: image, mip: 0, layer: 0 };
+    }
+
+    /** Whether `other` is the same part. */
+    pub fn same(self, other : ImagePart) : bool {
+        return self.image.index == other.image.index && self.image.gen == other.image.gen
+            && self.mip == other.mip
+            && self.layer == other.layer;
+    }
+
+    /** The part that is of no image. */
+    pub static fn none() : ImagePart {
+        return ImagePart::first(ImageHandle::none());
+    }
+}
+
+/** What a texel is cleared to; channels the format lacks are ignored. */
+pub struct ImageColor {
+    pub r : f64 = 0.0;
+    pub g : f64 = 0.0;
+    pub b : f64 = 0.0;
+    pub a : f64 = 1.0;
+}

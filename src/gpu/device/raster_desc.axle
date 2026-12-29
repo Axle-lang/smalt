@@ -1,0 +1,152 @@
+// raster_desc — what a raster is made from: the fixed state of a draw, and its shaders.
+
+use crate::gpu::device::gpu_desc::{Access, KernelConstant};
+use crate::gpu::device::image_desc::Compare;
+use crate::gpu::device::image_format::ImageFormat;
+
+/** An entry point of a SPIR-V module. */
+pub struct ShaderCode {
+    /** The SPIR-V words, and their size in bytes. */
+    pub code  : i32[];
+    pub bytes : i64;
+
+    /** The entry point. */
+    pub entry : string = "main";
+}
+
+/** What a vertex shader's input is in memory. */
+pub enum VertexFormat as i8 {
+    /** 32-bit floats. */
+    Float = 0,
+    Float2 = 1,
+    Float3 = 2,
+    Float4 = 3,
+
+    /** 16-bit floats. */
+    Half2 = 4,
+    Half4 = 5,
+
+    /** 32-bit whole numbers. */
+    Int = 6,
+    Uint = 7,
+    Uint2 = 8,
+    Uint4 = 9,
+
+    /** Four bytes, read as 0 to 1, as -1 to 1, or as whole numbers. */
+    Unit4 = 10,
+    Signed4 = 11,
+    Byte4 = 12,
+}
+
+/** A buffer that vertex shader inputs are read from, one record after the other. */
+pub struct VertexStream {
+    /** Bytes from one record to the next, a multiple of 4; 0 for no stream at all. */
+    pub stride : i32;
+
+    /** Go to the next record with each instance, rather than with each vertex. */
+    pub instanced : bool = false;
+}
+
+/** One input of a vertex shader. */
+pub struct VertexField {
+    /** The input's `location`. */
+    pub location : i32;
+
+    /** The stream it is read from, by its place in `RasterDesc.streams`. */
+    pub stream : i32 = 0;
+
+    /** Where it is in a record: a multiple of 4. */
+    pub at : i32 = 0;
+
+    pub format : VertexFormat;
+}
+
+/** What vertices make. */
+pub enum Topology as i8 {
+    Triangles = 0,
+
+    /** Each vertex makes a triangle with the two before it. */
+    TriangleStrip = 1,
+    Lines = 2,
+
+    /** Squares of `gl_PointSize` texels, which the vertex shader has to set. */
+    Points = 3,
+}
+
+/** The triangles left out. The front is the side whose corners turn counter-clockwise. */
+pub enum Cull as i8 {
+    Nothing = 0,
+    Back = 1,
+    Front = 2,
+}
+
+/** How a drawn colour goes over the one that is there. */
+pub enum Blend as i8 {
+    /** In its place. */
+    Replace = 0,
+
+    /** By its alpha. */
+    Over = 1,
+
+    /** By its alpha, which its colour is multiplied by already. */
+    Premultiplied = 2,
+
+    /** Added to it. */
+    Add = 3,
+}
+
+/** What is done with depth. */
+pub struct DepthTest {
+    /** Whether there is a depth at all: the target has one, or it has not. */
+    pub on : bool = false;
+
+    /** The format of the target's. */
+    pub format : ImageFormat = ImageFormat::Depth32;
+
+    /** What a depth has to be, compared with the one there, to be drawn. */
+    pub compare : Compare = Compare::Less;
+
+    /** Whether it is then written. */
+    pub writes : bool = true;
+
+    /** Added to each depth, in the smallest steps of the format, and by the slope: for shadows. */
+    pub bias      : f64 = 0.0;
+    pub slopeBias : f64 = 0.0;
+}
+
+/** Everything about a draw that does not change from one to the next. */
+pub struct RasterDesc {
+    pub vertex : ShaderCode;
+
+    /** Left out (0 bytes), only depth is drawn. */
+    pub fragment : ShaderCode = ShaderCode { code: [0], bytes: 0 };
+
+    /** Where the vertex shader's inputs come from. Left out, it has none. */
+    pub streams : VertexStream[] = [VertexStream { stride: 0 }];
+    pub fields  : VertexField[] = [VertexField { location: 0, format: VertexFormat::Float }];
+
+    /**
+     * What the shaders do with each buffer and image: entry `i` is `set = 0, binding = i`.
+     * Shaders that draw only read: `Access::Read` for buffers, `Access::Sampled` for images.
+     */
+    pub access : Access[];
+
+    /** Bytes of push constants they read. */
+    pub pushBytes : i32 = 0;
+
+    /** The specialization constants to set, in both shaders. */
+    pub constants : KernelConstant[] = [KernelConstant { id: -1, bits: 0 }];
+
+    /** The format of each colour drawn into, by `location`; at most 4. */
+    pub colors : ImageFormat[];
+
+    /** How each goes over what is there. */
+    pub blend : Blend = Blend::Replace;
+
+    pub depth    : DepthTest = DepthTest { on: false };
+    pub cull     : Cull = Cull::Nothing;
+    pub topology : Topology = Topology::Triangles;
+
+    /** Samples a texel of the target. */
+    pub samples : i32 = 1;
+}

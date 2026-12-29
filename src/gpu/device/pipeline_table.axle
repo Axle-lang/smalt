@@ -1,0 +1,183 @@
+// pipeline_table — pipelines by number, with what using one asks about it.
+//
+// Kernels and rasters are made differently and used alike: bind the pipeline, give it its
+// bindings and its push constants. This is the part they share.
+
+use crate::gpu::device::binding_layouts::BindingLayouts;
+use crate::gpu::device::bound::BoundShape;
+use crate::gpu::device::gpu_desc::Access;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::handle::HandleTable;
+use crate::kernel::growing::longerArray;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_types::{VkInit, VkPipelineLayoutCreateInfo, VkPushConstantRange};
+
+/** A pipeline and what is known of it. All zero bits for one that is not there. */
+pub(crate) struct PipelineEntry {
+    /** Its `VkPipeline` and `VkPipelineLayout`. */
+    pub pipeline : i64 = 0;
+    pub layout   : i64 = 0;
+
+    /** How many bytes of push constants it reads. */
+    pub pushBytes : i32 = 0;
+
+    /** What it is given, and bit `i` for each binding it writes. */
+    pub shape  : BoundShape;
+    pub writes : i32 = 0;
+
+    /**
+     * The entry of a pipeline still to be compiled: one whose `stages` (`VkShaderStageFlags`) do
+     * `access` with their bindings and read `pushBytes` bytes of push constants.
+     */
+    pub(crate) static fn begin(
+        ctx : VkContext,
+        mut sets : BindingLayouts,
+        access : Access[],
+        pushBytes : i32,
+        stages : i32
+    ) : PipelineEntry ! GpuError {
+        let shape : BoundShape = BoundShape::wanted(access);
+        let set : i64 = sets.layoutFor(ctx, shape);
+        return PipelineEntry {
+            pipeline: 0,
+            layout: PipelineEntry::makeLayout(ctx, set, pushBytes, stages),
+            pushBytes: pushBytes,
+            shape: shape,
+            writes: PipelineEntry::writesOf(access),
+        };
+    }
+
+    /** Bit `i` for each binding `i` that `access` says is written. */
+    pub(file) static fn writesOf(access : Access[]) : i32 {
+        var writes : i32 = 0;
+        for (i of 0..access.length) {
+            if (PipelineEntry::isWrite(access[i])) {
+                writes = writes | (1 << (i as i32));
+            }
+        }
+        return writes;
+    }
+
+    /** Whether `access` writes. */
+    pub(crate) static fn isWrite(access : Access) : bool {
+        return match access {
+            Access::Read | Access::Sampled | Access::ImageRead => false,
+            _ => true,
+        };
+    }
+
+    /** A pipeline layout: set 0 as `setLayout` says, and `pushBytes` of push constants. */
+    pub(file) static fn makeLayout(
+        ctx : VkContext,
+        setLayout : i64,
+        pushBytes : i32,
+        stages : i32
+    ) : i64 ! GpuError {
+        var sets : i64[] = new i64[1];
+        sets[0] = setLayout;
+        var ranges : VkPushConstantRange[] = new VkPushConstantRange[1];
+        ranges[0] = VkPushConstantRange { stageFlags: stages, offset: 0, size: pushBytes };
+        var info : VkPipelineLayoutCreateInfo = VkInit::pipelineLayoutCreateInfo();
+        info.setLayoutCount = 1;
+        info.pSetLayouts = VkAddr::handles(sets);
+        if (pushBytes > 0) {
+            info.pushConstantRangeCount = 1;
+            info.pPushConstantRanges = VkAddr::pushConstantRange(ranges);
+        }
+        let r : i32 = ctx.table.createPipelineLayout(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "making a pipeline's layout");
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** Whether it writes what is at `binding`. */
+    pub(crate) fn writesAt(self, binding : i32) : bool {
+        return ((self.writes >>> binding) & 1) != 0;
+    }
+}
+
+/** The pipelines of one kind. */
+pub(crate) class PipelineTable {
+    max     : i32;
+    table   : HandleTable;
+    entries : PipelineEntry[];
+
+    /** None, and never more than `max`; the generations start at `seed`. */
+    constructor(max : i32, seed : i32) {
+        self.max = max;
+        self.table = new HandleTable(max, seed);
+        self.entries = new PipelineEntry[0];
+    }
+
+    /** Raise the error of a full table, met in making a `what`. */
+    pub(crate) fn checkRoom(self, what : string) : void ! GpuError {
+        if (self.table.live() >= self.max) {
+            throw GpuError(GpuFault::OutOfMemory, "${what}: the device has as many as it can");
+        }
+    }
+
+    /** Keep `entry`, for which there is room; its index. */
+    pub(crate) fn keep(mut self, entry : PipelineEntry) : i32 {
+        let index : i32 = self.table.acquire(0);
+        if (index as i64 >= self.entries.length) {
+            self.entries = longerArray<PipelineEntry>(self.entries, index as i64);
+        }
+        self.entries[index as i64] = entry;
+        return index;
+    }
+
+    /** The generation of the pipeline at `index`. */
+    pub(crate) fn generation(self, index : i32) : i32 {
+        return self.table.generation(index);
+    }
+
+    /** Whether there is a pipeline at `index`, of generation `gen`. */
+    pub(crate) fn holds(self, index : i32, gen : i32) : bool {
+        return self.table.holds(index, gen);
+    }
+
+    /** The one at `index`, which must be held. */
+    pub(crate) fn at(self, index : i32) : PipelineEntry {
+        return self.entries[index as i64];
+    }
+
+    /** Let one go; it is destroyed when the submissions before `serial` are over. */
+    pub(crate) fn release(
+        mut self,
+        ctx : VkContext,
+        mut grave : VkGraveyard,
+        index : i32,
+        gen : i32,
+        serial : i64
+    ) : void {
+        if (self.table.release(index, gen) == -1) {
+            return;
+        }
+        grave.buryPipeline(self.entries[index as i64].pipeline, serial);
+        self.entries[index as i64].pipeline = 0;
+        // Only recording reads a layout, and nothing is being recorded.
+        self.dropLayout(ctx, index as i64);
+    }
+
+    /** Destroy entry `i`'s layout if it has one. */
+    pub(file) fn dropLayout(mut self, ctx : VkContext, i : i64) : void {
+        if (self.entries[i].layout != 0) {
+            ctx.table.destroyPipelineLayout(ctx.device, self.entries[i].layout);
+            self.entries[i].layout = 0;
+        }
+    }
+
+    /** Destroy them all: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext) : void {
+        for (i of 0..self.entries.length) {
+            if (self.entries[i].pipeline != 0) {
+                ctx.table.destroyPipeline(ctx.device, self.entries[i].pipeline);
+                self.entries[i].pipeline = 0;
+            }
+            self.dropLayout(ctx, i);
+        }
+    }
+}

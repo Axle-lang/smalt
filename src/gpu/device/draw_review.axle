@@ -1,0 +1,155 @@
+// draw_review — can this draw be made into this target?
+
+use crate::gpu::device::bound::Bound;
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::draw_desc::{DrawArea, DrawDesc};
+use crate::gpu::device::image_desc::ImageDesc;
+use crate::gpu::device::input_review::InputReview;
+use crate::gpu::device::pipeline_table::PipelineEntry;
+use crate::gpu::device::target_desc::{ColorTarget, TargetDesc};
+use crate::gpu::device::target_review::OpenTarget;
+
+/** Looks draws over. */
+pub(crate) class DrawReview {
+    /** What is wrong with `draw`, with `pushed` bytes of constants, into `target`; or "". */
+    pub(crate) static fn problem(
+        draw : DrawDesc,
+        pushed : i32,
+        target : OpenTarget,
+        objects : DeviceObjects
+    ) : string {
+        if (!objects.rasters.holds(draw.raster)) {
+            return "the raster was released, or never was";
+        }
+        if (objects.rasters.factsOf(draw.raster).look != target.look) {
+            return "the raster is for other formats or samples than the target's";
+        }
+        let entry : PipelineEntry = objects.rasters.at(draw.raster);
+        let input : string = InputReview::problem(entry, draw.bindings, pushed, objects);
+        if (input.byteLength != 0) {
+            return input;
+        }
+        let buffers : string = DrawReview::buffers(draw, objects);
+        if (buffers.byteLength != 0) {
+            return buffers;
+        }
+        let size : ImageDesc = objects.images.descOf(target.desc.anyPart().image);
+        let area : string = DrawReview::area(draw.area, size, target.desc);
+        if (area.byteLength != 0) {
+            return area;
+        }
+        return DrawReview::readsTarget(draw, target.desc, objects);
+    }
+
+    /** The numbers of `draw`, and the buffers they reach into. */
+    pub(file) static fn buffers(draw : DrawDesc, objects : DeviceObjects) : string {
+        let numbers : string = DrawReview::numbers(draw);
+        if (numbers.byteLength != 0) {
+            return numbers;
+        }
+        let vertices : string = DrawReview::vertices(draw, objects);
+        if (vertices.byteLength != 0) {
+            return vertices;
+        }
+        let indices : string = DrawReview::indices(draw, objects);
+        if (indices.byteLength != 0) {
+            return indices;
+        }
+        return DrawReview::counts(draw, objects);
+    }
+
+    /** The numbers of vertices and instances. */
+    pub(file) static fn numbers(draw : DrawDesc) : string {
+        if (draw.count < 0 || draw.first < 0 || draw.instances < 0 || draw.firstInstance < 0
+            || draw.draws < 0) {
+            return "a number below zero";
+        }
+        return "";
+    }
+
+    /** A buffer behind each stream; not whether it is long enough, which indices decide. */
+    pub(file) static fn vertices(draw : DrawDesc, objects : DeviceObjects) : string {
+        for (i of 0..objects.rasters.factsOf(draw.raster).streams) {
+            let at : i64 = draw.vertices.at(i).at;
+            let gone : string = objects.buffers.rangeProblem(draw.vertices.at(i).buffer, at, 4);
+            if (gone.byteLength != 0) {
+                return "stream ${i}: ${gone}";
+            }
+            if (at % 4 != 0) {
+                return "stream ${i} does not start at a multiple of 4";
+            }
+        }
+        return "";
+    }
+
+    /** The indices, all of them where their number is known. */
+    pub(file) static fn indices(draw : DrawDesc, objects : DeviceObjects) : string {
+        if (draw.indices.isNone()) {
+            return "";
+        }
+        let size : i64 = draw.indexBytes();
+        if (draw.indices.at % size != 0) {
+            return "the indices do not start at a multiple of their size";
+        }
+        var bytes : i64 = 0;
+        if (draw.counts.isNone()) {
+            bytes = ((draw.first as i64) + (draw.count as i64)) * size;
+        }
+        return objects.buffers.rangeProblem(draw.indices.buffer, draw.indices.at, bytes);
+    }
+
+    /** The records the GPU reads the numbers from. */
+    pub(file) static fn counts(draw : DrawDesc, objects : DeviceObjects) : string {
+        if (draw.counts.isNone()) {
+            return "";
+        }
+        if (draw.counts.at % 4 != 0) {
+            return "the counts do not start at a multiple of 4";
+        }
+        let bytes : i64 = (draw.draws as i64) * draw.recordBytes();
+        return objects.buffers.rangeProblem(draw.counts.buffer, draw.counts.at, bytes);
+    }
+
+    /** Whether `area` is inside the target, whose images are of `desc`. */
+    pub(file) static fn area(area : DrawArea, desc : ImageDesc, target : TargetDesc) : string {
+        let mip : i32 = target.anyPart().mip;
+        if ((area.width == 0) != (area.height == 0)) {
+            return "the area has no width, or no height";
+        }
+        if (area.x < 0 || area.y < 0 || area.width < 0 || area.height < 0
+            || area.width > desc.widthAt(mip) - area.x
+            || area.height > desc.heightAt(mip) - area.y) {
+            return "the area is not inside the target";
+        }
+        if (area.width == 0 && (area.x != 0 || area.y != 0)) {
+            return "an area that is all of the target starts at 0, 0";
+        }
+        return "";
+    }
+
+    /** Whether the shaders are given an image that is being drawn into. */
+    pub(file) static fn readsTarget(
+        draw : DrawDesc,
+        target : TargetDesc,
+        objects : DeviceObjects
+    ) : string {
+        for (i of 0..objects.rasters.at(draw.raster).shape.count()) {
+            if (DrawReview::isDrawn(objects.bindings.at(draw.bindings, i), target)) {
+                return "binding ${i} is an image that is being drawn into";
+            }
+        }
+        return "";
+    }
+
+    /** Whether `bound` and `target` share a level of an image. */
+    pub(file) static fn isDrawn(bound : Bound, target : TargetDesc) : bool {
+        for (i of 0..target.colorCount()) {
+            let color : ColorTarget = target.colorAt(i);
+            if (bound.touches(color.part.image, color.part.mip)
+                || bound.touches(color.resolve.image, color.resolve.mip)) {
+                return true;
+            }
+        }
+        return bound.touches(target.depth.part.image, target.depth.part.mip);
+    }
+}

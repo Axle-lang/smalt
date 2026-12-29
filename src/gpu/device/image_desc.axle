@@ -1,0 +1,102 @@
+// image_desc — what an image and a sampler are made from.
+
+use crate::gpu::device::image_format::{ImageFormat, ImageFormats};
+
+/** How the texels of an image are laid out in space. */
+pub enum ImageShape as i8 {
+    /** `width` by `height`, `layers` times. */
+    Flat = 0,
+
+    /** `width` by `height` by `depth`. */
+    Volume = 1,
+
+    /** Six square layers seen as the faces of a cube: +X, -X, +Y, -Y, +Z, -Z. */
+    Cube = 2,
+}
+
+/** An image. Any can be sampled, and copied from and to; the rest is asked for. */
+pub struct ImageDesc {
+    pub format : ImageFormat;
+    pub width  : i32;
+    pub height : i32;
+
+    pub shape : ImageShape = ImageShape::Flat;
+
+    /** Texels along the third axis of a `Volume`; 1 for the others. */
+    pub depth : i32 = 1;
+
+    /** Images of the same size, one behind the other; 6 for a `Cube`. */
+    pub layers : i32 = 1;
+
+    /** Levels, each half the size of the one before; at most what `fullMips` says. */
+    pub mips : i32 = 1;
+
+    /** Samples a texel: 1, or for a target 2, 4 or 8. */
+    pub samples : i32 = 1;
+
+    /** Whether kernels read and write its texels in place. */
+    pub storage : bool = false;
+
+    /** Whether it can be drawn into. */
+    pub target : bool = false;
+
+    /** Texels along each axis of level `mip`. */
+    pub fn widthAt(self, mip : i32) : i32 {
+        return (self.width >> mip).max(1);
+    }
+
+    /** `widthAt`, for the height. */
+    pub fn heightAt(self, mip : i32) : i32 {
+        return (self.height >> mip).max(1);
+    }
+
+    /** `widthAt`, for the depth. */
+    pub fn depthAt(self, mip : i32) : i32 {
+        return (self.depth >> mip).max(1);
+    }
+
+    /** Bytes of one layer of level `mip` in a buffer, its rows one after the other. */
+    pub fn bytesAt(self, mip : i32) : i64 {
+        return (self.widthAt(mip) as i64) * (self.heightAt(mip) as i64) * (self.depthAt(mip) as i64)
+            * (ImageFormats::texelBytes(self.format) as i64);
+    }
+
+    /** The levels there are down to a single texel. */
+    pub fn fullMips(self) : i32 {
+        var longest : i32 = self.width.max(self.height).max(self.depth);
+        var mips : i32 = 1;
+        while (longest > 1) {
+            longest = longest >> 1;
+            mips += 1;
+        }
+        return mips;
+    }
+}
+
+/** How two depths, or a depth and a reference, are compared: the new one first. */
+pub enum Compare as i8 {
+    Never = 0,
+    Less = 1,
+    Equal = 2,
+    LessEqual = 3,
+    Greater = 4,
+    NotEqual = 5,
+    GreaterEqual = 6,
+    Always = 7,
+}
+
+/** How an image is read between its texels. */
+pub struct SamplingDesc {
+    /** The nearest texel and level, rather than a mix of those around. Whole numbers need it. */
+    pub nearest : bool = false;
+
+    /** Start over past the edge, rather than keep the last texel. */
+    pub repeat : bool = false;
+
+    /** Taps along the direction a surface recedes in, 1 to 16; 1 where the GPU has no more. */
+    pub anisotropy : i32 = 1;
+
+    /** Answer how a depth compares with a reference (`sampler2DShadow`), by `compare`. */
+    pub shadow  : bool = false;
+    pub compare : Compare = Compare::LessEqual;
+}

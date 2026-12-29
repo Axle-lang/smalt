@@ -11,13 +11,19 @@ use crate::sys::vk::vk_out::{
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_COUNT,
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_INVOCATIONS,
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_SIZE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_ARRAY_LAYERS,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION2D,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION3D,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION_CUBE,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_SAMPLED_IMAGES,
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_BUFFERS,
+    VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_IMAGES,
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PUSH_CONSTANTS_SIZE,
     VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_STORAGE_BUFFER_RANGE,
     VKO_PHYSICAL_DEVICE_PROPERTIES_PIPELINE_CACHE_UUID, VKO_PHYSICAL_DEVICE_PROPERTIES_VENDOR_ID
 };
 
-/** Buffers one binding can hold, whatever the GPU allows. */
+/** Things one binding can hold, whatever the GPU allows. */
 pub(crate) const BINDINGS_MAX : i32 = 16;
 
 /** Bytes in a device's name, its NUL included. */
@@ -30,6 +36,18 @@ pub struct GpuLimits {
 
     /** Buffers a kernel can have; at least 4, at most 16. */
     pub buffers : i32 = 0;
+
+    /** Sampled images, and stored ones, a kernel can have: at least 16 and 4, at most 16. */
+    pub sampledImages : i32 = 0;
+    pub storedImages  : i32 = 0;
+
+    /** Texels along a side of a flat image, of a cube and of a volume. */
+    pub imageSide  : i32 = 0;
+    pub cubeSide   : i32 = 0;
+    pub volumeSide : i32 = 0;
+
+    /** Layers of an image. */
+    pub imageLayers : i32 = 0;
 
     /** Bytes of push constants; at least 128, at most 256. */
     pub pushBytes : i32 = 0;
@@ -61,6 +79,30 @@ pub struct GpuLimits {
                 props,
                 VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_BUFFERS
             ).min(BINDINGS_MAX),
+            sampledImages: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_SAMPLED_IMAGES
+            ).min(BINDINGS_MAX),
+            storedImages: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_IMAGES
+            ).min(BINDINGS_MAX),
+            imageSide: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION2D
+            ),
+            cubeSide: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION_CUBE
+            ),
+            volumeSide: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION3D
+            ),
+            imageLayers: GpuLimits::count(
+                props,
+                VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_ARRAY_LAYERS
+            ),
             pushBytes: GpuLimits::count(
                 props,
                 VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PUSH_CONSTANTS_SIZE
@@ -80,6 +122,23 @@ pub struct GpuLimits {
                 VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_WORK_GROUP_INVOCATIONS
             ),
         };
+    }
+
+    /** Why a kernel cannot have that many of each kind, or "". */
+    pub(crate) fn countProblem(self, buffers : i32, sampled : i32, stored : i32) : string {
+        if (buffers > self.buffers) {
+            return "more than the ${self.buffers} buffers the GPU takes";
+        }
+        if (sampled > self.sampledImages) {
+            return "more than the ${self.sampledImages} sampled images the GPU takes";
+        }
+        if (stored > self.storedImages) {
+            return "more than the ${self.storedImages} stored images the GPU takes";
+        }
+        if (buffers + sampled + stored > BINDINGS_MAX) {
+            return "more than the ${BINDINGS_MAX} bindings there can be";
+        }
+        return "";
     }
 
     /** The unsigned 32-bit limit at `at`, as an `i32`: some drivers say 2^32 - 1. */

@@ -35,7 +35,7 @@ pub(crate) class Refusals {
     }
 
     /** Submit `batch`, which has to be refused as invalid. */
-    static fn refused(mut gpu : GpuDevice, batch : GpuBatch, what : string) : i32 {
+    pub(crate) static fn refused(mut gpu : GpuDevice, batch : GpuBatch, what : string) : i32 {
         try {
             gpu.submit(batch);
         } catch e : GpuError {

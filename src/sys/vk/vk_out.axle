@@ -193,6 +193,18 @@ pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_STORAGE_BUFFER_RANGE 
 /** `offsetof(VkPhysicalDeviceProperties, limits.maxPerStageDescriptorStorageBuffers)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_BUFFERS : i64 = 372;
 
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxImageDimension3D)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION3D : i64 = 304;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxImageDimensionCube)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_IMAGE_DIMENSION_CUBE : i64 = 308;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxPerStageDescriptorSampledImages)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_SAMPLED_IMAGES : i64 = 376;
+
+/** `offsetof(VkPhysicalDeviceProperties, limits.maxPerStageDescriptorStorageImages)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_PER_STAGE_DESCRIPTOR_STORAGE_IMAGES : i64 = 380;
+
 /** `offsetof(VkPhysicalDeviceProperties, limits.maxComputeSharedMemorySize)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_MAX_COMPUTE_SHARED_MEMORY_SIZE : i64 = 512;
 
@@ -210,6 +222,9 @@ pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_COMPUTE_AND_GRA
 
 /** `offsetof(VkPhysicalDeviceProperties, limits.timestampPeriod)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_PROPERTIES_LIMITS_TIMESTAMP_PERIOD : i64 = 720;
+
+/** `offsetof(VkPhysicalDeviceFeatures, shaderStorageImageExtendedFormats)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_SHADER_STORAGE_IMAGE_EXTENDED_FORMATS : i64 = 116;
 
 /** `offsetof(VkPhysicalDeviceFeatures, shaderFloat64)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_SHADER_FLOAT64 : i64 = 156;

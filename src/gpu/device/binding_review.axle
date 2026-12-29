@@ -1,0 +1,101 @@
+// binding_review — can this list be given to a kernel?
+//
+// The counterpart of `batch_review` for `GpuDevice::bind`.
+
+use crate::gpu::device::bound::{ALL_MIPS, Bound, BoundKind};
+use crate::gpu::device::device_objects::DeviceObjects;
+use crate::gpu::device::gpu_limits::GpuLimits;
+use crate::gpu::device::image_desc::ImageDesc;
+
+/** Looks over what is to be bound. */
+pub(crate) class BindingReview {
+    /** Why `list` cannot be bound on a GPU with `limits`, or "". */
+    pub(crate) static fn problem(
+        objects : DeviceObjects,
+        list : Bound[],
+        limits : GpuLimits
+    ) : string {
+        let crowd : string = limits.countProblem(
+            BindingReview::countOf(list, BoundKind::Buffer),
+            BindingReview::countOf(list, BoundKind::Sampled),
+            BindingReview::countOf(list, BoundKind::Stored)
+        );
+        if (crowd.byteLength != 0) {
+            return crowd;
+        }
+        for (i of 0..list.length) {
+            let found : string = BindingReview::look(objects, list[i], limits);
+            if (found.byteLength != 0) {
+                return "binding ${i}: ${found}";
+            }
+            if (BindingReview::twoLayouts(list, i)) {
+                return "binding ${i}: a level is both sampled and stored (Bound.sampledAt)";
+            }
+        }
+        return "";
+    }
+
+    /** Whether binding `i` needs a level in another layout than one before it does. */
+    pub(file) static fn twoLayouts(list : Bound[], i : i64) : bool {
+        for (k of 0..i) {
+            if (list[k].kind != list[i].kind && list[k].touches(list[i].image, list[i].mip)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** How many of `list` are of `kind`. */
+    pub(file) static fn countOf(list : Bound[], kind : BoundKind) : i32 {
+        var n : i32 = 0;
+        for (i of 0..list.length) {
+            if (list[i].kind == kind) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    /** What is wrong with `one`, or "". */
+    pub(file) static fn look(objects : DeviceObjects, one : Bound, limits : GpuLimits) : string {
+        let gone : string = BindingReview::released(objects, one);
+        if (gone.byteLength != 0) {
+            return gone;
+        }
+        if (one.kind == BoundKind::Buffer) {
+            if (objects.buffers.at(one.buffer).size > limits.bufferBytes) {
+                return "the buffer is larger than a kernel can be given (GpuLimits.bufferBytes)";
+            }
+            return "";
+        }
+        let desc : ImageDesc = objects.images.descOf(one.image);
+        if (one.mip != ALL_MIPS && (one.mip < 0 || one.mip >= desc.mips)) {
+            return "the image has no level ${one.mip}";
+        }
+        if (one.kind == BoundKind::Stored && !desc.storage) {
+            return "the image was not made with ImageDesc.storage";
+        }
+        if (one.kind == BoundKind::Sampled && objects.samplers.mixes(one.sampler)
+            && !objects.images.canMix(one.image)) {
+            return "the GPU does not mix texels of this format (SamplingDesc.nearest)";
+        }
+        return "";
+    }
+
+    /** What of `one` was released, or "". */
+    pub(crate) static fn released(objects : DeviceObjects, one : Bound) : string {
+        if (one.kind == BoundKind::Buffer) {
+            if (!objects.buffers.holds(one.buffer)) {
+                return "the buffer was released, or never was";
+            }
+            return "";
+        }
+        if (!objects.images.holds(one.image)) {
+            return "the image was released, or never was";
+        }
+        if (one.kind == BoundKind::Sampled && !objects.samplers.holds(one.sampler)) {
+            return "the sampler was released, or never was";
+        }
+        return "";
+    }
+}

@@ -1,0 +1,96 @@
+// set_writer — a descriptor set, pointed at buffers and images.
+
+use crate::gpu::device::binding_layouts::BindingLayouts;
+use crate::gpu::device::bound::{ALL_MIPS, Bound, BoundKind};
+use crate::gpu::device::device_buffers::DeviceBuffers;
+use crate::gpu::device::device_images::DeviceImages;
+use crate::gpu::device::device_samplers::DeviceSamplers;
+use crate::gpu::device::gpu_error::GpuError;
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_WHOLE_SIZE
+};
+use crate::sys::vk::vk_types::{
+    VkDescriptorBufferInfo, VkDescriptorImageInfo, VkInit, VkWriteDescriptorSet
+};
+
+/** Writes descriptor sets. */
+pub(crate) class SetWriter {
+    /** The layout an image is in while a kernel uses it as `kind`. */
+    pub(crate) static fn layoutOf(kind : BoundKind) : i32 {
+        if (kind == BoundKind::Stored) {
+            return VK_IMAGE_LAYOUT_GENERAL;
+        }
+        return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
+    /** Point `set` at `list`, which has been checked. */
+    pub(crate) static fn write(
+        ctx : VkContext,
+        buffers : DeviceBuffers,
+        mut images : DeviceImages,
+        samplers : DeviceSamplers,
+        set : i64,
+        list : Bound[]
+    ) : void ! GpuError {
+        // One record of each kind for every binding: the unused ones are never pointed at.
+        let whole : VkDescriptorBufferInfo[] = new VkDescriptorBufferInfo[list.length];
+        let seen : VkDescriptorImageInfo[] = new VkDescriptorImageInfo[list.length];
+        let writes : VkWriteDescriptorSet[] = new VkWriteDescriptorSet[list.length];
+        for (i of 0..list.length) {
+            let one : Bound = list[i];
+            if (one.kind == BoundKind::Buffer) {
+                whole[i] = SetWriter::bufferInfo(buffers, one);
+            } else {
+                seen[i] = SetWriter::imageInfo(ctx, mut images, samplers, one);
+            }
+            writes[i] = VkInit::writeDescriptorSet();
+            writes[i].dstSet = set;
+            writes[i].dstBinding = i as i32;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = BindingLayouts::typeOf(one.kind);
+            writes[i].pBufferInfo = VkAddr::descriptorBufferInfoAt(whole, i);
+            writes[i].pImageInfo = VkAddr::descriptorImageInfoAt(seen, i);
+        }
+        if (list.length > 0) {
+            let count : i32 = list.length as i32;
+            let all : ptr = VkAddr::writeDescriptorSet(writes);
+            ctx.table.updateDescriptorSets(ctx.device, count, all, 0, Raw::nil());
+        }
+    }
+
+    /** All of the buffer of `one`. */
+    pub(file) static fn bufferInfo(buffers : DeviceBuffers, one : Bound) : VkDescriptorBufferInfo {
+        return VkDescriptorBufferInfo {
+            buffer: buffers.at(one.buffer).buffer,
+            offset: 0,
+            range: VK_WHOLE_SIZE,
+        };
+    }
+
+    /** The view, sampler and layout of `one`, an image. */
+    pub(file) static fn imageInfo(
+        ctx : VkContext,
+        mut images : DeviceImages,
+        samplers : DeviceSamplers,
+        one : Bound
+    ) : VkDescriptorImageInfo ! GpuError {
+        var sampler : i64 = 0;
+        if (one.kind == BoundKind::Sampled) {
+            sampler = samplers.at(one.sampler);
+        }
+        var view : i64 = 0;
+        if (one.mip == ALL_MIPS) {
+            view = images.wholeView(ctx, one.image);
+        } else {
+            view = images.levelView(ctx, one.image, one.mip);
+        }
+        return VkDescriptorImageInfo {
+            sampler: sampler,
+            imageView: view,
+            imageLayout: SetWriter::layoutOf(one.kind),
+        };
+    }
+}

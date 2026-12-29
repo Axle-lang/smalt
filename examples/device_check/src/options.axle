@@ -50,7 +50,7 @@ pub(crate) class Options {
             version = GpuVersion::V1_0;
         }
         return GpuDesc {
-            appName: "compute_check",
+            appName: "device_check",
             index: Options::gpuIndex(),
             software: Options::has("--software-vulkan"),
             validation: Options::has("--validate"),

@@ -1,0 +1,110 @@
+// shader_stage — a SPIR-V module as one stage of a pipeline being made.
+//
+// It owns what the driver reads by address while it compiles: the entry point's name and the
+// constants. It has to live until the pipeline is made, and is destroyed right after.
+
+use crate::gpu::device::gpu_desc::KernelConstant;
+use crate::gpu::device::gpu_error::{GpuError, GpuFaults};
+use crate::gpu::device::vk_context::VkContext;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_compute_types::{
+    VkComputeInit, VkSpecializationInfo, VkSpecializationMapEntry
+};
+use crate::sys::vk::vk_types::{VkInit, VkPipelineShaderStageCreateInfo, VkShaderModuleCreateInfo};
+
+/** A stage, ready to be put in a pipeline. */
+pub(crate) class ShaderStage {
+    /** The `VkShaderStageFlagBits`, and the `VkShaderModule`. */
+    stage  : i32;
+    module : i64 = 0;
+
+    /** The entry point's name, NUL-terminated. */
+    name : i32[];
+
+    /** The constants' bits, where each one is among them, and the record that points at both. */
+    values  : i32[];
+    places  : VkSpecializationMapEntry[];
+    special : VkSpecializationInfo[];
+
+    /** Entry point `entry` of the `bytes` bytes of SPIR-V in `code`, as stage `stage`. */
+    constructor(
+        ctx : VkContext,
+        stage : i32,
+        code : i32[],
+        bytes : i64,
+        entry : string,
+        constants : KernelConstant[]
+    ) ! GpuError {
+        self.stage = stage;
+        self.name = ShaderStage::terminated(entry);
+        self.values = ShaderStage::valuesOf(constants);
+        self.places = ShaderStage::placesOf(constants);
+        self.special = new VkSpecializationInfo[1];
+        self.special[0] = VkComputeInit::specializationInfo();
+        self.special[0].mapEntryCount = self.places.length as i32;
+        self.special[0].pMapEntries = VkAddr::specializationMapEntry(self.places);
+        self.special[0].dataSize = self.values.length * 4;
+        self.special[0].pData = VkAddr::ints(self.values);
+        self.module = ShaderStage::load(ctx, code, bytes);
+    }
+
+    /** `text` as a C string. */
+    pub(file) static fn terminated(text : string) : i32[] {
+        // New words are zero, and there is at least one byte more than the text has.
+        let words : i32[] = new i32[text.byteLength / 4 + 1];
+        for (i of 0..text.byteLength) {
+            Mem::putByte(Mem::addressOf(words), i, text.byteAt(i));
+        }
+        return words;
+    }
+
+    /** The bits of `constants`, one after the other. */
+    pub(file) static fn valuesOf(constants : KernelConstant[]) : i32[] {
+        let values : i32[] = new i32[constants.length];
+        for (i of 0..constants.length) {
+            values[i] = constants[i].bits;
+        }
+        return values;
+    }
+
+    /** Where each of `constants` is among `valuesOf`. An id no shader has does nothing. */
+    pub(file) static fn placesOf(constants : KernelConstant[]) : VkSpecializationMapEntry[] {
+        let places : VkSpecializationMapEntry[] = new VkSpecializationMapEntry[constants.length];
+        for (i of 0..constants.length) {
+            places[i] = VkSpecializationMapEntry {
+                constantID: constants[i].id,
+                offset: (i * 4) as i32,
+                size: 4,
+            };
+        }
+        return places;
+    }
+
+    /** The `VkShaderModule` of `code`. */
+    pub(file) static fn load(ctx : VkContext, code : i32[], bytes : i64) : i64 ! GpuError {
+        var info : VkShaderModuleCreateInfo = VkInit::shaderModuleCreateInfo();
+        info.codeSize = bytes;
+        info.pCode = VkAddr::ints(code);
+        let r : i32 = ctx.table.createShaderModule(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "reading SPIR-V");
+        return Mem::qwordAt(ctx.scratch, 0);
+    }
+
+    /** The stage as Vulkan is told it. */
+    pub(crate) fn info(self) : VkPipelineShaderStageCreateInfo {
+        var info : VkPipelineShaderStageCreateInfo = VkInit::pipelineShaderStageCreateInfo();
+        info.stage = self.stage;
+        info.module_ = self.module;
+        info.pName = Raw::at(Mem::addressOf(self.name));
+        info.pSpecializationInfo = VkAddr::specializationInfo(self.special);
+        return info;
+    }
+
+    /** Destroy the module: the pipeline is made, or never will be. */
+    pub(crate) fn destroy(mut self, ctx : VkContext) : void {
+        ctx.table.destroyShaderModule(ctx.device, self.module);
+        self.module = 0;
+    }
+}

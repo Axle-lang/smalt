@@ -1,0 +1,203 @@
+// raster_review — can this GPU make this raster?
+//
+// The counterpart of `kernel_review` for `GpuDevice::raster`. That a fragment shader writes the
+// colours its description lists is not looked at.
+
+use crate::gpu::device::gpu_caps::Cap;
+use crate::gpu::device::gpu_desc::Access;
+use crate::gpu::device::gpu_error::{GpuError, GpuFault};
+use crate::gpu::device::gpu_survey::GpuInfo;
+use crate::gpu::device::image_format::{ImageFormat, ImageFormats};
+use crate::gpu::device::image_review::ImageReview;
+use crate::gpu::device::kernel_review::KernelReview;
+use crate::gpu::device::pass_builder::PASS_COLORS;
+use crate::gpu::device::pipeline_table::PipelineEntry;
+use crate::gpu::device::raster_desc::{Blend, RasterDesc, ShaderCode, VertexField};
+use crate::gpu::device::raster_state::RasterState;
+use crate::gpu::device::spirv_scan::{SPIRV_FRAGMENT, SPIRV_VERTEX, SpirvScan};
+use crate::gpu::device::vk_context::VkContext;
+use crate::sys::vk::vk_const::VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+
+/** Streams a draw can name (`VertexSpans`). */
+pub(crate) const STREAMS_MAX : i32 = 4;
+
+/** Vertex shader inputs, and bytes of a record: what every GPU takes. */
+const FIELDS_MAX : i64 = 16;
+const STRIDE_MAX : i32 = 2048;
+
+/** Looks a raster's description over. */
+pub(crate) class RasterReview {
+    /** Raise what is wrong with `desc` on the GPU `info`, opened with Vulkan `version`. */
+    pub(crate) static fn check(
+        ctx : VkContext,
+        desc : RasterDesc,
+        info : GpuInfo,
+        version : i32
+    ) : void ! GpuError {
+        if (!info.caps.has(Cap::Draw)) {
+            throw GpuError(GpuFault::Missing, "raster: the GPU lacks Draw");
+        }
+        let mistake : string = RasterReview::problem(ctx, desc, info, version);
+        if (mistake.byteLength != 0) {
+            throw GpuError(GpuFault::Invalid, "raster: ${mistake}");
+        }
+        RasterReview::checkCaps(desc.vertex, info);
+        if (desc.fragment.bytes > 0) {
+            RasterReview::checkCaps(desc.fragment, info);
+        }
+    }
+
+    /** Raise the capability `shader` uses and the device lacks. */
+    pub(file) static fn checkCaps(shader : ShaderCode, info : GpuInfo) : void ! GpuError {
+        let missing : string = SpirvScan::lacking(shader.code, shader.bytes, info.caps);
+        if (missing.byteLength != 0) {
+            throw GpuError(GpuFault::Missing, "raster: it uses ${missing}, which is not on");
+        }
+    }
+
+    /** What is wrong with it apart from the capabilities, or "". */
+    pub(file) static fn problem(
+        ctx : VkContext,
+        desc : RasterDesc,
+        info : GpuInfo,
+        version : i32
+    ) : string {
+        let found : string[] = [
+            RasterReview::shaders(desc, version),
+            RasterReview::reads(desc.access),
+            KernelReview::crowd(desc.access, info.limits),
+            KernelReview::pushes(desc.pushBytes, info.limits),
+            KernelReview::constants(desc.constants),
+            RasterReview::vertices(desc),
+            RasterReview::colors(ctx, desc),
+            RasterReview::depth(ctx, desc),
+            ImageReview::samplesProblem(ctx, desc.samples, desc.colors.length > 0, desc.depth.on),
+        ];
+        for (i of 0..found.length) {
+            if (found[i].byteLength != 0) {
+                return found[i];
+            }
+        }
+        return "";
+    }
+
+    /** Both shaders, the second of which may be left out. */
+    pub(file) static fn shaders(desc : RasterDesc, version : i32) : string {
+        let vertex : string = RasterReview::shader(desc.vertex, SPIRV_VERTEX, "vertex", version);
+        if (vertex.byteLength != 0 || desc.fragment.bytes == 0) {
+            return vertex;
+        }
+        return RasterReview::shader(desc.fragment, SPIRV_FRAGMENT, "fragment", version);
+    }
+
+    /** Whether `shader` has its entry point, of SPIR-V execution model `model`, said `stage`. */
+    pub(file) static fn shader(
+        shader : ShaderCode,
+        model : i32,
+        stage : string,
+        version : i32
+    ) : string {
+        let code : string = SpirvScan::problem(shader.code, shader.bytes, version);
+        if (code.byteLength != 0) {
+            return "${stage} shader: ${code}";
+        }
+        if (!SpirvScan::hasEntry(shader.code, shader.bytes, model, shader.entry)) {
+            let entry : string = shader.entry;
+            return "the module has no ${stage} entry point called ${entry}";
+        }
+        return "";
+    }
+
+    /**
+     * Whether everything is only read, and images through a sampler: all draws of a target then
+     * want an image in the same layout.
+     */
+    pub(file) static fn reads(access : Access[]) : string {
+        for (i of 0..access.length) {
+            if (access[i] != Access::Read && access[i] != Access::Sampled) {
+                return "binding ${i} is neither Read nor Sampled, and shaders that draw only read";
+            }
+        }
+        return "";
+    }
+
+    /** The streams and the fields. */
+    pub(file) static fn vertices(desc : RasterDesc) : string {
+        let streams : i32 = RasterState::streamCount(desc);
+        if (streams == 0) {
+            return "";
+        }
+        if (streams > STREAMS_MAX || desc.fields.length > FIELDS_MAX) {
+            return "more than ${STREAMS_MAX} streams, or ${FIELDS_MAX} fields";
+        }
+        for (i of 0..streams) {
+            let stride : i32 = desc.streams[i as i64].stride;
+            if (stride < 4 || stride % 4 != 0 || stride > STRIDE_MAX) {
+                return "the stride of stream ${i} is not a multiple of 4 from 4 to 2048";
+            }
+        }
+        for (i of 0..desc.fields.length) {
+            let field : string = RasterReview::field(desc, i);
+            if (field.byteLength != 0) {
+                return "field ${i}: ${field}";
+            }
+        }
+        return "";
+    }
+
+    /** Field `i`: inside its stream, at a location of its own. */
+    pub(file) static fn field(desc : RasterDesc, i : i64) : string {
+        let field : VertexField = desc.fields[i];
+        if (field.location < 0 || field.location as i64 >= FIELDS_MAX) {
+            return "its location is not from 0 to 15";
+        }
+        if (field.stream < 0 || field.stream as i64 >= desc.streams.length) {
+            return "there is no stream ${field.stream}";
+        }
+        let past : i32 = field.at + RasterState::bytesOf(field.format);
+        if (field.at < 0 || field.at % 4 != 0 || past > desc.streams[field.stream as i64].stride) {
+            return "it is not inside a record, at a multiple of 4";
+        }
+        for (k of 0..i) {
+            if (desc.fields[k].location == field.location) {
+                return "its location is taken";
+            }
+        }
+        return "";
+    }
+
+    /** The colours: formats the GPU draws into, and mixes when asked. */
+    pub(file) static fn colors(ctx : VkContext, desc : RasterDesc) : string {
+        if (desc.colors.length > PASS_COLORS as i64) {
+            return "more than ${PASS_COLORS} colours";
+        }
+        if (desc.colors.length == 0 && !desc.depth.on) {
+            return "it draws neither a colour nor a depth";
+        }
+        if (desc.colors.length > 0 && desc.fragment.bytes == 0) {
+            return "it has colours and no fragment shader to give them";
+        }
+        for (i of 0..desc.colors.length) {
+            let format : ImageFormat = desc.colors[i];
+            if (ImageFormats::isDepth(format) || !ImageReview::takes(ctx, format, false, true)) {
+                return "the GPU does not draw into colour ${i} (GpuDevice.takes)";
+            }
+            let does : i32 = ctx.formatFeatures(ImageFormats::vulkan(format));
+            if (desc.blend != Blend::Replace
+                && (does & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) == 0) {
+                return "the GPU does not blend into colour ${i}";
+            }
+        }
+        return "";
+    }
+
+    /** The depth's format. */
+    pub(file) static fn depth(ctx : VkContext, desc : RasterDesc) : string {
+        let format : ImageFormat = desc.depth.format;
+        if (desc.depth.on
+            && (!ImageFormats::isDepth(format) || !ImageReview::takes(ctx, format, false, true))) {
+            return "the GPU does not draw depth of this format (GpuDevice.takes)";
+        }
+        return "";
+    }
+}

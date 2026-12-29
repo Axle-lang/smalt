@@ -3,7 +3,7 @@
 // A driver may crash on a module that is not one, or on one that uses a feature the device
 // was not made with: Vulkan calls both the program's fault. The header and the list of
 // capabilities, which comes first in every module, are enough to refuse them in words; so is
-// a kernel's name that the module does not have.
+// an entry point that the module does not have.
 
 use crate::gpu::device::gpu_caps::{Cap, CapSet};
 use crate::sys::vk::vk_const::{VK_API_VERSION_1_1, VK_API_VERSION_1_2};
@@ -26,18 +26,22 @@ const SPIRV_CAP_SHADER : i32 = 1;
 const SPIRV_CAP_FLOAT64 : i32 = 10;
 const SPIRV_CAP_INT64 : i32 = 11;
 const SPIRV_CAP_INT16 : i32 = 22;
+const SPIRV_CAP_STORAGE_FORMATS : i32 = 49;
+const SPIRV_CAP_IMAGE_QUERY : i32 = 50;
 
 /** `DenormPreserve` to `RoundingModeRTZ`: what `SPV_KHR_float_controls` adds. */
 const SPIRV_CAP_FLOATS_FIRST : i32 = 4464;
 const SPIRV_CAP_FLOATS_LAST : i32 = 4468;
 
-/** `OpEntryPoint`, and the execution model of a kernel. */
+/** `OpEntryPoint`, and the execution models it names. */
 const SPIRV_OP_ENTRY_POINT : i32 = 15;
-const SPIRV_GL_COMPUTE : i32 = 5;
+pub(crate) const SPIRV_VERTEX : i32 = 0;
+pub(crate) const SPIRV_FRAGMENT : i32 = 4;
+pub(crate) const SPIRV_KERNEL : i32 = 5;
 
 /** Looks at a module's words. */
 pub(crate) class SpirvScan {
-    /** Why `code`, of `bytes` bytes, is not a module Vulkan `version` takes; "" when it looks like one. */
+    /** Why `code`, of `bytes` bytes, is no module for Vulkan `version`; "" when it looks right. */
     pub(crate) static fn problem(code : i32[], bytes : i64, version : i32) : string {
         if (bytes % 4 != 0 || bytes / 4 > code.length || bytes / 4 <= SPIRV_HEADER_WORDS) {
             return "the size is not that of a SPIR-V module, or is more than the words given";
@@ -62,8 +66,13 @@ pub(crate) class SpirvScan {
         return SPIRV_1_0;
     }
 
-    /** Whether the module has a kernel called `name`. */
-    pub(crate) static fn hasKernel(code : i32[], bytes : i64, name : string) : bool {
+    /** Whether the module has an entry point of execution model `model` called `name`. */
+    pub(crate) static fn hasEntry(
+        code : i32[],
+        bytes : i64,
+        model : i32,
+        name : string
+    ) : bool {
         let end : i64 = bytes / 4;
         var at : i64 = SPIRV_HEADER_WORDS;
         while (at < end) {
@@ -72,7 +81,7 @@ pub(crate) class SpirvScan {
                 return false;
             }
             if ((code[at] & 0xFFFF) == SPIRV_OP_ENTRY_POINT && words > 3
-                && code[at + 1] == SPIRV_GL_COMPUTE
+                && code[at + 1] == model
                 && SpirvScan::spells(code, at + 3, at + words, name)) {
                 return true;
             }
@@ -118,7 +127,8 @@ pub(crate) class SpirvScan {
      * "". One this layer knows nothing of is never on.
      */
     pub(file) static fn check(declared : i32, caps : CapSet) : string {
-        if (declared == SPIRV_CAP_MATRIX || declared == SPIRV_CAP_SHADER) {
+        if (declared == SPIRV_CAP_MATRIX || declared == SPIRV_CAP_SHADER
+            || declared == SPIRV_CAP_IMAGE_QUERY) {
             return "";
         }
         if (declared == SPIRV_CAP_FLOAT64) {
@@ -129,6 +139,9 @@ pub(crate) class SpirvScan {
         }
         if (declared == SPIRV_CAP_INT16) {
             return caps.lacking([Cap::Int16]);
+        }
+        if (declared == SPIRV_CAP_STORAGE_FORMATS) {
+            return caps.lacking([Cap::StorageFormats]);
         }
         if (declared >= SPIRV_CAP_FLOATS_FIRST && declared <= SPIRV_CAP_FLOATS_LAST) {
             return caps.lacking([Cap::FloatControls]);

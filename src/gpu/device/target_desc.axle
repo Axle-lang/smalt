@@ -1,0 +1,79 @@
+// target_desc — the images a run of draws goes into.
+
+use crate::gpu::device::image_part::{ImageColor, ImagePart};
+use crate::gpu::device::pass_builder::PASS_COLORS;
+
+/** What becomes of what a target held. The numbers are Vulkan's. */
+pub enum Load as i8 {
+    /** It is drawn over. */
+    Keep = 0,
+
+    /** It is cleared first. */
+    Clear = 1,
+
+    /** It may be lost: every texel is drawn. */
+    Discard = 2,
+}
+
+/** A colour that is drawn into. */
+pub struct ColorTarget {
+    pub part  : ImagePart;
+    pub load  : Load = Load::Clear;
+    pub clear : ImageColor = ImageColor { a: 1.0 };
+
+    /** For a target of several samples a texel: where their mean goes once all is drawn. */
+    pub resolve : ImagePart = ImagePart { mip: 0 };
+}
+
+/** The depth that is tested and drawn. Left out, there is none. */
+pub struct DepthTarget {
+    pub part  : ImagePart = ImagePart { mip: 0 };
+    pub load  : Load = Load::Clear;
+    pub clear : f64 = 1.0;
+}
+
+/**
+ * What `GpuBatch::beginTarget` draws into: images of one size, made with `ImageDesc.target`. The
+ * colours are the fragment shader's outputs at locations 0 to 3; those there are come first, and
+ * with none only depth is drawn.
+ */
+pub struct TargetDesc {
+    pub color  : ColorTarget = ColorTarget { part: ImagePart { mip: 0 } };
+    pub second : ColorTarget = ColorTarget { part: ImagePart { mip: 0 } };
+    pub third  : ColorTarget = ColorTarget { part: ImagePart { mip: 0 } };
+    pub fourth : ColorTarget = ColorTarget { part: ImagePart { mip: 0 } };
+    pub depth  : DepthTarget = DepthTarget { clear: 1.0 };
+
+    /** The colour at location `i`, from 0 to 3. */
+    pub(crate) fn colorAt(self, i : i32) : ColorTarget {
+        return match i {
+            0 => self.color,
+            1 => self.second,
+            2 => self.third,
+            _ => self.fourth,
+        };
+    }
+
+    /** How many colours there are: those before the first that is left out. */
+    pub(crate) fn colorCount(self) : i32 {
+        for (i of 0..PASS_COLORS) {
+            if (self.colorAt(i).part.image.isNone()) {
+                return i;
+            }
+        }
+        return PASS_COLORS;
+    }
+
+    /** Whether there is a depth. */
+    pub(crate) fn hasDepth(self) : bool {
+        return !self.depth.part.image.isNone();
+    }
+
+    /** A part of what is drawn into: the first colour, or the depth when there is none. */
+    pub(crate) fn anyPart(self) : ImagePart {
+        if (self.colorCount() > 0) {
+            return self.color.part;
+        }
+        return self.depth.part;
+    }
+}

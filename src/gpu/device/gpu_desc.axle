@@ -57,11 +57,20 @@ pub struct BufferDesc {
     pub memory : BufferMemory = BufferMemory::Device;
 }
 
-/** What a kernel does with one of its buffers. */
+/** What a kernel does with one of the things it is given, which also says what kind it is. */
 pub enum Access as i8 {
+    /** A storage buffer. */
     Read = 0,
     Write = 1,
     ReadWrite = 2,
+
+    /** An image read through a sampler (`sampler2D`). */
+    Sampled = 3,
+
+    /** A level of an image, texel by texel (`image2D`). */
+    ImageRead = 4,
+    ImageWrite = 5,
+    ImageReadWrite = 6,
 }
 
 /** A 32-bit value a kernel is specialized with when it is made (`constant_id` in GLSL). */
@@ -85,9 +94,8 @@ pub struct KernelDesc {
     pub entry : string = "main";
 
     /**
-     * What it does with each of its storage buffers: entry `i` is `set = 0, binding = i`.
-     * The order of work is worked out from this, so a buffer it writes and does not say so
-     * is a race.
+     * What it does with each buffer and image: entry `i` is `set = 0, binding = i`. The order
+     * of work is worked out from this, so a buffer it writes and does not say so is a race.
      */
     pub access : Access[];
 

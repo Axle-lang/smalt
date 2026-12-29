@@ -1,0 +1,227 @@
+// image_encoder — commands on images, as Vulkan's.
+//
+// `batch_encoder` tells the planner what each one touches and records the barrier; what is here
+// is the command itself. While it runs an image it reads is in `TRANSFER_SRC_OPTIMAL`, and one it
+// writes in `TRANSFER_DST_OPTIMAL`.
+
+use crate::gpu::device::device_images::DeviceImages;
+use crate::gpu::device::gpu_handles::ImageHandle;
+use crate::gpu::device::gpu_opening::GpuOpening;
+use crate::gpu::device::image_desc::ImageDesc;
+use crate::gpu::device::image_part::{ImageColor, ImagePart};
+use crate::sys::vk::vk_addr::VkAddr;
+use crate::sys::vk::vk_const::{
+    VK_FILTER_LINEAR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+};
+use crate::sys::vk::vk_raster_types::VkImageCopy;
+use crate::sys::vk::vk_types::{
+    VkBufferImageCopy, VkClearValue, VkExtent3D, VkImageBlit, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkOffset3D
+};
+
+/** Records commands on images. */
+pub(crate) class ImageEncoder {
+    /** The one region of a copy and of a blit: the driver reads them by address. */
+    region : VkBufferImageCopy[];
+    blit   : VkImageBlit[];
+
+    /** Ready to record. */
+    constructor() {
+        self.region = new VkBufferImageCopy[1];
+        self.blit = new VkImageBlit[1];
+    }
+
+    /** `part` from the bytes at `at` of `VkBuffer` `source`. */
+    pub(crate) fn fromBuffer(
+        mut self,
+        vulkan : GpuOpening,
+        cb : i64,
+        images : DeviceImages,
+        source : i64,
+        at : i64,
+        part : ImagePart
+    ) : void {
+        self.region[0] = ImageEncoder::regionOf(images, part, at);
+        vulkan.ctx.table.cmdCopyBufferToImage(
+            cb,
+            source,
+            images.at(part.image),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1,
+            VkAddr::bufferImageCopy(self.region)
+        );
+    }
+
+    /** `part` to `at` of `VkBuffer` `target`. */
+    pub(crate) fn toBuffer(
+        mut self,
+        vulkan : GpuOpening,
+        cb : i64,
+        images : DeviceImages,
+        part : ImagePart,
+        target : i64,
+        at : i64
+    ) : void {
+        self.region[0] = ImageEncoder::regionOf(images, part, at);
+        vulkan.ctx.table.cmdCopyImageToBuffer(
+            cb,
+            images.at(part.image),
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            target,
+            1,
+            VkAddr::bufferImageCopy(self.region)
+        );
+    }
+
+    /** `source` to `target`, of the same size. */
+    pub(crate) fn copy(
+        self,
+        vulkan : GpuOpening,
+        cb : i64,
+        images : DeviceImages,
+        source : ImagePart,
+        target : ImagePart
+    ) : void {
+        let region : VkImageCopy = VkImageCopy {
+            srcSubresource: ImageEncoder::layerOf(images, source),
+            srcOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            dstSubresource: ImageEncoder::layerOf(images, target),
+            dstOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            extent: ImageEncoder::extentOf(images, source.image, source.mip),
+        };
+        vulkan.raster.cmdCopyImage(
+            cb,
+            images.at(source.image),
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            images.at(target.image),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            region
+        );
+    }
+
+    /** `color` over every level and layer of `image`. */
+    pub(crate) fn clear(
+        self,
+        vulkan : GpuOpening,
+        cb : i64,
+        images : DeviceImages,
+        image : ImageHandle,
+        color : ImageColor
+    ) : void {
+        let desc : ImageDesc = images.descOf(image);
+        let value : VkClearValue = VkClearValue {
+            c0: color.r as f32,
+            c1: color.g as f32,
+            c2: color.b as f32,
+            c3: color.a as f32,
+        };
+        let all : VkImageSubresourceRange = VkImageSubresourceRange {
+            aspectMask: DeviceImages::aspectOf(desc.format),
+            baseMipLevel: 0,
+            levelCount: desc.mips,
+            baseArrayLayer: 0,
+            layerCount: desc.layers,
+        };
+        vulkan.raster.cmdClearColorImage(
+            cb,
+            images.at(image),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            value,
+            all
+        );
+    }
+
+    /** Level `mip` of every layer of `image`, averaged from the level before it. */
+    pub(crate) fn shrink(
+        mut self,
+        vulkan : GpuOpening,
+        cb : i64,
+        images : DeviceImages,
+        image : ImageHandle,
+        mip : i32
+    ) : void {
+        let layers : i32 = images.descOf(image).layers;
+        self.blit[0] = VkImageBlit {
+            srcSubresource: ImageEncoder::layersOf(images, image, mip - 1, 0, layers),
+            srcOffsets0: VkOffset3D { x: 0, y: 0, z: 0 },
+            srcOffsets1: ImageEncoder::cornerOf(images, image, mip - 1),
+            dstSubresource: ImageEncoder::layersOf(images, image, mip, 0, layers),
+            dstOffsets0: VkOffset3D { x: 0, y: 0, z: 0 },
+            dstOffsets1: ImageEncoder::cornerOf(images, image, mip),
+        };
+        vulkan.ctx.table.cmdBlitImage(
+            cb,
+            images.at(image),
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            images.at(image),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1,
+            VkAddr::imageBlit(self.blit),
+            VK_FILTER_LINEAR
+        );
+    }
+
+    /** All of `part`, at `at` of a buffer, its rows one after the other. */
+    pub(file) static fn regionOf(
+        images : DeviceImages,
+        part : ImagePart,
+        at : i64
+    ) : VkBufferImageCopy {
+        return VkBufferImageCopy {
+            bufferOffset: at,
+            bufferRowLength: 0,
+            bufferImageHeight: 0,
+            imageSubresource: ImageEncoder::layerOf(images, part),
+            imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            imageExtent: ImageEncoder::extentOf(images, part.image, part.mip),
+        };
+    }
+
+    /** `part`, as copies name it. */
+    pub(file) static fn layerOf(
+        images : DeviceImages,
+        part : ImagePart
+    ) : VkImageSubresourceLayers {
+        return ImageEncoder::layersOf(images, part.image, part.mip, part.layer, 1);
+    }
+
+    /** Level `mip` of the `layers` layers of `image` from `layer`. */
+    pub(file) static fn layersOf(
+        images : DeviceImages,
+        image : ImageHandle,
+        mip : i32,
+        layer : i32,
+        layers : i32
+    ) : VkImageSubresourceLayers {
+        return VkImageSubresourceLayers {
+            aspectMask: DeviceImages::aspectOf(images.descOf(image).format),
+            mipLevel: mip,
+            baseArrayLayer: layer,
+            layerCount: layers,
+        };
+    }
+
+    /** The size of level `mip` of `image`. */
+    pub(file) static fn extentOf(
+        images : DeviceImages,
+        image : ImageHandle,
+        mip : i32
+    ) : VkExtent3D {
+        let desc : ImageDesc = images.descOf(image);
+        return VkExtent3D {
+            width: desc.widthAt(mip),
+            height: desc.heightAt(mip),
+            depth: desc.depthAt(mip),
+        };
+    }
+
+    /** `extentOf`, as the corner opposite the origin. */
+    pub(file) static fn cornerOf(
+        images : DeviceImages,
+        image : ImageHandle,
+        mip : i32
+    ) : VkOffset3D {
+        let desc : ImageDesc = images.descOf(image);
+        return VkOffset3D { x: desc.widthAt(mip), y: desc.heightAt(mip), z: desc.depthAt(mip) };
+    }
+}

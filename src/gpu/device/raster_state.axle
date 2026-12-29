@@ -1,0 +1,176 @@
+// raster_state — a `RasterDesc` in Vulkan's words, for `pipeline_builder`.
+
+use crate::gpu::device::image_desc::Compare;
+use crate::gpu::device::pass_shape::{PLACE_DEPTH, PassShape};
+use crate::gpu::device::pipeline_builder::PipelineBuilder;
+use crate::gpu::device::raster_desc::{
+    Blend, Cull, RasterDesc, Topology, VertexField, VertexFormat, VertexStream
+};
+use crate::gpu::device::target_desc::Load;
+use crate::sys::vk::vk_const::{
+    VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA,
+    VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_A_BIT, VK_COLOR_COMPONENT_B_BIT, VK_COLOR_COMPONENT_G_BIT,
+    VK_COLOR_COMPONENT_R_BIT, VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_NONE,
+    VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
+    VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32_SFLOAT,
+    VK_FORMAT_R32G32_UINT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_UINT,
+    VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_UNORM,
+    VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_POINT_LIST,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+    VK_VERTEX_INPUT_RATE_INSTANCE, VK_VERTEX_INPUT_RATE_VERTEX
+};
+use crate::sys::vk::vk_types::{
+    VkInit, VkPipelineColorBlendAttachmentState, VkVertexInputAttributeDescription,
+    VkVertexInputBindingDescription
+};
+
+/** Translates rasters. */
+pub(crate) class RasterState {
+    /** Everything of `desc` but its shaders, as a pipeline being built. */
+    pub(crate) static fn begin(desc : RasterDesc) : PipelineBuilder {
+        let pipeline = new PipelineBuilder();
+        pipeline.topology(RasterState::topologyOf(desc.topology));
+        pipeline.cull(RasterState::cullOf(desc.cull));
+        pipeline.samples(desc.samples);
+        if (RasterState::streamCount(desc) > 0) {
+            pipeline.vertices(
+                RasterState::streamsOf(desc.streams),
+                RasterState::fieldsOf(desc.fields)
+            );
+        }
+        if (desc.depth.on) {
+            pipeline.depth(RasterState::compareOf(desc.depth.compare), desc.depth.writes);
+            pipeline.bias(desc.depth.bias, desc.depth.slopeBias);
+        }
+        for (i of 0..desc.colors.length) {
+            pipeline.color(RasterState::blendOf(desc.blend));
+        }
+        return pipeline;
+    }
+
+    /** The look of the passes `desc` draws in. */
+    pub(crate) static fn shapeOf(desc : RasterDesc) : PassShape {
+        var shape : PassShape = PassShape::begin(desc.samples);
+        for (i of 0..desc.colors.length) {
+            shape = shape.with(i as i32, desc.colors[i], Load::Keep, false);
+        }
+        if (desc.depth.on) {
+            shape = shape.with(PLACE_DEPTH, desc.depth.format, Load::Keep, false);
+        }
+        return shape;
+    }
+
+    /** How many streams `desc` has: none when the first is no stream. */
+    pub(crate) static fn streamCount(desc : RasterDesc) : i32 {
+        if (desc.streams.length == 0 || desc.streams[0].stride == 0) {
+            return 0;
+        }
+        return desc.streams.length as i32;
+    }
+
+    /** `streams` as Vulkan is told them. */
+    pub(file) static fn streamsOf(streams : VertexStream[]) : VkVertexInputBindingDescription[] {
+        var all = new VkVertexInputBindingDescription[streams.length];
+        for (i of 0..streams.length) {
+            let each : bool = streams[i].instanced;
+            all[i] = VkVertexInputBindingDescription {
+                binding: i as i32,
+                stride: streams[i].stride,
+                inputRate: each ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX,
+            };
+        }
+        return all;
+    }
+
+    /** `fields` as Vulkan is told them. */
+    pub(file) static fn fieldsOf(fields : VertexField[]) : VkVertexInputAttributeDescription[] {
+        var all = new VkVertexInputAttributeDescription[fields.length];
+        for (i of 0..fields.length) {
+            all[i] = VkVertexInputAttributeDescription {
+                location: fields[i].location,
+                binding: fields[i].stream,
+                format: RasterState::formatOf(fields[i].format),
+                offset: fields[i].at,
+            };
+        }
+        return all;
+    }
+
+    /** The `VkFormat` of `format`. */
+    pub(file) static fn formatOf(format : VertexFormat) : i32 {
+        return match format {
+            VertexFormat::Float => VK_FORMAT_R32_SFLOAT,
+            VertexFormat::Float2 => VK_FORMAT_R32G32_SFLOAT,
+            VertexFormat::Float3 => VK_FORMAT_R32G32B32_SFLOAT,
+            VertexFormat::Float4 => VK_FORMAT_R32G32B32A32_SFLOAT,
+            VertexFormat::Half2 => VK_FORMAT_R16G16_SFLOAT,
+            VertexFormat::Half4 => VK_FORMAT_R16G16B16A16_SFLOAT,
+            VertexFormat::Int => VK_FORMAT_R32_SINT,
+            VertexFormat::Uint => VK_FORMAT_R32_UINT,
+            VertexFormat::Uint2 => VK_FORMAT_R32G32_UINT,
+            VertexFormat::Uint4 => VK_FORMAT_R32G32B32A32_UINT,
+            VertexFormat::Unit4 => VK_FORMAT_R8G8B8A8_UNORM,
+            VertexFormat::Signed4 => VK_FORMAT_R8G8B8A8_SNORM,
+            VertexFormat::Byte4 => VK_FORMAT_R8G8B8A8_UINT,
+        };
+    }
+
+    /** The bytes of `format`. */
+    pub(crate) static fn bytesOf(format : VertexFormat) : i32 {
+        return match format {
+            VertexFormat::Float4 | VertexFormat::Uint4 => 16,
+            VertexFormat::Float3 => 12,
+            VertexFormat::Float2 | VertexFormat::Uint2 | VertexFormat::Half4 => 8,
+            _ => 4,
+        };
+    }
+
+    /** The `VkPrimitiveTopology` of `topology`. */
+    pub(file) static fn topologyOf(topology : Topology) : i32 {
+        return match topology {
+            Topology::Triangles => VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            Topology::TriangleStrip => VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+            Topology::Lines => VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+            Topology::Points => VK_PRIMITIVE_TOPOLOGY_POINT_LIST,
+        };
+    }
+
+    /** The `VkCullModeFlags` of `cull`. */
+    pub(file) static fn cullOf(cull : Cull) : i32 {
+        return match cull {
+            Cull::Nothing => VK_CULL_MODE_NONE,
+            Cull::Back => VK_CULL_MODE_BACK_BIT,
+            Cull::Front => VK_CULL_MODE_FRONT_BIT,
+        };
+    }
+
+    /** The `VkCompareOp` of `compare`: the same number. */
+    pub(file) static fn compareOf(compare : Compare) : i32 {
+        return compare as i32;
+    }
+
+    /** All four channels written, mixed with what is there by `blend`. */
+    pub(file) static fn blendOf(blend : Blend) : VkPipelineColorBlendAttachmentState {
+        var mix : VkPipelineColorBlendAttachmentState = VkInit::pipelineColorBlendAttachmentState();
+        mix.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
+            | VK_COLOR_COMPONENT_B_BIT
+            | VK_COLOR_COMPONENT_A_BIT;
+        if (blend == Blend::Replace) {
+            return mix;
+        }
+        mix.blendEnable = 1;
+        mix.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        if (blend == Blend::Over) {
+            mix.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        }
+        mix.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        mix.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        if (blend == Blend::Add) {
+            mix.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        }
+        mix.dstAlphaBlendFactor = mix.dstColorBlendFactor;
+        mix.colorBlendOp = VK_BLEND_OP_ADD;
+        mix.alphaBlendOp = VK_BLEND_OP_ADD;
+        return mix;
+    }
+}

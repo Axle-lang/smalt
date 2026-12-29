@@ -1,0 +1,131 @@
+// device_samplers — a device's samplers, by handle.
+
+use crate::gpu::device::gpu_error::{GpuError, GpuFault, GpuFaults};
+use crate::gpu::device::gpu_handles::SamplerHandle;
+use crate::gpu::device::image_desc::SamplingDesc;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_graveyard::VkGraveyard;
+use crate::gpu::handle::HandleTable;
+use crate::kernel::growing::longerArray;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST
+};
+use crate::sys::vk::vk_types::{VkInit, VkSamplerCreateInfo};
+
+/** A level no image has: a sampler reaches them all. */
+const SAMPLER_LAST_LOD : f64 = 1000.0;
+
+/** A sampler and what is known of it. */
+struct SamplerEntry {
+    /** The `VkSampler`; 0 for one that is not there. */
+    pub sampler : i64 = 0;
+
+    /** Whether it mixes texels. */
+    pub mixes : bool = false;
+}
+
+/** The samplers. */
+pub(crate) class DeviceSamplers {
+    /** Samplers a device can have at once: Vulkan promises 4000. */
+    pub static MAX : i32 = 2048;
+
+    table   : HandleTable;
+    entries : SamplerEntry[];
+
+    /** None; the handles' generations start at `seed`. */
+    constructor(seed : i32) {
+        self.table = new HandleTable(DeviceSamplers::MAX, seed);
+        self.entries = new SamplerEntry[0];
+    }
+
+    /** The sampler of `desc`. */
+    pub(crate) fn make(mut self, ctx : VkContext, desc : SamplingDesc) : SamplerHandle ! GpuError {
+        if (self.table.live() >= DeviceSamplers::MAX) {
+            throw GpuError(GpuFault::OutOfMemory, "sampler: the device has as many as it can");
+        }
+        let info : VkSamplerCreateInfo = DeviceSamplers::infoOf(ctx, desc);
+        let r : i32 = ctx.table.createSampler(ctx.device, info, Raw::at(ctx.scratch));
+        GpuFaults::check(r, "making a sampler");
+        let index : i32 = self.table.acquire(0);
+        let i : i64 = index as i64;
+        if (i >= self.entries.length) {
+            self.entries = longerArray<SamplerEntry>(self.entries, i);
+        }
+        self.entries[i] = SamplerEntry {
+            sampler: Mem::qwordAt(ctx.scratch, 0),
+            mixes: !desc.nearest,
+        };
+        return SamplerHandle { index: index, gen: self.table.generation(index) };
+    }
+
+    /** `desc` as Vulkan is told it. */
+    pub(file) static fn infoOf(ctx : VkContext, desc : SamplingDesc) : VkSamplerCreateInfo {
+        var info : VkSamplerCreateInfo = VkInit::samplerCreateInfo();
+        info.magFilter = VK_FILTER_LINEAR;
+        info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        if (desc.nearest) {
+            info.magFilter = VK_FILTER_NEAREST;
+            info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        }
+        info.minFilter = info.magFilter;
+        info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (desc.repeat) {
+            info.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        }
+        info.addressModeV = info.addressModeU;
+        info.addressModeW = info.addressModeU;
+        info.maxLod = SAMPLER_LAST_LOD as f32;
+        info.maxAnisotropy = 1.0 as f32;
+        if (ctx.features.anisotropy && desc.anisotropy > 1) {
+            let wanted : f64 = desc.anisotropy as f64;
+            info.anisotropyEnable = 1;
+            info.maxAnisotropy = wanted.min(ctx.limits.maxAniso) as f32;
+        }
+        if (desc.shadow) {
+            info.compareEnable = 1;
+            info.compareOp = desc.compare as i32;
+        }
+        return info;
+    }
+
+    /** Whether `h` names a sampler. */
+    pub(crate) fn holds(self, h : SamplerHandle) : bool {
+        return self.table.holds(h.index, h.gen);
+    }
+
+    /** The `VkSampler` of `h`, which must be held. */
+    pub(crate) fn at(self, h : SamplerHandle) : i64 {
+        return self.entries[h.index as i64].sampler;
+    }
+
+    /** Whether `h` answers with a mix of texels. */
+    pub(crate) fn mixes(self, h : SamplerHandle) : bool {
+        return self.entries[h.index as i64].mixes;
+    }
+
+    /** Let `h` go; it is destroyed when the submissions before `serial` are over. */
+    pub(crate) fn release(
+        mut self,
+        mut grave : VkGraveyard,
+        h : SamplerHandle,
+        serial : i64
+    ) : void {
+        if (self.table.release(h.index, h.gen) != -1) {
+            grave.burySampler(self.at(h), serial);
+            self.entries[h.index as i64].sampler = 0;
+        }
+    }
+
+    /** Destroy them all: teardown, on an idle device. */
+    pub(crate) fn destroyAll(mut self, ctx : VkContext) : void {
+        for (i of 0..self.entries.length) {
+            if (self.entries[i].sampler != 0) {
+                ctx.table.destroySampler(ctx.device, self.entries[i].sampler);
+                self.entries[i].sampler = 0;
+            }
+        }
+    }
+}
