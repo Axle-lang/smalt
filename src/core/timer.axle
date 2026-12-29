@@ -65,14 +65,33 @@ pub class Clock : Closeable {
         return self.sys.counter();
     }
 
+    /**
+     * `span` counter ticks, at `freq` ticks per second, in units of which a second has `perSec`:
+     * for what a program times itself with `counter()`. `freq` is above zero, as `frequency()`
+     * always is.
+     *
+     * Whole seconds and the rest are converted apart, because `span * perSec` overflows: with a
+     * counter of nanoseconds and a result in microseconds, after two hours and a half.
+     */
+    pub static fn convert(span : i64, freq : i64, perSec : i64) : i64 {
+        let seconds : i64 = span / freq;
+        let rest : i64 = span % freq;
+        return seconds * perSec + (rest * perSec) / freq;
+    }
+
     /** Milliseconds since the clock started. */
     pub fn ticks(mut self) : i64 {
-        return ((self.counter() - self.origin) * Clock::MS_PER_SEC) / self.freq;
+        return self.elapsed(Clock::MS_PER_SEC);
     }
 
     /** Microseconds since the clock started. */
     pub fn micros(mut self) : i64 {
-        return ((self.counter() - self.origin) * Clock::US_PER_SEC) / self.freq;
+        return self.elapsed(Clock::US_PER_SEC);
+    }
+
+    /** Time since the clock started, in units of which a second has `perSec`. */
+    pub(file) fn elapsed(mut self, perSec : i64) : i64 {
+        return Clock::convert(self.counter() - self.origin, self.freq, perSec);
     }
 
     /** Seconds since the clock started, as a fraction. */
