@@ -21,8 +21,8 @@
 // A steady frame allocates nothing: every array a Vulkan call reads by pointer is a block or
 // an array made at construction and rewritten in place. The exceptions remake what is too
 // small: a swapchain rebuild (and the targets with it), an overlay that outgrew its texture or
-// this slot's staging buffer (the texture with a one-shot upload that waits for the queue to go
-// idle), texture updates that outgrew their staging, and the first capture at a size.
+// this slot's staging buffer, texture updates that outgrew their staging, and the first capture
+// at a size.
 //
 // # Failure
 //
@@ -453,32 +453,33 @@ pub(crate) class VkBackend : GpuBackend {
     }
 
     /** One try at an upload; the slot or -1, leaving the backend lost on a device failure. */
-    pub(file) fn tryTexture(mut self, image : Image, sampler : SamplerDesc) : i32 {
+    pub(file) fn tryTexture(
+        mut self,
+        image : Image,
+        tail : i32[],
+        sampler : SamplerDesc
+    ) : i32 {
         let core = self.core();
-        let slot : i32 = self.textures.create(
-            mut core,
-            self.pipes,
-            self.burialSerial(),
-            image,
-            sampler
-        );
+        let slot : i32 = self.textures.create(mut core, self.pipes, image, tail, sampler);
         self.frames.note(self.textures.lastError);
         return slot;
     }
 
     /** Upload an image; the slot or -1. */
     pub(crate) fn createTexture(mut self, image : Image, sampler : SamplerDesc) : i32 {
+        // Before the lock: a chain can take longer to make than a frame does.
+        let tail : i32[] = VkTextures::tailOf(image, sampler);
         synchronized (self.frames.screen.gpu) {
             let core = self.core();
             if (self.finished()) {
                 return -1;
             }
-            var slot : i32 = self.tryTexture(image, sampler);
+            var slot : i32 = self.tryTexture(image, tail, sampler);
             if (slot < 0 && !self.isLost() && core.grave.waiting() > 0) {
                 // Buried memory, or buried descriptor sets the pool still counts, may be all
                 // that is missing.
                 self.drain();
-                slot = self.tryTexture(image, sampler);
+                slot = self.tryTexture(image, tail, sampler);
             }
             return slot;
         }
@@ -487,13 +488,7 @@ pub(crate) class VkBackend : GpuBackend {
     /** One try at a compressed upload; the slot or -1, leaving the backend lost on a device failure. */
     pub(file) fn tryCompressed(mut self, image : BcImage, sampler : SamplerDesc) : i32 {
         let core = self.core();
-        let slot : i32 = self.textures.createCompressed(
-            mut core,
-            self.pipes,
-            self.burialSerial(),
-            image,
-            sampler
-        );
+        let slot : i32 = self.textures.createCompressed(mut core, self.pipes, image, sampler);
         self.frames.note(self.textures.lastError);
         return slot;
     }

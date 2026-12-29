@@ -11,17 +11,15 @@
 // Every level is in the staging buffer (host-visible, kept out of the device-local BAR
 // heap — see `vk_mem`): level 0 is the image, the rest are built on the CPU by
 // `Image::mipTail` (the module header of `gpu/image` says why not by a GPU blit). A
-// one-shot command buffer then copies each level, all layers at once, and two barriers
+// command buffer of its own then copies each level, all layers at once, and two barriers
 // bracket the copies:
 //
 //     all levels   UNDEFINED     -> TRANSFER_DST        (nothing to wait for)
 //     copy level m of every layer, for each m
 //     all levels   TRANSFER_DST  -> SHADER_READ_ONLY    (the copies before any sampling)
 //
-// The call blocks until the queue is idle. A texture is made once and used for thousands
-// of frames, and the staging buffer can then be freed on the spot — unless the wait
-// failed: the copy may then still be running, and the buffer and the image go to the
-// graveyard instead of being destroyed under it.
+// Nobody waits for it (`upload_lane`): the second barrier holds back whatever samples the
+// texture, in any later submission, and the staging buffer goes to the graveyard.
 //
 // A block-compressed texture (`createCompressed`, from a `BcImage`) takes the same road with the
 // blocks as they are: one copy region a level, over all layers, from where the image keeps
@@ -58,11 +56,12 @@ use crate::gpu::device::device_core::DeviceCore;
 use crate::gpu::device::gpu_handles::BindingHandle;
 use crate::gpu::device::image_desc::SamplingDesc;
 use crate::gpu::device::image_move::{ImageMove, ImageUse};
+use crate::gpu::device::upload_lane::UploadLane;
 use crate::gpu::device::vk_context::{CTX_SCRATCH_GRAVE, VkContext};
 use crate::gpu::device::vk_graveyard::VkGraveyard;
 use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_make::VkMake;
-use crate::gpu::device::vk_mem::{GpuBuffer, GpuImage, MemUse, VkMem};
+use crate::gpu::device::vk_mem::{GpuBuffer, GpuImage, VkMem};
 use crate::gpu::free_slot::firstFree;
 use crate::gpu::image::{Image, SamplerDesc};
 use crate::gpu::vk::texture_shape::TextureShape;
@@ -71,9 +70,9 @@ use crate::gpu::vk::vk_sets::VkSets;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
-    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_USAGE_SAMPLED_BIT,
-    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_SUCCESS
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+    VK_SUCCESS
 };
 use crate::sys::vk::vk_types::{VkBufferImageCopy, VkDescriptorImageInfo};
 
@@ -94,6 +93,9 @@ pub(crate) class VkTextures {
 
     /** Per slot: the bindings of a texture that is an image of the device's; none otherwise. */
     given : BindingHandle[];
+
+    /** What the texels go to the GPU by. */
+    lane : UploadLane = new UploadLane();
 
     /** Live textures, each holding one descriptor set of the pool. */
     count : i32 = 0;
@@ -205,19 +207,19 @@ pub(crate) class VkTextures {
     }
 
     /**
-     * Upload `img` as a texture sampled as `desc` says; the slot, or -1.
+     * Upload `img`, whose other levels are `tail` (`tailOf`), as a texture sampled as `desc`
+     * says; the slot, or -1.
      *
      * Every failure unwinds what it had made and answers -1: a texture that exists is
-     * complete. What a failed upload may still be reading is buried at `serial` rather than
-     * destroyed, and a failure of the device itself is kept in `lastError`. -1 also when the
-     * descriptor pool is full (see the module header).
+     * complete, or will be before anything samples it. A failure of the device itself is kept
+     * in `lastError`. -1 also when the descriptor pool is full (see the module header).
      */
     pub(crate) fn create(
         mut self,
         mut core : DeviceCore,
         pipes : VkPipelines,
-        serial : i64,
         img : Image,
+        tail : i32[],
         desc : SamplerDesc
     ) : i32 {
         self.lastError = VK_SUCCESS;
@@ -226,18 +228,17 @@ pub(crate) class VkTextures {
             return -1;
         }
         let tailBytes : i64 = img.mipTailWords(shape.mips) * 4;
-        let staging : GpuBuffer = VkTextures::makeStaging(mut core, img.byteCount() + tailBytes);
+        let staging : GpuBuffer = self.stage(mut core, img.byteCount() + tailBytes);
         if (staging.isNone()) {
             return -1;
         }
         Mem::copy(staging.mapped(), img.base(), img.byteCount());
         if (tailBytes > 0) {
-            let tail : i32[] = img.mipTailOf(shape.mips, desc.cutout, desc.srgb);
             Mem::copy(staging.mapped() + img.byteCount(), Mem::addressOf(tail), tailBytes);
         }
         // Named, not passed straight on: the compiler does not free it otherwise.
         let regions : VkBufferImageCopy[] = shape.texelRegions();
-        let image : GpuImage = self.upload(mut core, serial, staging, shape, regions);
+        let image : GpuImage = self.upload(mut core, staging, shape, regions);
         return self.enter(mut core, pipes, image, shape, desc);
     }
 
@@ -282,7 +283,9 @@ pub(crate) class VkTextures {
             if (sampler != 0) {
                 ctx.table.destroySampler(ctx.device, sampler);
             }
-            VkMem::destroyImage(ctx, mut core.heap, image);
+            // The copy into it may still be running.
+            core.makeRoom(1);
+            core.grave.buryImage(image, core.subs.next());
             return -1;
         }
 
@@ -314,7 +317,6 @@ pub(crate) class VkTextures {
         mut self,
         mut core : DeviceCore,
         pipes : VkPipelines,
-        serial : i64,
         img : BcImage,
         desc : SamplerDesc
     ) : i32 {
@@ -325,14 +327,14 @@ pub(crate) class VkTextures {
         }
         // Level-major, so the levels uploaded are the first bytes of the data.
         let bytes : i64 = img.levelOffset(shape.mips);
-        let staging : GpuBuffer = VkTextures::makeStaging(mut core, bytes);
+        let staging : GpuBuffer = self.stage(mut core, bytes);
         if (staging.isNone()) {
             return -1;
         }
         Mem::copy(staging.mapped(), img.base(), bytes);
         // Named, not passed straight on: the compiler does not free it otherwise.
         let regions : VkBufferImageCopy[] = shape.blockRegions(img);
-        let image : GpuImage = self.upload(mut core, serial, staging, shape, regions);
+        let image : GpuImage = self.upload(mut core, staging, shape, regions);
         return self.enter(mut core, pipes, image, shape, desc);
     }
 
@@ -343,31 +345,29 @@ pub(crate) class VkTextures {
             && shape.fits(core.vulkan.ctx.limits.maxImage2D);
     }
 
-    /** A mapped buffer of `bytes` bytes to copy from; none on failure. */
-    pub(file) static fn makeStaging(mut core : DeviceCore, bytes : i64) : GpuBuffer {
-        let ctx = core.vulkan.ctx;
-        let staging : GpuBuffer = VkMem::makeBuffer(
-            ctx,
-            mut core.heap,
-            bytes,
-            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            MemUse::Staging
-        );
-        if (staging.mapped() == 0) {
-            VkMem::destroyBuffer(ctx, mut core.heap, staging);
-            return GpuBuffer::none();
+    /** The levels of `img` past the first, as `create` takes them. It needs no device or lock. */
+    pub(crate) static fn tailOf(img : Image, desc : SamplerDesc) : i32[] {
+        let shape : TextureShape = TextureShape::ofImage(img, desc);
+        if (shape.mips <= 1) {
+            return new i32[0];
         }
+        return img.mipTailOf(shape.mips, desc.cutout, desc.srgb);
+    }
+
+    /** A mapped buffer of `bytes` bytes to copy from; none on failure. */
+    pub(file) fn stage(mut self, mut core : DeviceCore, bytes : i64) : GpuBuffer {
+        let staging : GpuBuffer = self.lane.begin(mut core, bytes);
+        self.lastError = self.lane.lastError;
         return staging;
     }
 
     /**
-     * An image of `shape` with `regions` of `staging` in it, ready to be sampled; none on failure.
-     * `staging` is let go either way.
+     * An image of `shape` that gets `regions` of `staging` before anything samples it; none on
+     * failure. `staging` is let go either way.
      */
     pub(file) fn upload(
         mut self,
         mut core : DeviceCore,
-        serial : i64,
         staging : GpuBuffer,
         shape : TextureShape,
         regions : VkBufferImageCopy[]
@@ -383,24 +383,16 @@ pub(crate) class VkTextures {
             shape.layers,
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
         );
-        let sent : bool = !image.isNone() && self.copy(mut core, staging, image, shape, regions);
-        if (!sent && self.lastError != VK_SUCCESS && core.cmd.pending) {
-            // Submitted and not known to be finished: the copy may still read the buffer and
-            // write the image. The graveyard frees them once the device has gone idle, the
-            // earliest that is known to be safe.
-            core.grave.buryBuffer(staging, serial);
-            core.grave.buryImage(image, serial);
-            return GpuImage::none();
+        if (!image.isNone() && self.copy(mut core, staging, image, shape, regions)) {
+            return image;
         }
+        // Nothing was sent: the GPU knows of neither.
         VkMem::destroyBuffer(ctx, mut core.heap, staging);
-        if (!sent) {
-            VkMem::destroyImage(ctx, mut core.heap, image);
-            return GpuImage::none();
-        }
-        return image;
+        VkMem::destroyImage(ctx, mut core.heap, image);
+        return GpuImage::none();
     }
 
-    /** Copy `regions` of `staging` into `image` and wait for it; whether it is done. */
+    /** Send the copy of `regions` of `staging` into `image`; whether it left. */
     pub(file) fn copy(
         mut self,
         mut core : DeviceCore,
@@ -409,20 +401,20 @@ pub(crate) class VkTextures {
         shape : TextureShape,
         regions : VkBufferImageCopy[]
     ) : bool {
-        let ctx = core.vulkan.ctx;
-        let cb : i64 = core.cmd.oneShotBegin(ctx);
+        let cb : i64 = self.lane.commands(core);
         if (cb == 0) {
             return false;
         }
-        core.cmd.fillImage(ctx, cb, staging.buffer, regions, ImageMove {
+        core.cmd.fillImage(core.vulkan.ctx, cb, staging.buffer, regions, ImageMove {
             image: image.image,
             mips: shape.mips,
             layers: shape.layers,
             from: ImageUse::unused(),
             to: ImageUse::sampled(),
         });
-        self.lastError = core.cmd.oneShotEnd(ctx, cb);
-        return self.lastError == VK_SUCCESS;
+        let sent : bool = self.lane.send(mut core, staging);
+        self.lastError = self.lane.lastError;
+        return sent;
     }
 
     /**

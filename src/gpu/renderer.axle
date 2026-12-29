@@ -379,8 +379,7 @@ pub class Renderer : Closeable {
      *
      * The handle is used like any other (`Scene::add`) and released with `releaseTexture`.
      * `image`'s bytes are copied to the GPU's staging memory before this returns, so a
-     * borrowed block (`BcImage::over`) may be released at once. The first upload waits for the
-     * GPU, like `uploadTexture`.
+     * borrowed block (`BcImage::over`) may be released at once.
      *
      * `sampler`: `nearest`, `anisotropy` and `repeat` are honoured. `mipmaps` means "use the
      * levels the image has" — nothing is built, and false uses level 0 alone. `srgb` picks the

@@ -27,6 +27,8 @@ manifest="$(find ${VK_LAYER_PATH:-/usr/share/vulkan /etc/vulkan} -name '*khronos
 version="$(sed -n 's/.*"api_version": *"\([0-9.]*\)".*/\1/p' "$manifest" 2>/dev/null | head -1)"
 if [ "$(printf '1.3.280\n%s\n' "${version:-0}" | sort -V | head -1)" = 1.3.280 ]; then
     export VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1
+    # What shaders read through descriptors is left out of those checks unless asked for.
+    export VK_KHRONOS_VALIDATION_SYNCVAL_SHADER_ACCESSES_HEURISTIC=1
 else
     export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
 fi

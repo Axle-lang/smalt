@@ -21,8 +21,7 @@
 // The texture is made with room to spare (each side rounded up to `OVL_STEP` texels) and
 // is remade only when the layer outgrows it. Its parts outside the layer hold whatever was
 // copied there last; the scissor never lets them show. So dragging a window's edge remakes
-// the texture a handful of times rather than once a frame — making one is a one-shot upload
-// that waits for the queue to go idle.
+// the texture a handful of times rather than once a frame.
 //
 // The texture is a slot of the backend's `VkTextures`, taken when the backend is built so a
 // program's uploads can never take the one it is owed. Making and releasing it goes through
