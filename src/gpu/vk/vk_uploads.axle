@@ -1,10 +1,10 @@
 // vk_uploads — textures rewritten while frames are drawn, without stopping the queue.
 //
 // `Renderer::updateTexture` gives a texture new texels — a cloud field that drifts, a
-// table a program recomputes every frame. Making a new texture each time would be a
-// one-shot upload that waits for the queue to go idle; this records the copy into the
-// next frame's own command buffer instead, ahead of its render pass, so the frame that
-// draws with the texture is the first to see the new texels and no frame waits.
+// table a program recomputes every frame. Making a new texture each time would make its
+// memory, its view and its descriptor again; this records the copy into the next frame's own
+// command buffer instead, ahead of its render pass, so the frame that draws with the texture
+// is the first to see the new texels.
 //
 // The texels are copied twice: into a block of the CPU's when the update is asked for —
 // the frame slot whose staging buffer will carry them may still be on the GPU then —
@@ -138,7 +138,7 @@ pub(crate) class VkUploads {
 
     /**
      * Record the copies staged for frame slot `f`, each bracketed by the barriers that
-     * make it safe — the first from the fragment shaders of the frame before, which may
+     * make it safe — the first from the shaders of the frame before, which may
      * still be sampling the texture — then forget them.
      */
     pub(crate) fn record(

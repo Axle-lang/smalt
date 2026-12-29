@@ -10,7 +10,7 @@ use crate::sys::vk::vk_const::{
     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
     VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
 };
 
 /** What an image is used for: its layout then, the stage that uses it, and how. */
@@ -41,11 +41,11 @@ pub(crate) struct ImageUse {
         };
     }
 
-    /** Sampled by fragment shaders. */
+    /** Sampled by shaders: a program's own may read a texture where it places its vertices. */
     pub(crate) static fn sampled() : ImageUse {
         return ImageUse {
             layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            stage: VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            stage: VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             reads: VK_ACCESS_SHADER_READ_BIT,
         };
     }

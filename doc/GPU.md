@@ -128,7 +128,7 @@ owns a block it made; fill it with `putByte` or through `base()`), `BcImage::fro
 image holds the caller's array, not a copy, for as long as it lives), and `BcImage::over(..., address,
 length)` (the caller's memory — a loader's segment — which the image neither copies nor frees). The
 upload copies to staging before `uploadCompressedTexture` returns, as `uploadTexture` does, so the
-caller may release a borrowed block at once. The first upload waits for the GPU, as any texture's does.
+caller may release a borrowed block at once.
 
 **Refusal.** Nothing aborts on bad data. A side below 1 or above 16384, layers outside 1 to 256, more
 levels than `floor(log2(max(w, h))) + 1`, an image past 1 GiB, a data length that is not exactly
@@ -401,8 +401,10 @@ reading.
 **Textures** carry their whole mip chain from the CPU: `Image::mipTail` builds each level as the
 2 x 2 box of the one above, its colour weighted by alpha (a hole's black does not darken a leaf's
 edge) and, with `SamplerDesc.cutout`, its alpha scaled so the share of texels that pass the alpha
-test stays what level 0 has; with `SamplerDesc.srgb`, averaged in linear light. One one-shot
-submit copies every level of every layer. A texture made without a chain can be rewritten every
+test stays what level 0 has; with `SamplerDesc.srgb`, averaged in linear light. One submission of
+its own (`upload_lane`) copies every level of every layer, and nothing waits for it: the draws that
+sample the texture come after it on the queue. A program that uploads faster than the GPU copies is
+held back past 16 uploads or 64 MiB on their way. A texture made without a chain can be rewritten every
 frame (`updateTexture`, `vk_uploads`): the copy is recorded into the next frame's own commands,
 ahead of its scene pass, and nothing waits.
 
@@ -441,7 +443,7 @@ All of it is Axle, plus `check_seam.sh`:
 | `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
 | `examples/compute_draw --smoke` | Kernels and frames on one device: a mesh raised by a buffer and coloured by an image that kernels rewrite before each frame, read back and compared with what the CPU computes; bindings remade while a frame reads them; a pass skipped once the image it samples is released, a draw left out once its buffer is; an image refused as a texture. Then, with no renderer, what a `GpuPresenter` shows: an image stretched over the window and released right after, one in sRGB, one refused. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
-| `tools/vulkan_check.sh` | `device_check`, `gpu_shaders`, `compute_draw --smoke` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
+| `tools/vulkan_check.sh` | `device_check`, `gpu_shaders`, `compute_draw --smoke` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included, shader reads too where the layer can check them: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
 | `VkContext` at start-up | The record layouts again, on the machine that is about to use them, before any reaches a driver. |
 | `check_seam.sh` (`--selftest`) | The OS stays inside the port directories — an `extern "C" from`, a bare `extern "C" fn`, a `native fn` or an `@link` outside a port is refused, and so is a `use` that crosses into another port, or one in `gpu/device/` that reaches a window. |
 
@@ -488,8 +490,8 @@ pixels within four levels of each other.
 * **Meshes are host-visible**, written by `memcpy`. A discrete GPU reads them across the bus (the
   heap prefers device-local host-visible memory where it exists). A staged upload to device-only
   memory is the next step for large static scenes.
-* **A texture's first upload is synchronous** (a one-shot submit and a wait), and so is a mip
-  chain's; only a texture without one can be rewritten every frame (`updateTexture`).
+* **A texture with a mip chain cannot be rewritten in place** (`updateTexture`), and the chain is
+  built on the CPU, by the thread that uploads it.
 * **Eight point lights**, per-pixel, no shadows.
 * **The device name is not shown** — only its kind (discrete, integrated, software) — because
   turning a C string into an Axle `string` has no precedent in the library yet.

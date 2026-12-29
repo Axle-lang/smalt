@@ -7,7 +7,8 @@
 //     `Renderer::updateTexture` — so the colour behind everything is this frame's;
 //   * a quad in the middle is drawn with a mesh shader that reads what the built-in
 //     stages leave alone: the draw's `user` vector, the layer word's upper bits and the
-//     normal's fourth byte (`MeshBuilder::vertexRaw`);
+//     normal's fourth byte (`MeshBuilder::vertexRaw`), and a texture uploaded just before the
+//     frame, which its vertex stage samples;
 //   * two passes run over the frame: the first inverts it, the second keeps the inverted
 //     colour where the scene drew (depth below 1) and the scene's own colour where only
 //     the background is — reading the previous pass, the kept colour and the depth.
@@ -30,6 +31,9 @@ use crate::shaders::Shaders;
 /** The window's size. */
 const SIDE_W : i32 = 320;
 const SIDE_H : i32 = 240;
+
+/** The side of the texture uploaded at every frame: large enough for its copy to take a while. */
+const FRESH_SIDE : i32 = 1024;
 
 /** Frames drawn; the last is read back. */
 const FRAMES : i32 = 12;
@@ -208,6 +212,8 @@ fn run() : i32 ! PlatformError {
     var flat = Material::baked();
     flat.cullBackface = false;
 
+    let white = new Image(FRESH_SIDE, FRESH_SIDE, 1);
+    white.fill(Image::pack(255, 255, 255, 255));
     let scene = new Scene(4);
     scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
     scene.setBackground(background, backTex);
@@ -218,7 +224,9 @@ fn run() : i32 ! PlatformError {
         scene.reset();
         scene.useShader(tint);
         scene.setDrawUser(Vec4d::make(QUAD_R, QUAD_G, QUAD_B, 1.0));
-        scene.add(mesh, gfx.whiteTexture(), flat, Mat4d::identity());
+        // Read by the vertex stage in the frame that follows its upload: too soon, it is not white.
+        let fresh = gfx.uploadTexture(white, SamplerDesc { mipmaps: false });
+        scene.add(mesh, fresh, flat, Mat4d::identity());
         scene.useShader(ShaderHandle::none());
         scene.addPass(invert, gfx.whiteTexture(), false);
         scene.addPass(choose, gfx.whiteTexture(), false);
@@ -226,6 +234,7 @@ fn run() : i32 ! PlatformError {
             gfx.captureNext();
         }
         gfx.render(mut scene, win);
+        gfx.releaseTexture(fresh);
         if (n == FRAMES - 1) {
             fails += check(gfx.captured(), backColor(n));
         }

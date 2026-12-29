@@ -66,7 +66,6 @@ const CTX_SCRATCH_BYTES : i64 = 4096;
 //    64  ..  67   the queue's priority, one float
 //   128  .. 151   `VkMemoryRequirements` (`vk_mem`)
 //   256  .. 263   one descriptor set being freed (`vk_graveyard`, `vk_textures`)
-//   320  .. 343   three command-buffer slots (`vk_cmd`)
 //   384  .. 395   `VkFormatProperties`
 //   448  .. 463   a shader entry point's name (`vk_pipelines`)
 //   600  .. 603   the count of a surface / swapchain query (`gpu::present`)
@@ -79,9 +78,6 @@ pub(crate) const CTX_SCRATCH_REQUIREMENTS : i64 = 128;
 
 /** One descriptor-set handle on its way to `vkFreeDescriptorSets`. */
 pub(crate) const CTX_SCRATCH_GRAVE : i64 = 256;
-
-/** Three consecutive command-buffer handle slots. */
-pub(crate) const CTX_SCRATCH_CMD : i64 = 320;
 
 /** Where `vkGetPhysicalDeviceFormatProperties` writes. */
 pub(crate) const CTX_SCRATCH_FORMAT : i64 = 384;
