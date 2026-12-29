@@ -31,12 +31,11 @@ account of what it does not do.
 **It runs on Windows on a GPU, and on Linux on a software one.** With axle 0.25.0, on Windows,
 `gpu_cube --smoke`, `gpu_shaders` and `bc_check` run on one AMD discrete GPU under the Khronos
 validation layer, synchronization checks included, without one message. The first two do the same
-on Linux through X11, on lavapipe, a Vulkan that runs on the CPU; CI repeats that on every push
-(`tools/vulkan_check.sh`). Not established: any NVIDIA or Intel driver, or a real GPU on Linux;
-that the built-in shading's picture is right (its pixels are compared between versions, not
-against a reference); that the committed SPIR-V is what the GLSL compiles to
-(`tools/build_shaders.sh` regenerates it); and surface creation on Wayland, which has never
-executed (its record's layout is checked).
+on Linux through X11 and through Wayland, on lavapipe, a Vulkan that runs on the CPU; CI repeats
+the X11 run on every push (`tools/vulkan_check.sh`). Not established: any NVIDIA or Intel driver,
+or a real GPU on Linux; that the built-in shading's picture is right (its pixels are compared between versions, not
+against a reference); and that the committed SPIR-V is what the GLSL compiles to
+(`tools/build_shaders.sh` regenerates it).
 
 What the GPU path does *not* have:
 
@@ -53,7 +52,7 @@ What the GPU path does *not* have:
 | **Device name** | `Renderer` reports only the *kind* of device (discrete, integrated, software); `GpuDevice::list` gives names. |
 | **Lost devices** | Permanent: `render` answers false from then on and `Renderer::isLost()` turns true (device lost, surface lost, or out of memory); the program drops the renderer and makes a `Backend::Software` one. No attempt to rebuild a device that was reset or removed. |
 | **Threads** | Everything a `Renderer` does belongs to the window's thread, the `GpuDevice` it lends excepted; Vulkan would allow more, the window system does not. |
-| **Compute** | `GpuDevice` ([`doc/COMPUTE.md`](doc/COMPUTE.md)) works without a window, on a `Renderer`'s GPU (`Renderer::device`), or in a window of its own (`GpuPresenter`, which shows an image over the whole window, in the range 0 to 1). A draw has at most four colours and four streams of vertices, one blend for all its colours, no stencil, no lines wider than a texel, and `firstInstance` has to be 0 in counts read by the GPU. That a target loaded with `Load::Keep` is kept is only as proven as the drivers tried are strict: they keep it even when told they need not. One queue, no bindless buffers, no subgroups. Compiled kernels are not kept between runs, and a batch is recorded again each time it is sent. Tried on two AMD GPUs and on lavapipe. |
+| **Compute** | `GpuDevice` ([`doc/COMPUTE.md`](doc/COMPUTE.md)) works without a window, on a `Renderer`'s GPU (`Renderer::device`), or in a window of its own (`GpuPresenter`, which shows an image over the whole window, in the range 0 to 1). A draw has at most four colours and four streams of vertices, one blend for all its colours, no stencil, no lines wider than a texel, and `firstInstance` has to be 0 in counts read by the GPU. That a target loaded with `Load::Keep` is kept is only as proven as the drivers tried are strict: they keep it even when told they need not. One queue, no bindless buffers, no subgroups. Compiled pipelines are kept between runs only in the file a program names (`GpuDesc.pipelineFile`), and a batch is recorded again each time it is sent. Tried on two AMD GPUs and on lavapipe. |
 | **High-DPI, several monitors** | Not handled; the swapchain is the window's pixel size. |
 | **Wayland** | The window already carries a shared-memory buffer from its CPU blit. Vulkan's swapchain attaches its own to the same surface; a program must present through one path only. `Renderer` does; `Window::show` re-attaches the CPU's buffer, so it belongs to the CPU path. |
 | **One window** | A `Renderer` draws to the window it was made on; `render` refuses another. |
@@ -90,7 +89,12 @@ the rest would need).
 
 ### 1.4 Wayland, specifically
 
-**Status: it compiles with Axle 0.24.0 and has not been run.** `axle check --deep --target x86_64-unknown-linux-gnu` on `tools/wayland_check` passes (sema, then LLVM IR lowered and verified), checked from Windows: nothing has been linked against `libwayland` or opened on a compositor yet. CI reports the Wayland build without failing the run until it is green. On 0.24.0 all three ports type-check (§1.4b).
+**Status: it builds and runs, on one compositor.** With Axle 0.25.0, on Weston under WSLg:
+`proc_check` passes, `ui_panel --snap` drew its frame, `hello_window` and `spinning_cube` ran until
+they were stopped, and `gpu_shaders`, `gpu_cube --smoke` and `compute_draw --smoke` drew on a
+software Vulkan under the validation layer without one message. CI links the port and starts it,
+with no compositor. Input from a real device, the clipboard, resizing and closing from the
+compositor have not been exercised, nor has any other compositor.
 
 ### 1.4b Ports that write their window differently — settled in 0.24
 
@@ -104,7 +108,7 @@ ports could not be spelled for all three. They are therefore methods of `SysWind
 `mut self` and the other two `self`, and `Window` and `Events` call them once. No cost at run time:
 a direct call. `SysCursor::showCursor` and the others remain as the ports' own helpers.
 Checked: Windows runs `self_check` (0 failures) and `proc_check`; X11 and Wayland pass
-`axle check --deep` for Linux. Not run on Linux.
+`axle check --deep` for Linux, and have run there (§3.2).
 
 The Wayland port is thinner than the X11 one, and each gap is an
 extension rather than a bug:
@@ -467,12 +471,13 @@ worse than no test: it reports coverage it does not have.
 `examples/audio_check` and `examples/proc_check` exercise the device and
 the window procedure.
 
-### 3.2 Type-checked on every port, run on one
+### 3.2 Type-checked on every port, and how far each has run
 
 `axle check --target …` and `axle ports` verify all three ports from any
-machine. On 0.24.0 all three ports are clean (§1.4b). **The graphical paths
-were run on Windows, and on Linux only through X11 under Xvfb; the headless checks (`self_check`, `gpu_check`)
-pass on both. The GPU's runs are §1.1's; the others predate 0.24 and have not been repeated.**
+machine. All three are clean (§1.4b). **The graphical paths were run on Windows, and on Linux
+through X11 (Xwayland) and through Wayland on Weston (§1.4), both under WSLg; `self_check`,
+`gpu_check` and `proc_check` pass on all three. The GPU's runs are §1.1's. `audio_check` passes on
+Windows and on Linux, through ALSA; nobody has listened to it there.**
 
 The one addition where that gap matters is `Events::wait`:
 
@@ -499,7 +504,9 @@ Neither has been observed waking on a real event.
 
 ### 3.3b The GPU layer
 
-Held by three Axle programs, the seam script and `tools/vulkan_check.sh` (§1.1). `examples/gpu_check` is the headless self-test —
+Held by the Axle programs below, by `device_check` and `compute_draw` for `GpuDevice`
+([`doc/COMPUTE.md`](doc/COMPUTE.md)), by the seam script and by `tools/vulkan_check.sh` (§1.1).
+`examples/gpu_check` is the headless self-test —
 the mesh builder's vertex layout and what a vertex refuses, handles (and two tables seeded
 apart), images and their mip chains (an sRGB one averaged in linear light), scene ordering (3 000
 blended draws) and culling, the shader and draw vector a draw takes, every member of both shader
@@ -516,7 +523,8 @@ The assertions in `gpu_check` have not been negative-controlled one by one.
 
 - Long-running behaviour. Nothing here has been left up for hours.
 - Multi-monitor, high-DPI, and display hot-plug.
-- In the GPU layer: that it matches the C reference line for line, that a real driver's picture is right (it has run on one Windows discrete GPU, unasserted), a Linux build and run (it type-checks), and X11 / Wayland surface creation.
+- In the GPU layer: any real GPU but two AMD ones on Windows, only one of which has run a `Renderer`,
+  and any real GPU on Linux.
 - Wayland against more than one compositor.
 - `BytePool` and `SlotIndex` at their capacity limits under real load —
   the refusal paths are tested, the pressure is not.

@@ -184,8 +184,7 @@ pub extern "C" struct WAVEFORMATEX {
  *
  * `dwFlags` is the whole reason this design needs no callback: the
  * device sets `WHDR_DONE` on a block it has finished with, and the
- * caller polls for it. That is what makes a queued-audio path reachable
- * from a language that cannot hand out a function address.
+ * caller polls for it.
  *
  * `lpNext` and `reserved` belong to the driver. Writing either is how a
  * queue corrupts itself, so nothing here touches them.

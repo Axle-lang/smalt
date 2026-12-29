@@ -7,11 +7,10 @@
 // `Platform` pairs them across its constructor and `close`.
 //
 // The same DLL carries `waveOut*`, the one audio output path on Windows
-// whose whole surface is NAMED EXPORTS. That matters more than it sounds:
-// WASAPI and XAudio2 are COM, reached through a vtable slot obtained at
-// run time, and Axle cannot call an address it did not link. `waveOut`
+// whose whole surface is NAMED EXPORTS: WASAPI and XAudio2 are COM, and
+// every call of theirs goes through a vtable declared by hand. `waveOut`
 // can be opened with `CALLBACK_NULL` and driven by polling each header's
-// done flag, so it needs no callback address either.
+// done flag, so nothing is called on a thread of the driver's.
 //
 // The block names `winmm`, which is where the link line learns of it.
 
@@ -28,8 +27,7 @@ extern "C" from "winmm" {
      *
      * `callback` and `instance` are zero here, paired with
      * `CALLBACK_NULL` in `flags`: the device then signals a finished
-     * block only through the header's own flags, which is what lets this
-     * work with no function address to hand out.
+     * block only through the header's own flags.
      */
     fn waveOutOpen(
         out : ptr,

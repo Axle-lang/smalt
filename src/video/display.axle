@@ -5,10 +5,9 @@
 //
 // Enumerating the rest is a platform question with two different
 // answers. On Windows it is `EnumDisplayMonitors`, which takes a
-// callback and is therefore out of reach — `EnumDisplayDevicesW` /
-// `EnumDisplaySettingsW` are the callback-free pair that would fit. On
-// X11 it is Xinerama or XRandR, each a separate library on the link
-// line. Both fit behind `SysScreen`'s two functions; neither is written.
+// callback, or the `EnumDisplayDevicesW` / `EnumDisplaySettingsW` pair,
+// which does not. On X11 it is Xinerama or XRandR, each a separate library
+// on the link line. Both fit behind `SysScreen`'s two functions; neither is written.
 
 use crate::platform::sys_screen::SysScreen;
 

@@ -9,6 +9,9 @@
 
 use smalt::Platform;
 
-fn main() : void {
-    println("backend record check: " + Platform::checkRecords().toString());
+/** 0 when the records the backend and the C library share are laid out alike. */
+fn main() : i32 {
+    let wrong : i32 = Platform::checkRecords();
+    println("backend record check: ${wrong}");
+    return wrong;
 }

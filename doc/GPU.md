@@ -9,8 +9,9 @@ because it is the reason the work was done — how a CPU-rasterised game such as
 > `examples/gpu_cube --gpu --smoke` draws, re-uploads, reads a frame back and tears down on a
 > discrete GPU through Vulkan (and `--software` on the CPU), and `examples/gpu_shaders` runs a
 > program's own mesh, background and pass shaders and checks the frame it reads back.
-> voxel-axle draws through it. On Linux the X11 port draws the same two examples on a software Vulkan, under the
-> validation layer (CI does, on every push); the Wayland port's Vulkan path has not been run — see
+> voxel-axle draws through it. On Linux the X11 port draws the same two examples on a software
+> Vulkan, under the validation layer (CI does, on every push); the Wayland port draws them too, on
+> Weston, which CI does not repeat — see
 > [How it is checked](#how-it-is-checked-and-what-is-not).
 
 Work of the program's own — kernels, draws into images — goes to a `GpuDevice`: one without a window, or
@@ -462,8 +463,8 @@ its `gpu_cube.bmp`, and `gpu_shaders.bmp`, with those of the version before, byt
 
 **Not checked:** any device but one AMD discrete GPU and lavapipe; that the built-in shading's
 picture is right (its pixels are compared between versions, not against a reference); that the
-embedded SPIR-V is what the GLSL compiles to (see [Changing a shader](#changing-a-shader)); Wayland
-surface creation; a swapchain rebuilt, by a gate — a window was resized 25 times and minimised by
+embedded SPIR-V is what the GLSL compiles to (see [Changing a shader](#changing-a-shader)); a
+swapchain rebuilt, by a gate — a window was resized 25 times and minimised by
 hand under the validation layer, on Windows, without a message, and no run in the tree does it; a
 lost device or surface (the paths are written, not provoked); high-DPI; multiple monitors.
 
@@ -491,7 +492,7 @@ pixels within four levels of each other.
 
 ## Limits and next steps
 
-* **Linux: the Vulkan path has run on a software device only**, through X11; on Wayland it has not run.
+* **Linux: the Vulkan path has run on a software device only**, through X11 and through Wayland.
 * **A program's shaders are SPIR-V it compiles itself** (`tools/spirv_tables.py`); the CPU
   fallback cannot run them. A pass reads two colour targets and the depth, no more.
 * **No shadow maps, no instancing**, and MSAA only when asked for (`RendererDesc.samples`). A program

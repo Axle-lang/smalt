@@ -11,13 +11,13 @@ name: CI
 #   linux     the X11 port: every example built, the headless checks run, and the GPU examples run on
 #             a software Vulkan (lavapipe) under the validation layer;
 #   wayland   the Wayland port, selected on the probe's dependency edge: the probe's ports table shows which
-#             backend is active. The port does not compile with 0.18.1 yet, so its build reports without
-#             failing the run until it does.
+#             backend is active, and it is linked against libwayland and started. No compositor runs
+#             here, so no window is opened.
 #
 # The other graphical examples are built and not run: a runner has no display or GPU. The headless ones (`self_check`,
 # `proc_check`, `gpu_check`, `audio_check`) answer with their failure count as the exit code. `proc_check`
-# checks the Win32 window procedure, so it runs on Windows only; `audio_check` may find no sound device on a
-# runner, and reports without failing the run.
+# checks the port's event path in a hidden window, so on Linux it runs under Xvfb; `audio_check` may find no
+# sound device on a runner, and reports without failing the run.
 on:
   push:
     branches: [dev, main]
@@ -157,7 +157,7 @@ jobs:
             (cd "$d" && axle build)
           done
 
-      # `proc_check` is the Win32 window procedure (`SendMessageW`), so it is run on Windows only.
+      # `proc_check` opens a window: it runs below, once there is a display.
       - name: Run the headless checks
         run: |
           failed=""
@@ -171,6 +171,9 @@ jobs:
       # GPU backend runs here, under the Khronos validation layer.
       - name: Install a software Vulkan and the validation layer
         run: sudo apt-get install -y mesa-vulkan-drivers vulkan-validationlayers xvfb
+
+      - name: Check the X11 event path
+        run: xvfb-run -a ./examples/proc_check/target/proc_check
 
       - name: Run the GPU examples on a software Vulkan
         run: xvfb-run -a bash tools/vulkan_check.sh
@@ -213,19 +216,12 @@ jobs:
           axle ports | tee ports.txt
           grep -q 'wayland.*active' ports.txt
 
-      # The probe proves the selection. With 0.24.0 the port passes
-      # `axle check --deep` (checked from Windows), but it has never been
-      # linked against libwayland, so this step reports without failing the
-      # run until it is green; that is the day to flip `continue-on-error` to
-      # false.
+      # The probe proves the selection and the link, and checks the backend's records; it
+      # needs no compositor.
       - name: Build the probe
-        id: build
-        continue-on-error: true
         working-directory: tools/wayland_check
         run: axle build
 
       - name: Run the probe
-        if: steps.build.outcome == 'success'
-        continue-on-error: true
         working-directory: tools/wayland_check
         run: ./target/wayland_check
