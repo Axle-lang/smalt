@@ -2,44 +2,21 @@
 //
 // Compiling a pipeline takes from one to hundreds of milliseconds. Every one a device makes
 // goes through its `VkPipelineCache`, so two that share shaders share the work; and when the
-// program names a file, what the cache holds is in it at the next start.
+// program names a file, what the cache holds is in it at the next start (`kept_pipelines`).
 //
-// # The file
-//
-//     bytes 0 ..  7   PIPELINE_FILE_MARK
-//     bytes 8 .. 15   the digest of what follows
-//     bytes 16 ..     the driver's data
-//
-// The driver refuses data of another GPU or another version of itself, but it trusts the rest:
-// a file cut short by a crash could crash it in turn. The digest is what tells. A file that
-// cannot be read, or is wrong in any way, is an empty cache, and is written over at the end.
-//
-// Unless nothing was compiled that it did not hold: a device that only looked at the file, or
-// one of another GPU that made no pipeline, leaves it as it found it.
+// The file is written when the device closes, unless nothing was compiled that it did not hold:
+// a device that made no pipeline leaves it as it found it, even one of another GPU.
 
+use crate::gpu::device::kept_pipelines::KeptPipelines;
 use crate::gpu::device::vk_error::VkErr;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
-use crate::platform::plain_file::PlainFile;
 use crate::sys::vk::vk_table::VkTable;
 use crate::sys::vk::vk_types::{VkInit, VkPipelineCacheCreateInfo};
 
-/** "SMALTPC1", as the file starts. */
-const PIPELINE_FILE_MARK : i64 = 3549769254284905811;
-
-/** Bytes before the driver's data. */
-const PIPELINE_FILE_HEAD : i64 = 16;
-
-/** The largest file that is believed: none a program makes comes near. */
-const PIPELINE_FILE_MOST : i64 = 268435456;
-
-/** FNV-1a's start and multiplier, for 64 bits. */
-const DIGEST_START : i64 = -3750763034362895579;
-const DIGEST_PRIME : i64 = 1099511628211;
-
-/** The pipeline cache of one device. */
+/** The pipeline cache of one device. `scratch` is where the driver writes its answers. */
 pub(crate) class PipelineCache {
-    /** `VkPipelineCache`; 0, which Vulkan takes for none, when there is no memory for one. */
+    /** `VkPipelineCache`; 0, which Vulkan takes for none, when the driver could not make one. */
     pub(crate) handle : i64 = 0;
 
     /** The file it is kept in; "" for none. */
@@ -53,59 +30,41 @@ pub(crate) class PipelineCache {
         self.path = path;
     }
 
-    /** Make it on `device`, with what the file holds. `scratch` takes the handle. */
+    /** Make it on `device`, with what the file holds. */
     pub(crate) fn open(mut self, table : VkTable, device : i64, scratch : i64) : void {
-        let size : i64 = self.fileBytes();
-        let file : i64 = Mem::takeZeroed(size.max(PIPELINE_FILE_HEAD));
-        if (file == 0) {
-            return;
-        }
-        let kept : i64 = self.readFile(file, size);
-        if (!self.make(table, device, scratch, file + PIPELINE_FILE_HEAD, kept) && kept > 0) {
+        if (!self.isKept() || !self.makeFromFile(table, device, scratch)) {
             self.make(table, device, scratch, 0, 0);
         }
-        Mem::release(file);
         self.start = self.dataBytes(table, device, scratch);
     }
 
-    /** Bytes of the driver's data now; 0 when it does not say. */
-    pub(file) fn dataBytes(self, table : VkTable, device : i64, scratch : i64) : i64 {
-        let count : ptr = Raw::at(scratch);
-        if (self.handle == 0
-            || !VkErr::ok(table.getPipelineCacheData(device, self.handle, count, Raw::nil()))) {
-            return 0;
+    /** Write the file if the cache learned something, and destroy the cache. */
+    pub(crate) fn close(mut self, table : VkTable, device : i64, scratch : i64) : void {
+        if (self.handle == 0) {
+            return;
         }
-        return Mem::qwordAt(scratch, 0);
+        if (self.isKept()) {
+            self.save(table, device, scratch);
+        }
+        table.destroyPipelineCache(device, self.handle);
+        self.handle = 0;
     }
 
-    /** Bytes of the file that is worth reading; 0 when there is none. */
-    pub(file) fn fileBytes(self) : i64 {
-        if (self.path.byteLength == 0) {
-            return 0;
-        }
-        let size : i64 = PlainFile::sizeOf(self.path);
-        if (size <= PIPELINE_FILE_HEAD || size > PIPELINE_FILE_MOST) {
-            return 0;
-        }
-        return size;
+    /** Whether the program named a file. */
+    pub(file) fn isKept(self) : bool {
+        return self.path.byteLength != 0;
     }
 
-    /** Read the file of `size` bytes to `file`; how many bytes of data are good, all or none. */
-    pub(file) fn readFile(self, file : i64, size : i64) : i64 {
-        if (size == 0 || PlainFile::read(self.path, file, size) != size) {
-            return 0;
-        }
-        return PipelineCache::goodBytes(file, size);
-    }
-
-    /** Bytes of driver's data in the file of `size` bytes at `file`; 0 unless all of it is good. */
-    pub(file) static fn goodBytes(file : i64, size : i64) : i64 {
-        let bytes : i64 = size - PIPELINE_FILE_HEAD;
-        let digest : i64 = PipelineCache::digestOf(file + PIPELINE_FILE_HEAD, bytes);
-        if (Mem::qwordAt(file, 0) != PIPELINE_FILE_MARK || Mem::qwordAt(file, 8) != digest) {
-            return 0;
-        }
-        return bytes;
+    /** Make the Vulkan object from the file; false when it has no data or the driver refused. */
+    pub(file) fn makeFromFile(
+        mut self,
+        table : VkTable,
+        device : i64,
+        scratch : i64
+    ) : bool {
+        let kept : KeptPipelines = KeptPipelines::load(self.path);
+        defer kept.close();
+        return kept.bytes > 0 && self.make(table, device, scratch, kept.data(), kept.bytes);
     }
 
     /** Make the Vulkan object from the `bytes` bytes at `data`; whether the driver did. */
@@ -127,70 +86,30 @@ pub(crate) class PipelineCache {
         return true;
     }
 
-    /** Write the file if the cache learned something, and destroy the cache. */
-    pub(crate) fn close(mut self, table : VkTable, device : i64, scratch : i64) : void {
-        if (self.handle == 0) {
-            return;
+    /** Bytes of the driver's data now; 0 when it does not say. */
+    pub(file) fn dataBytes(self, table : VkTable, device : i64, scratch : i64) : i64 {
+        let count : ptr = Raw::at(scratch);
+        if (self.handle == 0
+            || !VkErr::ok(table.getPipelineCacheData(device, self.handle, count, Raw::nil()))) {
+            return 0;
         }
-        if (self.path.byteLength != 0) {
-            self.save(table, device, scratch);
-        }
-        table.destroyPipelineCache(device, self.handle);
-        self.handle = 0;
+        return Mem::qwordAt(scratch, 0);
     }
 
-    /** Ask the driver for its data, and keep it if there is more than at the start. */
+    /** Ask the driver for its data, and write the file if there is more than at the start. */
     pub(file) fn save(self, table : VkTable, device : i64, scratch : i64) : void {
         let bytes : i64 = self.dataBytes(table, device, scratch);
-        if (bytes == 0 || bytes == self.start) {
+        if (bytes == self.start) {
             return;
         }
-        let file : i64 = Mem::takeZeroed(PIPELINE_FILE_HEAD + bytes);
-        if (file == 0) {
-            return;
-        }
+        let kept = new KeptPipelines(bytes);
+        defer kept.close();
         let count : ptr = Raw::at(scratch);
-        let data : ptr = Raw::at(file + PIPELINE_FILE_HEAD);
-        if (VkErr::ok(table.getPipelineCacheData(device, self.handle, count, data))) {
-            let kept : i64 = Mem::qwordAt(scratch, 0);
-            PipelineCache::seal(file, kept);
-            PlainFile::write(self.path, file, PIPELINE_FILE_HEAD + kept);
+        let data : ptr = Raw::at(kept.data());
+        if (kept.bytes > 0
+            && VkErr::ok(table.getPipelineCacheData(device, self.handle, count, data))) {
+            kept.bytes = Mem::qwordAt(scratch, 0);
+            kept.save(self.path);
         }
-        Mem::release(file);
-    }
-
-    /** Fill in the head of `file`, whose `bytes` bytes of data are in place. */
-    pub(file) static fn seal(file : i64, bytes : i64) : void {
-        Mem::putQword(file, 0, PIPELINE_FILE_MARK);
-        Mem::putQword(file, 8, PipelineCache::digestOf(file + PIPELINE_FILE_HEAD, bytes));
-    }
-
-    /** Whether a file is taken whole, and refused cut short or with any one byte changed. */
-    pub(crate) static fn seesDamage() : bool {
-        let size : i64 = PIPELINE_FILE_HEAD * 4;
-        let file : i64 = Mem::takeZeroed(size);
-        defer Mem::release(file);
-        PipelineCache::seal(file, size - PIPELINE_FILE_HEAD);
-        if (PipelineCache::goodBytes(file, size) != size - PIPELINE_FILE_HEAD) {
-            return false;
-        }
-        for (i of 0..size) {
-            let was : i32 = Mem::byteAt(file, i);
-            Mem::putByte(file, i, was ^ 1);
-            if (PipelineCache::goodBytes(file, size) != 0) {
-                return false;
-            }
-            Mem::putByte(file, i, was);
-        }
-        return PipelineCache::goodBytes(file, size - 1) == 0;
-    }
-
-    /** The FNV-1a digest of the `bytes` bytes at `address`. */
-    pub(file) static fn digestOf(address : i64, bytes : i64) : i64 {
-        var digest : i64 = DIGEST_START;
-        for (i of 0..bytes) {
-            digest = (digest ^ ((Mem::byteAt(address, i) & 0xFF) as i64)) * DIGEST_PRIME;
-        }
-        return digest;
     }
 }

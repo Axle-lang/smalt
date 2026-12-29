@@ -250,6 +250,7 @@ a frame read back and checked.
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
  │             vk_mem · vk_heap · heap_ranges · heap_check · image_move                 │
  │             pass_builder · pipeline_builder · vk_make · roomy_buffer · view_area     │
+ │             pipeline_cache · kept_pipelines · kept_pipelines_check                   │
  │             and what `GpuDevice` adds, in COMPUTE.md                                 │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
  │ render/  video/  calx                                                                │

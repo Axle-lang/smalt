@@ -32,9 +32,8 @@ use crate::sys::vk::vk_types::{
     VkGraphicsPipelineCreateInfo, VkImageBlit, VkImageCreateInfo, VkImageMemoryBarrier,
     VkMemoryBarrier, VkImageViewCreateInfo, VkInstanceCreateInfo, VkMemoryAllocateInfo,
     VkPhysicalDeviceFeatures, VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkRect2D,
-    VkRenderPassBeginInfo,
-    VkRenderPassCreateInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo, VkShaderModuleCreateInfo,
-    VkSubmitInfo, VkViewport, VkWriteDescriptorSet
+    VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo,
+    VkShaderModuleCreateInfo, VkSubmitInfo, VkViewport, VkWriteDescriptorSet
 };
 
 /** The loaded Vulkan entry points. */

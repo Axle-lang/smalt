@@ -1,0 +1,39 @@
+// kept_pipelines_check — a damaged file of compiled pipelines, told from a good one.
+//
+// Every byte is damaged in turn, head and data alike, since any of them may be the one a crash
+// or a disk got wrong. `GpuCheck::keptPipelines` is how a test asks for it.
+
+use crate::gpu::device::kept_pipelines::KeptPipelines;
+use crate::kernel::mem::Mem;
+
+/** Bytes of data in the file that is damaged. */
+const KEPTCHECK_BYTES : i64 = 48;
+
+/** The check. */
+pub(crate) class KeptPipelinesCheck {
+    /** Whether a file is taken whole, and refused cut short or with any one byte changed. */
+    pub(crate) static fn run() : bool {
+        let kept = new KeptPipelines(KEPTCHECK_BYTES);
+        defer kept.close();
+        kept.seal();
+        if (!kept.isWhole() || KeptPipelinesCheck::missesOne(kept)) {
+            return false;
+        }
+        kept.bytes = KEPTCHECK_BYTES - 1;
+        return !kept.isWhole();
+    }
+
+    /** Whether some byte can change unseen. */
+    pub(file) static fn missesOne(kept : KeptPipelines) : bool {
+        for (at of kept.file..(kept.data() + kept.bytes)) {
+            let was : i32 = Mem::byteAt(at, 0);
+            Mem::putByte(at, 0, was ^ 1);
+            let missed : bool = kept.isWhole();
+            Mem::putByte(at, 0, was);
+            if (missed) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

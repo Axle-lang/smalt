@@ -26,17 +26,17 @@ use crate::sys::vk::vk_types::{
     VkGraphicsPipelineCreateInfo, VkImageBlit, VkImageCreateInfo, VkImageMemoryBarrier,
     VkMemoryBarrier, VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo,
     VkInstanceCreateInfo, VkMemoryAllocateInfo, VkOffset2D, VkOffset3D, VkPhysicalDeviceFeatures,
-    VkPipelineCacheCreateInfo,
-    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
-    VkPipelineDepthStencilStateCreateInfo, VkPipelineDynamicStateCreateInfo,
-    VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayoutCreateInfo,
-    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkPipelineVertexInputStateCreateInfo,
-    VkPipelineViewportStateCreateInfo, VkPresentInfoKHR, VkPushConstantRange, VkRect2D,
-    VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo,
-    VkShaderModuleCreateInfo, VkStencilOpState, VkSubmitInfo, VkSubpassDependency,
-    VkSubpassDescription, VkSwapchainCreateInfoKHR, VkVertexInputAttributeDescription,
-    VkVertexInputBindingDescription, VkViewport, VkWriteDescriptorSet, VkClearValue
+    VkPipelineCacheCreateInfo, VkPipelineColorBlendAttachmentState,
+    VkPipelineColorBlendStateCreateInfo, VkPipelineDepthStencilStateCreateInfo,
+    VkPipelineDynamicStateCreateInfo, VkPipelineInputAssemblyStateCreateInfo,
+    VkPipelineLayoutCreateInfo, VkPipelineMultisampleStateCreateInfo,
+    VkPipelineRasterizationStateCreateInfo, VkPipelineShaderStageCreateInfo,
+    VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo, VkPresentInfoKHR,
+    VkPushConstantRange, VkRect2D, VkRenderPassBeginInfo, VkRenderPassCreateInfo,
+    VkSamplerCreateInfo, VkSemaphoreCreateInfo, VkShaderModuleCreateInfo, VkStencilOpState,
+    VkSubmitInfo, VkSubpassDependency, VkSubpassDescription, VkSwapchainCreateInfoKHR,
+    VkVertexInputAttributeDescription, VkVertexInputBindingDescription, VkViewport,
+    VkWriteDescriptorSet, VkClearValue
 };
 
 /** Sizes and offsets of the Vulkan records, checked against the C headers. */

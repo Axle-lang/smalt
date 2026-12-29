@@ -744,8 +744,8 @@ fn checkHeap() : i32 {
 }
 
 /** A damaged file of compiled pipelines never reaches the driver. */
-fn checkPipelineFile() : i32 {
-    return expect(GpuCheck::pipelineFile(), "a damaged pipeline file is told from a good one");
+fn checkKeptPipelines() : i32 {
+    return expect(GpuCheck::keptPipelines(), "a damaged pipeline file is told from a good one");
 }
 
 /** The barriers of a batch: enough of them on random batches, and none that is not needed. */
@@ -856,7 +856,7 @@ fn main() : i32 {
     fails += checkShading();
     fails += checkConstants();
     fails += checkHeap();
-    fails += checkPipelineFile();
+    fails += checkKeptPipelines();
     fails += checkBarriers();
     fails += checkKernelScan();
     fails += checkMaterials();
