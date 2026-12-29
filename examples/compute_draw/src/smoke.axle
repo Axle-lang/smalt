@@ -3,13 +3,15 @@
 use calx::{Mat4d, Vec3d};
 use smalt::{
     Clock, Color, Events, GpuDevice, GpuError, ImageDesc, ImageFormat, ImageHandle, PlatformError,
-    Renderer, SamplerHandle, SamplingDesc, Scene, Window
+    Renderer, SamplerHandle, SamplingDesc, Scene, ShaderDesc, ShaderHandle, ShaderKind,
+    TextureHandle, Window
 };
 
 use crate::options::Options;
 use crate::picture_smoke::PictureSmoke;
 use crate::pixels::{Pixels, Shown};
 use crate::relief::Relief;
+use crate::shaders::Shaders;
 use crate::waves::Waves;
 
 /** Frames drawn before one is read: a stale buffer would show an older time. */
@@ -59,6 +61,7 @@ pub(crate) class Smoke {
             smoke.step(mut gfx, mut gpu, win, (i as f64) * STEP);
         }
         let failed : i32 = smoke.showsLatest(mut gfx, mut gpu, win)
+            + smoke.skipsPass(mut gfx, mut gpu, win)
             + smoke.leavesOut(mut gfx, mut gpu, win)
             + Smoke::refusesNumbers(mut gfx, mut gpu);
         // A window has one of the two at a time.
@@ -98,6 +101,51 @@ pub(crate) class Smoke {
         self.step(mut gfx, mut gpu, win, time);
         let claim : string = "a frame shows what the kernels sent right before it made";
         return Pixels::expect(gfx.captured(), Shown::Relief, time, claim);
+    }
+
+    /** A pass shows its texture, and is skipped once the image is released; how many are not so. */
+    fn skipsPass(
+        mut self,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        win : Window
+    ) : i32 ! GpuError {
+        let time : f64 = (FRAMES as f64) * STEP;
+        let other = new Waves(mut gpu);
+        other.advance(mut gpu, time);
+        let sampler : SamplerHandle = gpu.sampler(SamplingDesc { nearest: false });
+        let cover : TextureHandle = gfx.textureFrom(other.picture, sampler);
+        let veil : ShaderHandle = gfx.uploadShader(ShaderDesc {
+            kind: ShaderKind::Pass,
+            frag: Shaders::veil(),
+            fragBytes: Shaders::veilBytes(),
+        });
+        self.drawUnder(mut gfx, win, veil, cover);
+        let covered : i32 = Pixels::expect(
+            gfx.captured(),
+            Shown::Picture,
+            time,
+            "a pass shows an image of the device"
+        );
+        gpu.releaseImage(other.picture);
+        self.drawUnder(mut gfx, win, veil, cover);
+        let claim : string = "a pass whose image was released is skipped";
+        return covered + Pixels::expect(gfx.captured(), Shown::Relief, time, claim);
+    }
+
+    /** Draw the relief, then the pass `veil` with `cover` over it, and read the frame back. */
+    fn drawUnder(
+        mut self,
+        mut gfx : Renderer,
+        win : Window,
+        veil : ShaderHandle,
+        cover : TextureHandle
+    ) : void {
+        self.scene.reset();
+        self.relief.addTo(mut self.scene, Mat4d::identity());
+        self.scene.addPass(veil, cover, false);
+        gfx.captureNext();
+        gfx.render(mut self.scene, win);
     }
 
     /** A draw that reads a released buffer is not made, and the frame is; 1 when not. */

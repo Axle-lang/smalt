@@ -910,7 +910,7 @@ pub(crate) class VkBackend : GpuBackend {
         self.drawFullscreen(rec, back, layout);
     }
 
-    /** A program's pass, reading `inputs`, into a colour target or into the window. */
+    /** A program's pass, which can run, reading `inputs`, into a colour target or into the window. */
     pub(file) fn recordPass(
         mut self,
         rec : FrameRec,
@@ -919,14 +919,10 @@ pub(crate) class VkBackend : GpuBackend {
         inputs : PassInputs
     ) : void {
         let pipe : i64 = self.shaders.passPipeline(pass.shaderSlot, toWindow);
-        let set : i64 = self.textureSet(pass.texSlot);
-        if (pipe == 0 || set == 0) {
-            return;
-        }
         let layout : i64 = self.shaders.layoutOf(pass.shaderSlot, self.pipes.passLayout);
         self.bindPipe(rec, pipe, layout);
         self.bindGiven(rec, layout, pass.shaderSlot, pass.bindings);
-        self.bindTexture(rec, layout, set);
+        self.bindTexture(rec, layout, self.textureSet(pass.texSlot));
         self.bindSet(rec, layout, 2, self.targets.passSet(inputs.prev, inputs.kept));
         self.drawFullscreen(rec, pass, layout);
     }
@@ -1013,9 +1009,10 @@ pub(crate) class VkBackend : GpuBackend {
         ctx.table.cmdEndRenderPass(rec.cb);
     }
 
-    /** Whether `pass` has its shader, and all that its shader reads. */
+    /** Whether `pass` has its shader, its texture, and all else that its shader reads. */
     pub(file) fn canRun(self, pass : PassItem) : bool {
         return self.shaders.holds(pass.shaderSlot, ShaderKind::Pass)
+            && self.textureSet(pass.texSlot) != 0
             && self.canGive(pass.shaderSlot, pass.bindings);
     }
 

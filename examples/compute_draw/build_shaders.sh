@@ -14,4 +14,5 @@ cd "$here"
     "waves.comp:waves:The kernel that makes the heights" \
     "paint.comp:paint:The kernel that paints the picture" \
     "relief.vert:reliefVertex:The grid, raised by the heights" \
-    "relief.frag:reliefFragment:The picture on it"
+    "relief.frag:reliefFragment:The picture on it" \
+    "veil.frag:veil:The pass that covers the frame with the picture"
