@@ -23,6 +23,7 @@ use calx::Mat4d;
 use crate::gpu::device::barrier_check::BarrierCheck;
 use crate::gpu::device::gpu_caps::CapSet;
 use crate::gpu::device::heap_check::HeapCheck;
+use crate::gpu::device::kept_pipelines_check::KeptPipelinesCheck;
 use crate::gpu::device::spirv_scan::{SPIRV_KERNEL, SpirvScan};
 use crate::gpu::image::Image;
 use crate::gpu::mesh_builder::MeshBuilder;
@@ -167,6 +168,11 @@ pub class GpuCheck {
             return 5;
         }
         return 0;
+    }
+
+    /** Whether a file of compiled pipelines that is damaged is told from a good one. */
+    pub static fn keptPipelines() : bool {
+        return KeptPipelinesCheck::run();
     }
 
     /**

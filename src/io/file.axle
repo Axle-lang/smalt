@@ -19,6 +19,7 @@ use std::io::path::Path;
 
 use crate::kernel::blob::Blob;
 use crate::kernel::raw::Raw;
+use crate::platform::plain_file::PlainFile;
 use crate::platform::sys_file::SysFile;
 
 /** Whole-file reads. */
@@ -65,13 +66,7 @@ pub class AssetFile {
         if (base == 0 || bytes <= 0) {
             return 0;
         }
-        let stream = SysFile::open(path, AssetFile::MODE_READ);
-        if (Raw::isNil(stream)) {
-            return 0;
-        }
-        let got = fs::fread(Raw::at(base), 1, bytes, stream);
-        fs::fclose(stream);
-        return got;
+        return PlainFile::read(path, base, bytes);
     }
 
     /**

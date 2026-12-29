@@ -1,0 +1,151 @@
+// pipeline_file — the file a device keeps its compiled pipelines in.
+//
+// Devices one after the other, each given what the one before left. A cache may only ever change
+// how long compiling takes, so each has to get the right number from its kernel; what it learned
+// is seen in the size of the file. Two kernels are in it when a device started from what another
+// left, and one is when it could not use the file.
+
+use std::ffi::libc::fs;
+
+use smalt::{
+    AssetFile, BindingHandle, BufferHandle, GpuBatch, GpuDesc, GpuDevice, GpuError, KernelHandle,
+    Mem
+};
+
+use crate::steps::Steps;
+use crate::words::{Bench, Words};
+
+/** The file, in the directory the check runs in. */
+const KEPT_FILE : string = "device_check.pipelines";
+
+/** More bytes than a file of two kernels has. */
+const KEPT_MOST : i64 = 16777216;
+
+/** The check. */
+pub(crate) class PipelineFile {
+    desc : GpuDesc;
+
+    /** The file with both kernels in it, and its size. */
+    good     : Words;
+    goodSize : i64 = 0;
+
+    /** Where the file is read to when only its size matters. */
+    seen : Words;
+
+    /** Claims that failed. */
+    fails : i32 = 0;
+
+    /** On the GPU of `desc`. */
+    constructor(own desc : GpuDesc) {
+        desc.pipelineFile = KEPT_FILE;
+        self.desc = own desc;
+        self.good = new Words(KEPT_MOST);
+        self.seen = new Words(KEPT_MOST);
+    }
+
+    /** Run it on the GPU of `desc`; how many claims failed. */
+    pub(crate) static fn run(own desc : GpuDesc) : i32 ! GpuError {
+        let check = new PipelineFile(own desc);
+        defer check.good.close();
+        defer check.seen.close();
+        defer fs::remove(KEPT_FILE);
+        if (check.addsToFile()) {
+            check.replacesDamaged();
+            check.leavesAlone();
+            check.replacesCutShort();
+        } else {
+            println("  this driver has nothing to keep");
+        }
+        return check.fails;
+    }
+
+    /** A device adds its kernel to the file of another; false when the driver keeps nothing. */
+    fn addsToFile(mut self) : bool ! GpuError {
+        let second : i64 = self.afterNone(2);
+        let first : i64 = self.afterNone(1);
+        self.compile(2, "a device that starts from the file");
+        self.goodSize = AssetFile::readInto(KEPT_FILE, self.good.at, KEPT_MOST);
+        if (first == 0 && second == 0 && self.goodSize == 0) {
+            return false;
+        }
+        self.expect(
+            self.goodSize > first.max(second),
+            "it adds to the file (${first} to ${self.goodSize} bytes)"
+        );
+        return true;
+    }
+
+    /** One byte changed in the middle of the file: nothing in it is used. */
+    fn replacesDamaged(mut self) : void ! GpuError {
+        let middle : i64 = self.goodSize / 2;
+        let was : i32 = Mem::byteAt(self.good.at, middle);
+        Mem::putByte(self.good.at, middle, was ^ 0x55);
+        self.leave(self.goodSize);
+        Mem::putByte(self.good.at, middle, was);
+        self.compile(2, "a device whose file is damaged");
+        self.expect(self.size() < self.goodSize, "it starts again");
+    }
+
+    /** A device that compiles nothing does not write the file, even a bad one. */
+    fn leavesAlone(mut self) : void ! GpuError {
+        self.leave(self.goodSize / 2);
+        let gpu = new GpuDevice(self.desc);
+        gpu.close();
+        self.expect(self.size() == self.goodSize / 2, "a device that compiles nothing leaves it");
+    }
+
+    /** The last byte missing: nothing in the file is used. */
+    fn replacesCutShort(mut self) : void ! GpuError {
+        self.leave(self.goodSize - 1);
+        self.compile(2, "a device whose file is cut short");
+        self.expect(self.size() < self.goodSize - 1, "it starts again too");
+    }
+
+    /** Bytes of the file that a device which finds none leaves, with kernel `bias` in it. */
+    fn afterNone(mut self, bias : i32) : i64 ! GpuError {
+        fs::remove(KEPT_FILE);
+        self.compile(bias, "a device with no file yet");
+        return self.size();
+    }
+
+    /** Open a device, `who`, that compiles kernel `bias`, and close it. */
+    fn compile(mut self, bias : i32, who : string) : void ! GpuError {
+        self.expect(PipelineFile::computes(self.desc, bias), who);
+    }
+
+    /** Bytes of the file; 0 when there is none. */
+    fn size(self) : i64 {
+        return AssetFile::readInto(KEPT_FILE, self.seen.at, KEPT_MOST);
+    }
+
+    /** Make the file the first `count` bytes of the good one. */
+    fn leave(self, count : i64) : void {
+        let stream : ptr = fs::fopen(KEPT_FILE, "wb");
+        unsafe {
+            fs::fwrite(self.good.at as ptr, 1, count, stream);
+        }
+        fs::fclose(stream);
+    }
+
+    /** Count a claim that is false. */
+    fn expect(mut self, ok : bool, what : string) : void {
+        self.fails += Bench::expect(ok, what);
+    }
+
+    /** Whether a device of `desc` adds 3 and `bias` to a word that was 4. */
+    static fn computes(desc : GpuDesc, bias : i32) : bool ! GpuError {
+        let gpu = new GpuDevice(desc);
+        defer gpu.close();
+        let word : BufferHandle = Bench::deviceBuffer(mut gpu, 4);
+        let bound : BindingHandle = gpu.bind([word]);
+        let kernel : KernelHandle = gpu.kernel(Steps::desc(bias));
+        let batch = new GpuBatch();
+        batch.fill(word, 0, 4, 4);
+        Steps::add(mut batch, kernel, bound, 1, 3, 1);
+        Bench::finish(mut gpu, batch);
+        let got = new Words(4);
+        defer got.close();
+        Bench::fetch(mut gpu, word, got);
+        return got.int(0) == 7 + bias;
+    }
+}

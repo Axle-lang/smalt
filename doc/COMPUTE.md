@@ -188,6 +188,12 @@ refused, since the device was not made with it.
 one. Otherwise the best is taken: discrete before integrated, never a software Vulkan unless
 `GpuDesc.software` is set. `GpuDesc.maxVersion` lowers the version, to test what an older driver would do.
 
+Kernels and rasters are compiled by the driver when they are made. What it compiled is shared by
+everything the device makes, and with `GpuDesc.pipelineFile` it is kept in that file for the next
+start. The file is written when the device closes, if something new was compiled; a missing, damaged or
+foreign one is an empty cache, never an error. It holds one GPU's pipelines: a program that may run on
+two names a file for each.
+
 ## On a renderer's GPU
 
 A program that draws with `Renderer` has a device already, and `renderer.device()` is it: same GPU, same

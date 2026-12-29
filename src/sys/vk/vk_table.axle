@@ -31,9 +31,9 @@ use crate::sys::vk::vk_types::{
     VkDescriptorSetLayoutCreateInfo, VkDeviceCreateInfo, VkFenceCreateInfo, VkFramebufferCreateInfo,
     VkGraphicsPipelineCreateInfo, VkImageBlit, VkImageCreateInfo, VkImageMemoryBarrier,
     VkMemoryBarrier, VkImageViewCreateInfo, VkInstanceCreateInfo, VkMemoryAllocateInfo,
-    VkPhysicalDeviceFeatures, VkPipelineLayoutCreateInfo, VkRect2D, VkRenderPassBeginInfo,
-    VkRenderPassCreateInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo, VkShaderModuleCreateInfo,
-    VkSubmitInfo, VkViewport, VkWriteDescriptorSet
+    VkPhysicalDeviceFeatures, VkPipelineCacheCreateInfo, VkPipelineLayoutCreateInfo, VkRect2D,
+    VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkSamplerCreateInfo, VkSemaphoreCreateInfo,
+    VkShaderModuleCreateInfo, VkSubmitInfo, VkViewport, VkWriteDescriptorSet
 };
 
 /** The loaded Vulkan entry points. */
@@ -86,6 +86,9 @@ pub class VkTable {
     pDestroyFramebuffer : ptr = Raw::nil();
     pCreateGraphicsPipelines : ptr = Raw::nil();
     pDestroyPipeline : ptr = Raw::nil();
+    pCreatePipelineCache : ptr = Raw::nil();
+    pDestroyPipelineCache : ptr = Raw::nil();
+    pGetPipelineCacheData : ptr = Raw::nil();
     pCreateCommandPool : ptr = Raw::nil();
     pDestroyCommandPool : ptr = Raw::nil();
     pAllocateCommandBuffers : ptr = Raw::nil();
@@ -272,6 +275,9 @@ pub class VkTable {
         self.pDestroyFramebuffer = self.need(instance, "vkDestroyFramebuffer");
         self.pCreateGraphicsPipelines = self.need(instance, "vkCreateGraphicsPipelines");
         self.pDestroyPipeline = self.need(instance, "vkDestroyPipeline");
+        self.pCreatePipelineCache = self.need(instance, "vkCreatePipelineCache");
+        self.pDestroyPipelineCache = self.need(instance, "vkDestroyPipelineCache");
+        self.pGetPipelineCacheData = self.need(instance, "vkGetPipelineCacheData");
         self.pCreateDescriptorPool = self.need(instance, "vkCreateDescriptorPool");
         self.pDestroyDescriptorPool = self.need(instance, "vkDestroyDescriptorPool");
         self.pAllocateDescriptorSets = self.need(instance, "vkAllocateDescriptorSets");
@@ -752,6 +758,42 @@ pub class VkTable {
         unsafe {
             let f : extern "C" (i64, i64, ptr) => void = self.pDestroyPipeline as extern "C" (i64, i64, ptr) => void;
             f(device, pipeline, Raw::nil());
+        }
+    }
+
+    /** `VkResult vkCreatePipelineCache(VkDevice device, const VkPipelineCacheCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkPipelineCache* pPipelineCache)`. */
+    pub fn createPipelineCache(
+        self,
+        device : i64,
+        pCreateInfo : VkPipelineCacheCreateInfo,
+        pPipelineCache : ptr
+    ) : i32 {
+        unsafe {
+            let pCreateInfo_ : VkPipelineCacheCreateInfo = pCreateInfo;
+            let f : extern "C" (i64, ptr, ptr, ptr) => i32 = self.pCreatePipelineCache as extern "C" (i64, ptr, ptr, ptr) => i32;
+            return f(device, (&pCreateInfo_) as ptr, Raw::nil(), pPipelineCache);
+        }
+    }
+
+    /** `void vkDestroyPipelineCache(VkDevice device, VkPipelineCache pipelineCache, const VkAllocationCallbacks* pAllocator)`. */
+    pub fn destroyPipelineCache(self, device : i64, pipelineCache : i64) : void {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr) => void = self.pDestroyPipelineCache as extern "C" (i64, i64, ptr) => void;
+            f(device, pipelineCache, Raw::nil());
+        }
+    }
+
+    /** `VkResult vkGetPipelineCacheData(VkDevice device, VkPipelineCache pipelineCache, size_t* pDataSize, void* pData)`. */
+    pub fn getPipelineCacheData(
+        self,
+        device : i64,
+        pipelineCache : i64,
+        pDataSize : ptr,
+        pData : ptr
+    ) : i32 {
+        unsafe {
+            let f : extern "C" (i64, i64, ptr, ptr) => i32 = self.pGetPipelineCacheData as extern "C" (i64, i64, ptr, ptr) => i32;
+            return f(device, pipelineCache, pDataSize, pData);
         }
     }
 

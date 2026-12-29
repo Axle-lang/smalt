@@ -1,0 +1,115 @@
+// pipeline_cache — what the driver compiled, kept for the next pipeline and the next run.
+//
+// Compiling a pipeline takes from one to hundreds of milliseconds. Every one a device makes
+// goes through its `VkPipelineCache`, so two that share shaders share the work; and when the
+// program names a file, what the cache holds is in it at the next start (`kept_pipelines`).
+//
+// The file is written when the device closes, unless nothing was compiled that it did not hold:
+// a device that made no pipeline leaves it as it found it, even one of another GPU.
+
+use crate::gpu::device::kept_pipelines::KeptPipelines;
+use crate::gpu::device::vk_error::VkErr;
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_table::VkTable;
+use crate::sys::vk::vk_types::{VkInit, VkPipelineCacheCreateInfo};
+
+/** The pipeline cache of one device. `scratch` is where the driver writes its answers. */
+pub(crate) class PipelineCache {
+    /** `VkPipelineCache`; 0, which Vulkan takes for none, when the driver could not make one. */
+    pub(crate) handle : i64 = 0;
+
+    /** The file it is kept in; "" for none. */
+    path : string;
+
+    /** Bytes of the driver's data at the start: more at the end is something learned. */
+    start : i64 = 0;
+
+    /** Kept in `path`, and not made yet. */
+    constructor(path : string) {
+        self.path = path;
+    }
+
+    /** Make it on `device`, with what the file holds. */
+    pub(crate) fn open(mut self, table : VkTable, device : i64, scratch : i64) : void {
+        if (!self.isKept() || !self.makeFromFile(table, device, scratch)) {
+            self.make(table, device, scratch, 0, 0);
+        }
+        self.start = self.dataBytes(table, device, scratch);
+    }
+
+    /** Write the file if the cache learned something, and destroy the cache. */
+    pub(crate) fn close(mut self, table : VkTable, device : i64, scratch : i64) : void {
+        if (self.handle == 0) {
+            return;
+        }
+        if (self.isKept()) {
+            self.save(table, device, scratch);
+        }
+        table.destroyPipelineCache(device, self.handle);
+        self.handle = 0;
+    }
+
+    /** Whether the program named a file. */
+    pub(file) fn isKept(self) : bool {
+        return self.path.byteLength != 0;
+    }
+
+    /** Make the Vulkan object from the file; false when it has no data or the driver refused. */
+    pub(file) fn makeFromFile(
+        mut self,
+        table : VkTable,
+        device : i64,
+        scratch : i64
+    ) : bool {
+        let kept : KeptPipelines = KeptPipelines::load(self.path);
+        defer kept.close();
+        return kept.bytes > 0 && self.make(table, device, scratch, kept.data(), kept.bytes);
+    }
+
+    /** Make the Vulkan object from the `bytes` bytes at `data`; whether the driver did. */
+    pub(file) fn make(
+        mut self,
+        table : VkTable,
+        device : i64,
+        scratch : i64,
+        data : i64,
+        bytes : i64
+    ) : bool {
+        var info : VkPipelineCacheCreateInfo = VkInit::pipelineCacheCreateInfo();
+        info.initialDataSize = bytes;
+        info.pInitialData = Raw::at(data);
+        if (!VkErr::ok(table.createPipelineCache(device, info, Raw::at(scratch)))) {
+            return false;
+        }
+        self.handle = Mem::qwordAt(scratch, 0);
+        return true;
+    }
+
+    /** Bytes of the driver's data now; 0 when it does not say. */
+    pub(file) fn dataBytes(self, table : VkTable, device : i64, scratch : i64) : i64 {
+        let count : ptr = Raw::at(scratch);
+        if (self.handle == 0
+            || !VkErr::ok(table.getPipelineCacheData(device, self.handle, count, Raw::nil()))) {
+            return 0;
+        }
+        return Mem::qwordAt(scratch, 0);
+    }
+
+    /** Ask the driver for its data, and write the file if there is more than at the start. */
+    pub(file) fn save(self, table : VkTable, device : i64, scratch : i64) : void {
+        let bytes : i64 = self.dataBytes(table, device, scratch);
+        if (bytes == self.start) {
+            return;
+        }
+        let kept = new KeptPipelines(bytes);
+        defer kept.close();
+        let count : ptr = Raw::at(scratch);
+        let data : ptr = Raw::at(kept.data());
+        if (kept.bytes > 0
+            && VkErr::ok(table.getPipelineCacheData(device, self.handle, count, data))) {
+            kept.bytes = Mem::qwordAt(scratch, 0);
+            kept.save(self.path);
+        }
+    }
+}

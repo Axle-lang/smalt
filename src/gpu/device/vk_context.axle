@@ -28,6 +28,7 @@
 
 use crate::core::error::PlatformError;
 use crate::gpu::device::gpu_kind::GpuKind;
+use crate::gpu::device::pipeline_cache::PipelineCache;
 use crate::gpu::device::vk_adapter::{QueueFilter, VkAdapter};
 use crate::gpu::device::vk_error::VkErr;
 use crate::gpu::device::vk_features::VkFeatures;
@@ -62,7 +63,7 @@ const CTX_SCRATCH_BYTES : i64 = 4096;
 // The scratch block, laid out once so no two users share a byte. Offset 0 is the
 // single-value out parameter every create call writes and its caller reads at once.
 //
-//     0  ..   7   the out handle of a create call
+//     0  ..   7   the out handle of a create call; the size of the pipelines' data
 //    64  ..  67   the queue's priority, one float
 //   128  .. 151   `VkMemoryRequirements` (`vk_mem`)
 //   256  .. 263   one descriptor set being freed (`vk_graveyard`, `vk_textures`)
@@ -104,6 +105,9 @@ pub(crate) struct ContextDesc {
 
     /** The newest Vulkan to use; an older loader gives what it has. */
     pub version : i32;
+
+    /** The file the compiled pipelines are kept in; "" for none. */
+    pub pipelineFile : string = "";
 }
 
 /** A loaded Vulkan, an instance, and — once opened — a device and its queue. */
@@ -141,6 +145,9 @@ pub(crate) class VkContext {
     /** Whether the validation layer was asked for and found. */
     pub(crate) validating : bool = false;
 
+    /** What every pipeline is made through. */
+    pub(crate) pipelines : PipelineCache;
+
     /** The single-value out-parameter block. */
     pub(crate) scratch : i64 = 0;
 
@@ -155,6 +162,7 @@ pub(crate) class VkContext {
         self.table = new VkTable(SysGpuLoader::entry());
         self.limits = VkLimits { kind: GpuKind::Other };
         self.features = VkFeatures { anisotropy: false };
+        self.pipelines = new PipelineCache(desc.pipelineFile);
         self.desc = own desc;
         try {
             self.checkRecords();
@@ -245,6 +253,7 @@ pub(crate) class VkContext {
         self.createDevice(extensions);
         self.table.getDeviceQueue(self.device, self.family, 0, Raw::at(self.scratch));
         self.queue = Mem::qwordAt(self.scratch, 0);
+        self.pipelines.open(self.table, self.device, self.scratch);
     }
 
     /** Make the logical device: one queue, `features` and `extensions`. */
@@ -345,6 +354,7 @@ pub(crate) class VkContext {
             return;
         }
         self.table.deviceWaitIdle(self.device);
+        self.pipelines.close(self.table, self.device, self.scratch);
         self.table.destroyDevice(self.device);
         self.device = 0;
         self.queue = 0;

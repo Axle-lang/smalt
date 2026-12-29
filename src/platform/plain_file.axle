@@ -1,0 +1,49 @@
+// plain_file — whole files to and from memory the caller owns.
+//
+// A failure is an answer, never an error: what reads through this — an asset, a cache — has
+// something else to do when the file is not there. `io::file` is the public face of the same
+// thing for a program's assets.
+
+use std::ffi::libc::fs;
+
+use crate::kernel::raw::Raw;
+use crate::platform::sys_file::SysFile;
+
+/** `SEEK_END` — offsets are from the end of the file. */
+const PLAIN_SEEK_END : i32 = 2;
+
+/** Whole files. */
+pub(crate) class PlainFile {
+    /** The size of the file at `path`; 0 when it cannot be read. */
+    pub(crate) static fn sizeOf(path : string) : i64 {
+        let stream : ptr = SysFile::open(path, "rb");
+        if (Raw::isNil(stream)) {
+            return 0;
+        }
+        fs::fseek(stream, 0, PLAIN_SEEK_END);
+        let size : i64 = fs::ftell(stream);
+        fs::fclose(stream);
+        return size.max(0);
+    }
+
+    /** Read at most `bytes` bytes of `path` to `base`; how many there were. */
+    pub(crate) static fn read(path : string, base : i64, bytes : i64) : i64 {
+        let stream : ptr = SysFile::open(path, "rb");
+        if (Raw::isNil(stream)) {
+            return 0;
+        }
+        let got : i64 = fs::fread(Raw::at(base), 1, bytes, stream);
+        fs::fclose(stream);
+        return got;
+    }
+
+    /** Make `path` the `bytes` bytes at `base`; false when it could not be written whole. */
+    pub(crate) static fn write(path : string, base : i64, bytes : i64) : bool {
+        let stream : ptr = SysFile::open(path, "wb");
+        if (Raw::isNil(stream)) {
+            return false;
+        }
+        let put : i64 = fs::fwrite(Raw::at(base), 1, bytes, stream);
+        return fs::fclose(stream) == 0 && put == bytes;
+    }
+}

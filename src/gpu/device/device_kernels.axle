@@ -75,7 +75,7 @@ pub(crate) class DeviceKernels {
         infos[0].layout = layout;
         let r : i32 = compute.createComputePipelines(
             ctx.device,
-            0,
+            ctx.pipelines.handle,
             1,
             VkAddr::computePipelineCreateInfo(infos),
             Raw::at(ctx.scratch)

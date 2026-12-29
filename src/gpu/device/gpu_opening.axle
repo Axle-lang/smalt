@@ -36,6 +36,7 @@ pub(crate) class GpuOpening : Closeable {
                 software: desc.software || desc.index >= 0,
                 robust: desc.robust,
                 version: GpuOpening::versionOf(desc.maxVersion),
+                pipelineFile: desc.pipelineFile,
             },
             extensions
         );

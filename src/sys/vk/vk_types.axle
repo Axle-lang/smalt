@@ -30,6 +30,7 @@ use crate::sys::vk::vk_const::{
     VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
     VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
@@ -1300,6 +1301,24 @@ pub extern "C" struct VkCommandBufferBeginInfo {
     pub pInheritanceInfo : ptr;
 }
 
+/** `VkPipelineCacheCreateInfo` — 40 bytes. */
+pub extern "C" struct VkPipelineCacheCreateInfo {
+    /** `sType`, at byte 0. */
+    pub sType : i32;
+
+    /** `pNext`, at byte 8. */
+    pub pNext : ptr;
+
+    /** `flags`, at byte 16. */
+    pub flags : i32;
+
+    /** `initialDataSize`, at byte 24. */
+    pub initialDataSize : i64;
+
+    /** `pInitialData`, at byte 32. */
+    pub pInitialData : ptr;
+}
+
 /** `VkSemaphoreCreateInfo` — 24 bytes. */
 pub extern "C" struct VkSemaphoreCreateInfo {
     /** `sType`, at byte 0. */
@@ -2336,6 +2355,17 @@ pub class VkInit {
             pNext: Raw::nil(),
             flags: 0,
             pInheritanceInfo: Raw::nil(),
+        };
+    }
+
+    /** A `VkPipelineCacheCreateInfo` with its `sType` set. */
+    pub static fn pipelineCacheCreateInfo() : VkPipelineCacheCreateInfo {
+        return VkPipelineCacheCreateInfo {
+            sType: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+            pNext: Raw::nil(),
+            flags: 0,
+            initialDataSize: 0,
+            pInitialData: Raw::nil(),
         };
     }
 

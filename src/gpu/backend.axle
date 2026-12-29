@@ -74,6 +74,13 @@ pub struct RendererDesc {
      */
     pub softwareVulkan : bool = false;
 
+    /**
+     * A file to keep the compiled shaders in, so that the next start does not compile them again
+     * (the GPU backend); "" keeps them for this run only. A file that is missing, damaged or
+     * another GPU's is replaced when the renderer closes: name one file per GPU.
+     */
+    pub pipelineFile : string = "";
+
     /** Ask the Vulkan loader for its validation layer (a debugging aid; needs it installed). */
     pub validation : bool = false;
 

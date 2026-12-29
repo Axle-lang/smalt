@@ -34,6 +34,13 @@ pub struct GpuDesc {
 
     /** The newest version to use. Lowering it is for testing: capabilities come and go with it. */
     pub maxVersion : GpuVersion = GpuVersion::V1_2;
+
+    /**
+     * A file to keep the compiled pipelines in, so that the next start does not compile them
+     * again; "" keeps them for this run only. A file that is missing, damaged or another GPU's
+     * is replaced when the device closes, if it compiled anything: name one file per GPU.
+     */
+    pub pipelineFile : string = "";
 }
 
 /** Where a buffer lives, which is who can reach it. */

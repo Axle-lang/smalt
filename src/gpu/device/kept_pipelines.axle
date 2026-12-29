@@ -1,0 +1,108 @@
+// kept_pipelines — the file that what the driver compiled is kept in between two runs.
+//
+//     bytes 0 ..  7   KEPT_MARK
+//     bytes 8 .. 15   the digest of what follows
+//     bytes 16 ..     the driver's data
+//
+// The driver refuses data of another GPU or another version of itself, but it trusts the rest:
+// a file cut short by a crash could crash it in turn. The digest is what tells. A file that
+// cannot be read, or is wrong in any way, is one with no data.
+
+use crate::kernel::mem::Mem;
+use crate::platform::plain_file::PlainFile;
+
+/** "SMALTPC1", as the file starts. */
+const KEPT_MARK : i64 = 3549769254284905811;
+
+/** Where the digest is. */
+const KEPT_DIGEST : i64 = 8;
+
+/** Bytes before the driver's data. */
+const KEPT_HEAD : i64 = 16;
+
+/** The largest file that is believed: none a program makes comes near. */
+const KEPT_MOST : i64 = 268435456;
+
+/** FNV-1a's start and multiplier, for 64 bits. */
+const DIGEST_START : i64 = -3750763034362895579;
+const DIGEST_PRIME : i64 = 1099511628211;
+
+/** Such a file, in memory. */
+pub(crate) class KeptPipelines : Closeable {
+    /** Where the file starts; 0 when there was no memory for it. */
+    pub(crate) file : i64;
+
+    /** Bytes of the driver's data. */
+    pub(crate) bytes : i64 = 0;
+
+    /** Room for `bytes` bytes of data; for none when there is no memory. */
+    constructor(bytes : i64) {
+        self.file = Mem::takeZeroed(KEPT_HEAD + bytes);
+        if (self.file != 0) {
+            self.bytes = bytes;
+        }
+    }
+
+    /** The file at `path`, with no data unless it is there and whole. */
+    pub(crate) static fn load(path : string) : KeptPipelines {
+        let kept = new KeptPipelines(KeptPipelines::dataBytesOf(path));
+        if (kept.bytes > 0 && !kept.read(path)) {
+            kept.bytes = 0;
+        }
+        return kept;
+    }
+
+    /** Fill it from `path`; whether all of it came and is whole. */
+    pub(file) fn read(mut self, path : string) : bool {
+        let size : i64 = KEPT_HEAD + self.bytes;
+        return PlainFile::read(path, self.file, size) == size && self.isWhole();
+    }
+
+    /** Bytes of data the file at `path` has by its size; 0 when it is not worth reading. */
+    pub(file) static fn dataBytesOf(path : string) : i64 {
+        let size : i64 = PlainFile::sizeOf(path);
+        if (size <= KEPT_HEAD || size > KEPT_MOST) {
+            return 0;
+        }
+        return size - KEPT_HEAD;
+    }
+
+    /** Where the driver's data starts. */
+    pub(crate) fn data(self) : i64 {
+        return self.file + KEPT_HEAD;
+    }
+
+    /** Write the head that the data in place calls for. */
+    pub(crate) fn seal(mut self) : void {
+        Mem::putQword(self.file, 0, KEPT_MARK);
+        Mem::putQword(self.file, KEPT_DIGEST, self.digest());
+    }
+
+    /** Whether the head is the one that the data calls for. */
+    pub(crate) fn isWhole(self) : bool {
+        return Mem::qwordAt(self.file, 0) == KEPT_MARK
+            && Mem::qwordAt(self.file, KEPT_DIGEST) == self.digest();
+    }
+
+    /** Seal it and make it the file at `path`; false when it could not be written whole. */
+    pub(crate) fn save(mut self, path : string) : bool {
+        self.seal();
+        return PlainFile::write(path, self.file, KEPT_HEAD + self.bytes);
+    }
+
+    /** The FNV-1a digest of the data. */
+    pub(file) fn digest(self) : i64 {
+        let data : i64 = self.data();
+        var digest : i64 = DIGEST_START;
+        for (i of 0..self.bytes) {
+            digest = (digest ^ ((Mem::byteAt(data, i) & 0xFF) as i64)) * DIGEST_PRIME;
+        }
+        return digest;
+    }
+
+    /** Free it. */
+    pub(crate) fn close(mut self) : void {
+        Mem::release(self.file);
+        self.file = 0;
+    }
+}

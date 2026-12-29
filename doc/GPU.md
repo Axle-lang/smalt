@@ -250,6 +250,7 @@ a frame read back and checked.
  │             vk_names · vk_submissions · vk_graveyard · vk_cmd · vk_error             │
  │             vk_mem · vk_heap · heap_ranges · heap_check · image_move                 │
  │             pass_builder · pipeline_builder · vk_make · roomy_buffer · view_area     │
+ │             pipeline_cache · kept_pipelines · kept_pipelines_check                   │
  │             and what `GpuDevice` adds, in COMPUTE.md                                 │
  ├──────────────────────────────────────────────────────────────────────────────────────┤
  │ render/  video/  calx                                                                │
@@ -314,6 +315,7 @@ none.
 | A mesh's GPU buffers | `VkMeshes` slot | `VkMeshes::create` / `update` | `update` writes a *new* pair and buries the old | `VkBackend::recordDraw` |
 | When a GPU object may be destroyed | `VkGraveyard` | `bury…` at release; `sweep` at frame start | `sweep` runs after the slot's submission is waited on | — |
 | Which work has finished | `VkSubmissions.completed` | `VkSubmissions::wait`, under the device's lock | only grows | `VkGraveyard`, `VkBackend`, `GpuDevice` |
+| What the driver compiled | `PipelineCache`, of `VkContext` | the driver, at each pipeline made | from `makeDevice` to `closeDevice`, which writes `pipelineFile` | every pipeline made |
 | Device memory ranges | `HeapRanges`, one a block | `GpuHeap::alloc` / `release` | one thread at a time | `GpuHeap` |
 | The `Frame` and `Draw` shader blocks | mapped uniform / push memory | `VkFrame::writeFrame` / `writeDraw` | before submit | the shaders |
 | The 2-D layer's pixels | `Renderer.layer` (a block that only grows; outgrown ones kept until `close()`) | the program, through `overlay()` | cleared on first `overlay()` of a frame | the backend |
