@@ -92,7 +92,7 @@ pub(crate) struct LayoutChange {
     pub discards : bool = false;
 }
 
-/** The last write of a resource. */
+/** The last write of a resource, and who reads it. */
 struct LastWrite {
     pub time : i64 = 0;
 
@@ -101,6 +101,9 @@ struct LastWrite {
 
     /** The layout now. */
     pub layout : i32 = 0;
+
+    /** The lanes that ever read it: the others are not looked at. */
+    pub readers : i32 = 0;
 }
 
 /** Plans the barriers of one batch at a time. */
@@ -297,7 +300,16 @@ pub(crate) class BarrierPlan {
         if (!one.writes && !self.changesLayout(one)) {
             return found;
         }
-        for (lane of 0..LANES) {
+        return found | self.readersInTheWay(r, last.readers, to);
+    }
+
+    /** Which of `readers`, lanes that read resource `r`, lane number `to` has to wait for. */
+    pub(file) fn readersInTheWay(self, r : i64, readers : i32, to : i64) : i32 {
+        var found : i32 = 0;
+        var left : i32 = readers;
+        while (left != 0) {
+            let lane : i32 = GpuLanes::firstOf(left);
+            left = left & (left - 1);
             let read : i64 = self.reads[r * (LANES as i64) + (lane as i64)];
             if (read >= self.ordered[(lane * LANES) as i64 + to]) {
                 found = found | (1 << lane);
@@ -311,10 +323,21 @@ pub(crate) class BarrierPlan {
         if (b.isNone()) {
             return;
         }
-        for (pair of 0..(LANES * LANES)) {
-            if (GpuLanes::has(b.from, pair / LANES) && GpuLanes::has(b.to, pair % LANES)) {
-                self.ordered[pair as i64] = self.now;
-            }
+        let from : i32 = GpuLanes::ofCommands(b.from);
+        let to : i32 = GpuLanes::ofCommands(b.to);
+        var left : i32 = from;
+        while (left != 0) {
+            self.passFrom(GpuLanes::firstOf(left), to);
+            left = left & (left - 1);
+        }
+    }
+
+    /** Lane number `lane` is over, up to the current step, for the lanes of `to`. */
+    pub(file) fn passFrom(mut self, lane : i32, to : i32) : void {
+        var left : i32 = to;
+        while (left != 0) {
+            self.ordered[(lane * LANES + GpuLanes::firstOf(left)) as i64] = self.now;
+            left = left & (left - 1);
         }
     }
 
@@ -329,6 +352,7 @@ pub(crate) class BarrierPlan {
             self.changeLayout(one);
         } else if (!one.writes) {
             self.reads[r * (LANES as i64) + (lane as i64)] = self.now;
+            self.writes[r].readers = self.writes[r].readers | (1 << lane);
             return;
         }
         self.writes[r].time = self.now;

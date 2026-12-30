@@ -4,6 +4,8 @@
 // is one stage with everything it can read and write. A set of lanes is a bit mask, which is
 // what a barrier is made of (`barrier_plan`).
 
+use std::core::bits::trailingZeros32;
+
 use crate::sys::vk::vk_const::{
     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -54,17 +56,23 @@ pub(crate) class GpuLanes {
         return 1 << (lane as i32);
     }
 
-    /** Whether lane number `lane` is in `set`. */
-    pub(crate) static fn has(set : i32, lane : i32) : bool {
-        return ((set | GpuLanes::spread(set)) & (1 << lane)) != 0;
+    /** The lowest lane number in `set`, which has one; `set & (set - 1)` is the set without it. */
+    pub(crate) static fn firstOf(set : i32) : i32 {
+        return trailingZeros32(set);
     }
 
-    /** Every lane of a command when `set` has `Every`, else none. */
-    pub(file) static fn spread(set : i32) : i32 {
+    /** Whether lane number `lane` is in `set`. */
+    pub(crate) static fn has(set : i32, lane : i32) : bool {
+        return (GpuLanes::ofCommands(set) & (1 << lane)) != 0;
+    }
+
+    /** The lanes of `set` a command can use: each of them, when it has `Every`. */
+    pub(crate) static fn ofCommands(set : i32) : i32 {
+        let all : i32 = (1 << LANES) - 1;
         if ((set & GpuLanes::only(Lane::Every)) != 0) {
-            return (1 << LANES) - 1;
+            return all;
         }
-        return 0;
+        return set & all;
     }
 
     /** The `VkPipelineStageFlags` of `set`. */
@@ -85,10 +93,10 @@ pub(crate) class GpuLanes {
     /** The bits `bitsOf` gives for each lane of `set`, together. */
     pub(file) static fn gather(set : i32, bitsOf : (i32) => i32) : i32 {
         var bits : i32 = 0;
-        for (l of 0..((Lane::Every as i32) + 1)) {
-            if ((set & (1 << l)) != 0) {
-                bits = bits | bitsOf(l);
-            }
+        var left : i32 = set;
+        while (left != 0) {
+            bits = bits | bitsOf(GpuLanes::firstOf(left));
+            left = left & (left - 1);
         }
         return bits;
     }

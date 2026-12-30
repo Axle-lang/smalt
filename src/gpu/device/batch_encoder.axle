@@ -73,10 +73,11 @@ pub(crate) class BatchEncoder {
         }
         self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.start());
         for (i of 0..batch.length()) {
-            if (batch.op(i).kind == OpKind::TargetBegin) {
+            let op : BatchOp = batch.op(i);
+            if (op.kind == OpKind::TargetBegin) {
                 self.beginTarget(vulkan, mut cmd, mut objects, mut slot, batch, i);
             } else {
-                self.command(vulkan, mut cmd, objects, slot, batch, batch.op(i));
+                self.command(vulkan, mut cmd, objects, slot, batch, op);
             }
         }
         self.wait(vulkan, mut cmd, cb, objects, self.uses.plan.finish());
