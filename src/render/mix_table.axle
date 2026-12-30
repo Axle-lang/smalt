@@ -1,0 +1,41 @@
+// mix_table — `Color::mix` of any pixel with one colour, without its divisions.
+//
+// A mix is three divisions a pixel, and a large rectangle asks for the same 256 of each channel
+// over and over. They are worked out once, by `Color::mix` itself, so the answers are its own.
+
+use crate::kernel::mem::Mem;
+use crate::render::color::Color;
+
+/** Where the greens and the blues begin, after the 256 reds. */
+const MIX_GREENS : i64 = 256;
+const MIX_BLUES : i64 = 512;
+
+/** What each channel of a pixel becomes, already in its place in the word. */
+pub(crate) class MixTable {
+    /** The 256 reds, then the greens, then the blues. */
+    parts : i32[];
+
+    /** For pixels moved `num`/`den` of the way towards `packed`. */
+    constructor(packed : i32, num : i32, den : i32) {
+        self.parts = new i32[768];
+        for (v of 0..256) {
+            let mixed : i32 = Color::mix(Color::packBytes(v, v, v), packed, num, den);
+            self.parts[v as i64] = mixed & 0xFF0000;
+            self.parts[MIX_GREENS + (v as i64)] = mixed & 0xFF00;
+            self.parts[MIX_BLUES + (v as i64)] = mixed & 0xFF;
+        }
+    }
+
+    /** Mix the `count` words from word `at` of the plane at `base`, in place. */
+    pub(crate) fn mixRun(self, base : i64, at : i64, count : i64) : void {
+        // The address, not the array: an index is a byte, and its check would be half the cost.
+        let parts : i64 = Mem::addressOf(self.parts);
+        for (i of at..(at + count)) {
+            let old : i32 = Mem::wordOf(base, i);
+            let red : i32 = Mem::wordOf(parts, Color::red(old) as i64);
+            let green : i32 = Mem::wordOf(parts, MIX_GREENS + (Color::green(old) as i64));
+            let blue : i32 = Mem::wordOf(parts, MIX_BLUES + (Color::blue(old) as i64));
+            Mem::putWordOf(base, i, red | green | blue);
+        }
+    }
+}
