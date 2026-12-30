@@ -57,8 +57,8 @@ use crate::gpu::device::raster_desc::RasterDesc;
 use crate::gpu::device::raster_review::RasterReview;
 use crate::kernel::mem::Mem;
 
-/** Nanoseconds a wait keeps the lock at a time, so that other threads get their turn. */
-const WAIT_SLICE : i64 = 1000000;
+/** Nanoseconds in a millisecond. */
+const NS_PER_MS : i64 = 1000000;
 
 /** A GPU, open for work. */
 pub class GpuDevice : Closeable {
@@ -296,22 +296,39 @@ pub class GpuDevice : Closeable {
 
     /** Whether the work of `ticket` is over. */
     pub fn isDone(mut self, ticket : GpuTicket) : bool ! GpuError {
-        return self.waitSlice(ticket, 0);
+        synchronized (self) {
+            self.core.checkOpen();
+            self.core.checkTicket(ticket);
+            return self.core.waitFor(ticket.serial, 0);
+        }
     }
 
     /**
      * Wait for the work of `ticket`, `ms` milliseconds at most; false when it is not over by
-     * then. Other threads can use the device meanwhile.
+     * then. Other threads can use the device meanwhile: this holds its lock only to ask, before
+     * and after, and is late by as long as another keeps it then.
      */
     pub fn wait(mut self, ticket : GpuTicket, ms : i32) : bool ! GpuError {
-        var left : i64 = (ms as i64) * 1000000;
-        while (left > WAIT_SLICE) {
-            if (self.waitSlice(ticket, WAIT_SLICE)) {
-                return true;
-            }
-            left -= WAIT_SLICE;
+        if (!self.lendUnlessDone(ticket)) {
+            return true;
         }
-        return self.waitSlice(ticket, left.max(0));
+        self.core.subs.awaitLent(
+            self.core.vulkan.ctx,
+            ticket.serial,
+            (ms.max(0) as i64) * NS_PER_MS
+        );
+        return self.isDone(ticket);
+    }
+
+    /** Be lent the fence of `ticket` to wait for; false when its work is over. */
+    pub(file) fn lendUnlessDone(mut self, ticket : GpuTicket) : bool ! GpuError {
+        synchronized (self) {
+            if (self.isDone(ticket)) {
+                return false;
+            }
+            self.core.subs.lend(ticket.serial);
+            return true;
+        }
     }
 
     /**
@@ -440,15 +457,6 @@ pub class GpuDevice : Closeable {
             if (!self.lent) {
                 self.core.close();
             }
-        }
-    }
-
-    /** One slice of `wait`, under the lock. */
-    pub(file) fn waitSlice(mut self, ticket : GpuTicket, ns : i64) : bool ! GpuError {
-        synchronized (self) {
-            self.core.checkOpen();
-            self.core.checkTicket(ticket);
-            return self.core.waitFor(ticket.serial, ns);
         }
     }
 }

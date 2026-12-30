@@ -7,25 +7,19 @@
 //
 // # Fences
 //
-// Vulkan 1.0's way to know is a fence per submission. They live in a ring: serial N uses
-// slot `N % RING`, so finding a serial's fence is arithmetic, and sending a submission
-// whose slot is still taken first waits for the one that took it, `RING` submissions ago.
-// A fence is reset immediately before the submission that signals it, never earlier: work
-// given up on before it was sent leaves no fence that nothing will ever signal.
+// Vulkan 1.0's way to know is a fence per submission. They live in a ring (`fence_ring`), and
+// sending a submission whose slot is still taken first waits for the one that took it, a whole
+// ring ago.
 //
 // `next()` is the serial the next submission will get. A resource let go of now can be
 // named only by submissions before it (`vk_graveyard`).
 
+use crate::gpu::device::fence_ring::FenceRing;
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_error::VkErr;
-use crate::kernel::mem::Mem;
-use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_addr::VkAddr;
 use crate::sys::vk::vk_const::{VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS, VK_TIMEOUT};
-use crate::sys::vk::vk_types::{VkInit, VkSubmitInfo};
-
-/** Submissions that can be unfinished at once. */
-const SUBMIT_RING : i32 = 64;
+use crate::sys::vk::vk_types::VkSubmitInfo;
 
 /** The submissions of one queue. */
 pub(crate) class VkSubmissions {
@@ -38,33 +32,21 @@ pub(crate) class VkSubmissions {
     /** The serial of the last submission sent. */
     last : i64 = 0;
 
-    /** The ring's fences; 0 until a slot is first used. */
-    fences : i64[];
-
-    /** Whether slot `i`'s fence was handed to a submission since it was last reset. */
-    spent : bool[];
+    /** What tells that each is over. */
+    fences : FenceRing;
 
     /** The one-element array a submit reads. */
     infos : VkSubmitInfo[];
 
-    /** The block a fence handle is passed through. */
-    block : i64 = 0;
-
     /** Nothing sent yet. */
     constructor() {
-        self.fences = new i64[SUBMIT_RING as i64];
-        self.spent = new bool[SUBMIT_RING as i64];
-        for (i of 0..(SUBMIT_RING as i64)) {
-            self.fences[i] = 0;
-            self.spent[i] = false;
-        }
+        self.fences = new FenceRing();
         self.infos = new VkSubmitInfo[1];
-        self.block = Mem::takeZeroed(8);
     }
 
-    /** Whether it can be used: false when its block could not be had. */
+    /** Whether it can be used: false when there was no memory for the fences. */
     pub(crate) fn isReady(self) : bool {
-        return self.block != 0;
+        return self.fences.isReady();
     }
 
     /** The serial the next submission will get. */
@@ -83,12 +65,12 @@ pub(crate) class VkSubmissions {
      */
     pub(crate) fn submit(mut self, ctx : VkContext, info : VkSubmitInfo) : i32 {
         let serial : i64 = self.next();
-        let slot : i64 = serial % (SUBMIT_RING as i64);
-        var r : i32 = self.wait(ctx, serial - (SUBMIT_RING as i64), VkSubmissions::FOREVER);
+        let slot : i64 = FenceRing::slotOf(serial);
+        var r : i32 = self.wait(ctx, serial - FenceRing::SIZE, VkSubmissions::FOREVER);
         if (!VkErr::ok(r)) {
             return r;
         }
-        r = self.readyFence(ctx, slot);
+        r = self.fences.prepare(ctx, slot);
         if (!VkErr::ok(r)) {
             return r;
         }
@@ -97,38 +79,14 @@ pub(crate) class VkSubmissions {
             ctx.queue,
             1,
             VkAddr::submitInfo(self.infos),
-            self.fences[slot]
+            self.fences.at(slot)
         );
         if (!VkErr::ok(r)) {
             return r;
         }
-        self.spent[slot] = true;
+        self.fences.spend(slot);
         self.last = serial;
         return VK_SUCCESS;
-    }
-
-    /** Make slot `slot`'s fence unsignalled: create it, or reset it if it was used. */
-    pub(file) fn readyFence(mut self, ctx : VkContext, slot : i64) : i32 {
-        if (self.fences[slot] == 0) {
-            let r : i32 = ctx.table.createFence(
-                ctx.device,
-                VkInit::fenceCreateInfo(),
-                Raw::at(ctx.scratch)
-            );
-            if (VkErr::ok(r)) {
-                self.fences[slot] = Mem::qwordAt(ctx.scratch, 0);
-            }
-            return r;
-        }
-        if (!self.spent[slot]) {
-            return VK_SUCCESS;
-        }
-        Mem::putQword(self.block, 0, self.fences[slot]);
-        let r : i32 = ctx.table.resetFences(ctx.device, 1, Raw::at(self.block));
-        if (VkErr::ok(r)) {
-            self.spent[slot] = false;
-        }
-        return r;
     }
 
     /**
@@ -144,12 +102,26 @@ pub(crate) class VkSubmissions {
             // Nothing will ever signal it: an answer, not a hang.
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        Mem::putQword(self.block, 0, self.fences[serial % (SUBMIT_RING as i64)]);
-        let r : i32 = ctx.table.waitForFences(ctx.device, 1, Raw::at(self.block), 1, ns);
+        let r : i32 = self.fences.wait(ctx, FenceRing::slotOf(serial), ns);
         if (r == VK_SUCCESS) {
             self.completed = serial;
         }
         return r;
+    }
+
+    /** Let the caller wait for `serial`, which is not over, without the lock: by `awaitLent`. */
+    pub(crate) fn lend(mut self, serial : i64) : void {
+        self.fences.lend(FenceRing::slotOf(serial));
+    }
+
+    /**
+     * Without the lock, wait until `serial`, which was lent, is over or `ns` nanoseconds have
+     * passed. Which of the two, `wait` tells under the lock.
+     */
+    pub(crate) fn awaitLent(self, ctx : VkContext, serial : i64, ns : i64) : void {
+        let slot : i64 = FenceRing::slotOf(serial);
+        self.fences.wait(ctx, slot, ns);
+        self.fences.giveBack(slot);
     }
 
     /** Bring `completed` up to date without waiting; `VK_SUCCESS`, or a lost device's error. */
@@ -168,13 +140,6 @@ pub(crate) class VkSubmissions {
 
     /** Destroy the fences: teardown, on an idle device. */
     pub(crate) fn destroy(mut self, ctx : VkContext) : void {
-        for (i of 0..(SUBMIT_RING as i64)) {
-            if (self.fences[i] != 0) {
-                ctx.table.destroyFence(ctx.device, self.fences[i]);
-                self.fences[i] = 0;
-            }
-        }
-        Mem::release(self.block);
-        self.block = 0;
+        self.fences.destroy(ctx);
     }
 }

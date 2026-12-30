@@ -256,8 +256,8 @@ turns on the Khronos layer, where it is installed.
 
 ## Threads
 
-Any thread may call any method of a `GpuDevice`: each takes the device's lock, and `wait` lets go of it
-every millisecond. To share one, hold it as `Shared<GpuDevice>` (`share new GpuDevice(…)`).
+Any thread may call any method of a `GpuDevice`: each takes the device's lock, but `wait` does not
+keep it while the GPU works. To share one, hold it as `Shared<GpuDevice>` (`share new GpuDevice(…)`).
 
 `submit` waits when 32 batches are unfinished, holding the lock until the oldest is over.
 
@@ -283,7 +283,8 @@ device_core         what is behind the lock, which a Renderer draws on too: send
     image_encoder, raster_encoder       those on images, and those that draw
   batch_slots         what each batch in flight has of its own; gpu_clock reads its times
   staging_shelf       the memory uploads go through
-  vk_submissions, vk_graveyard, vk_heap      described in doc/GPU.md
+  vk_submissions      which work is over; fence_ring lends a waiting thread what tells it
+  vk_graveyard, vk_heap      described in doc/GPU.md
 ```
 
 Some choices worth knowing:
@@ -315,7 +316,8 @@ map, two targets, four samples a texel; dependent dispatches in all three barrie
 random batches equal to the CPU doing one thing after the other; a hundred batches in flight; the nearest of
 2 048 words of 256 bits for 2 048 others, equal to the CPU's; a conjugate gradient in 64-bit floats that stops
 by itself, its residual computed by the CPU and two runs identical; mistakes refused; 5 000 buffers released
-while in use, 300 alive at once; four threads on one device. `--validate` turns the Khronos layer on,
+while in use, 300 alive at once; four threads on one device; waits that end
+with the work, or on time beside a longer one. `--validate` turns the Khronos layer on,
 `--vulkan-1.0` holds the version down, `--gpu=N` picks the GPU. CI runs it on a software Vulkan, both ways.
 
 It has run on an AMD discrete GPU and an AMD integrated one on Windows, and on lavapipe on Linux. NVIDIA and

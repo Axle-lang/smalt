@@ -12,6 +12,7 @@
 //   * a conjugate gradient in 64-bit floats that decides by itself when to stop;
 //   * mistakes, each refused with an error that says what it is;
 //   * thousands of buffers released while they are in use;
+//   * waits that end with the work, or on time beside a longer one;
 //   * four threads sending work to one device;
 //   * compiled pipelines kept in a file, and that file damaged.
 //
@@ -40,6 +41,7 @@ use crate::refusals::Refusals;
 use crate::scenes::Scenes;
 use crate::shuffle::Shuffle;
 use crate::threads::Threads;
+use crate::waits::Waits;
 
 /** The exit code: how many claims failed. */
 fn main() : i32 {
@@ -148,6 +150,8 @@ fn checkMisuse(mut gpu : GpuDevice) : i32 ! GpuError {
     if (gpu.has(Cap::Draw)) {
         fails += DrawRefusals::run(mut gpu);
     }
+    println("waits");
+    fails += Waits::run(Options::desc());
     println("lifetimes");
     fails += Lifetimes::run(mut gpu);
     println("threads");
