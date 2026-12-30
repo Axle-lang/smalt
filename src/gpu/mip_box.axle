@@ -1,0 +1,169 @@
+// mip_box — one mip level made from the one above it: each texel is the mean of a 2 x 2 box.
+//
+// The colour is weighted by alpha, so that a hole's colour does not leak into the edge beside
+// it, and alpha is the plain mean. A box with nothing visible in it is the plain mean of its
+// colours. Bytes are averaged as they are, or as the light they stand for.
+
+use crate::gpu::srgb_table::SrgbTable;
+use crate::kernel::mem::Mem;
+
+/** Keeps two channels of a word, with room above each for a sum. */
+const CHANNEL_PAIR : i32 = 0xFF00FF;
+
+/** A half of four, for both channels of a pair: what rounds their mean. */
+const PAIR_HALF : i32 = 0x20002;
+
+/** Four texels, `0xAARRGGBB`. */
+struct TexelBox {
+    pub a : i32;
+    pub b : i32;
+    pub c : i32;
+    pub d : i32;
+
+    /** Whether all four are opaque. */
+    fn isOpaque(self) : bool {
+        return ((self.a & self.b & self.c & self.d) >>> 24) == 255;
+    }
+
+    /** The four alphas, added. */
+    fn alpha(self) : i64 {
+        return TexelBox::channel(self.a, 24) + TexelBox::channel(self.b, 24)
+            + TexelBox::channel(self.c, 24)
+            + TexelBox::channel(self.d, 24);
+    }
+
+    /** The mean alpha, in place in a word. */
+    fn meanAlpha(self) : i32 {
+        return (((self.alpha() + 2) / 4) as i32) << 24;
+    }
+
+    /** The channel of `word` that starts at bit `shift`. */
+    static fn channel(word : i32, shift : i32) : i64 {
+        return ((word >>> shift) & 0xFF) as i64;
+    }
+
+    /** The mean of each channel, two channels at a time. */
+    fn plainMean(self) : i32 {
+        let low : i32 = (self.a & CHANNEL_PAIR) + (self.b & CHANNEL_PAIR) + (self.c & CHANNEL_PAIR)
+            + (self.d & CHANNEL_PAIR);
+        let high : i32 = ((self.a >>> 8) & CHANNEL_PAIR) + ((self.b >>> 8) & CHANNEL_PAIR)
+            + ((self.c >>> 8) & CHANNEL_PAIR)
+            + ((self.d >>> 8) & CHANNEL_PAIR);
+        return (((low + PAIR_HALF) >>> 2) & CHANNEL_PAIR)
+            | ((((high + PAIR_HALF) >>> 2) & CHANNEL_PAIR) << 8);
+    }
+
+    /** `word`'s channel at `shift`, times its alpha. */
+    static fn weighted(word : i32, shift : i32) : i64 {
+        return TexelBox::channel(word, shift) * TexelBox::channel(word, 24);
+    }
+
+    /** The mean of the channel at `shift`, weighted by alpha, whose sum `alpha` is not 0. */
+    fn weightedMean(self, shift : i32, alpha : i64) : i32 {
+        let sum : i64 = TexelBox::weighted(self.a, shift) + TexelBox::weighted(self.b, shift)
+            + TexelBox::weighted(self.c, shift)
+            + TexelBox::weighted(self.d, shift);
+        return ((sum + alpha / 2) / alpha) as i32;
+    }
+
+    /** The mean of the bytes as they are. */
+    fn mean(self) : i32 {
+        let alpha : i64 = self.alpha();
+        if (alpha == 0 || self.isOpaque()) {
+            return self.plainMean();
+        }
+        return self.meanAlpha() | (self.weightedMean(16, alpha) << 16)
+            | (self.weightedMean(8, alpha) << 8)
+            | self.weightedMean(0, alpha);
+    }
+
+    /** `word`'s channel at `shift` as light, times `weight`. */
+    static fn light(table : SrgbTable, word : i32, shift : i32, weight : i64) : f64 {
+        return table.light((word >>> shift) & 0xFF) * (weight as f64);
+    }
+
+    /** The mean light of the channel at `shift`, weighted by alpha, encoded again. */
+    fn lightMean(self, table : SrgbTable, shift : i32, alpha : i64) : i32 {
+        if (alpha == 0) {
+            let sum : f64 = TexelBox::light(table, self.a, shift, 1)
+                + TexelBox::light(table, self.b, shift, 1)
+                + TexelBox::light(table, self.c, shift, 1)
+                + TexelBox::light(table, self.d, shift, 1);
+            return table.byteOf(sum * 0.25);
+        }
+        let sum : f64 = TexelBox::light(table, self.a, shift, TexelBox::channel(self.a, 24))
+            + TexelBox::light(table, self.b, shift, TexelBox::channel(self.b, 24))
+            + TexelBox::light(table, self.c, shift, TexelBox::channel(self.c, 24))
+            + TexelBox::light(table, self.d, shift, TexelBox::channel(self.d, 24));
+        return table.byteOf(sum / (alpha as f64));
+    }
+
+    /** The mean of the light the bytes stand for. */
+    fn meanInLight(self, table : SrgbTable) : i32 {
+        let alpha : i64 = self.alpha();
+        return self.meanAlpha() | (self.lightMean(table, 16, alpha) << 16)
+            | (self.lightMean(table, 8, alpha) << 8)
+            | self.lightMean(table, 0, alpha);
+    }
+}
+
+/**
+ * One mip level of one layer: `w` x `h` texels from word `at` of the block at `base`.
+ *
+ * `base` is the address of an `i32[]` (`Mem::addressOf`), not the array itself: a struct
+ * literal that names a local array keeps it alive for good (Axle 0.24.0 leaks it), and
+ * the tail of a mip chain is tens of MiB.
+ */
+pub(crate) struct MipPlane {
+    pub base : i64;
+    pub at   : i64;
+    pub w    : i32;
+    pub h    : i32;
+
+    /** The texel at (`x`, `y`), clamped to the plane's last row and column. */
+    pub(file) fn texel(self, x : i32, y : i32) : i32 {
+        let cx : i32 = x.min(self.w - 1);
+        let cy : i32 = y.min(self.h - 1);
+        return Mem::wordOf(self.base, self.at + (cy as i64) * (self.w as i64) + (cx as i64));
+    }
+
+    /** The box that the texel at (`x`, `y`) of the level below is made of. */
+    pub(file) fn boxAt(self, x : i32, y : i32) : TexelBox {
+        return TexelBox {
+            a: self.texel(x * 2, y * 2),
+            b: self.texel(x * 2 + 1, y * 2),
+            c: self.texel(x * 2, y * 2 + 1),
+            d: self.texel(x * 2 + 1, y * 2 + 1),
+        };
+    }
+
+    /** Write the texel at (`x`, `y`). */
+    pub(file) fn put(self, x : i32, y : i32, word : i32) : void {
+        Mem::putWordOf(self.base, self.at + (y as i64) * (self.w as i64) + (x as i64), word);
+    }
+}
+
+/** The two ways to make a level. */
+pub(crate) class MipBox {
+    /** Fill `below` from `above`, averaging the bytes as they are. */
+    pub(crate) static fn shrink(above : MipPlane, below : MipPlane) : void {
+        for (y of 0..below.h) {
+            for (x of 0..below.w) {
+                below.put(x, y, above.boxAt(x, y).mean());
+            }
+        }
+    }
+
+    /** Fill `below` from `above`, averaging the light that `table` says the bytes stand for. */
+    pub(crate) static fn shrinkInLight(
+        above : MipPlane,
+        below : MipPlane,
+        table : SrgbTable
+    ) : void {
+        for (y of 0..below.h) {
+            for (x of 0..below.w) {
+                below.put(x, y, above.boxAt(x, y).meanInLight(table));
+            }
+        }
+    }
+}

@@ -44,6 +44,7 @@ use crate::audio::{clip, voice, voice_mix, block_pace, mixer, bank};
 use crate::core::{error, init, timer, pool, event, keyboard, mouse, pump};
 use crate::gpu::{free_slot, frame_pixels, backend, renderer};
 use crate::gpu::{handle, light, image, bc_image, bc_decode, mesh_builder, scene, shader};
+use crate::gpu::{srgb_table, mip_box};
 use crate::gpu::soft::backend_soft;
 use crate::gpu::device::{vk_error, vk_names, vk_limits, vk_features, vk_instance, vk_adapter};
 use crate::gpu::device::{vk_context, vk_heap, vk_mem, vk_cmd, vk_submissions, vk_graveyard};

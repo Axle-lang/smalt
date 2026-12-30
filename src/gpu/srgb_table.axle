@@ -1,0 +1,135 @@
+// srgb_table — sRGB bytes to linear light and back, without a power for each.
+//
+// A mip chain in linear light decodes four texels and encodes one, three channels each, and a
+// power costs more than all the rest of that work. Decoding a byte is a table of 256. Encoding
+// is one too, of the least light that gives each byte: the byte of some light is the last whose
+// least is not above it. `starts` says where to begin looking, so there is a step or two to go.
+//
+// The steps are found by asking the formula itself, down to the last bit of an `f64`, so the
+// tables answer what it would (`gpu_check` compares them).
+
+/** The parts light is cut into, each with the byte its darkest end encodes to. */
+const SRGB_PARTS : i64 = 4096;
+
+/** How far from its true place, in proportion, a step can be guessed by decoding. */
+const SRGB_DOUBT : f64 = 0.000001;
+
+/** What is taken from 1 to get the number just under it. */
+const SRGB_LAST_BIT : f64 = 0.00000000000000011102230246251565;
+
+/** Both ways between an sRGB byte and linear light, 0 to 1. */
+pub(crate) class SrgbTable {
+    /** The light of each byte. */
+    lights : f64[];
+
+    /** The least light that encodes to each byte, and past the last, more than there is. */
+    least : f64[];
+
+    /** The byte that the darkest light of each part encodes to. */
+    starts : i32[];
+
+    /** Empty: `fill` makes it answer. */
+    constructor() {
+        self.lights = new f64[0];
+        self.least = new f64[0];
+        self.starts = new i32[0];
+    }
+
+    /** Make the tables. */
+    pub(crate) fn fill(mut self) : void {
+        self.lights = new f64[256];
+        self.least = new f64[257];
+        self.starts = new i32[SRGB_PARTS + 1];
+        for (byte of 0..256) {
+            self.lights[byte as i64] = SrgbTable::decode(byte as f64);
+        }
+        for (byte of 1..256) {
+            self.least[byte as i64] = SrgbTable::leastOf(byte);
+        }
+        self.least[256] = 2.0;
+        self.fillStarts();
+    }
+
+    /** The light of `byte`, 0 to 255. */
+    pub(crate) fn light(self, byte : i32) : f64 {
+        return self.lights[byte as i64];
+    }
+
+    /**
+     * For how many of `count` lights from 0 to 1, and of the least light of each byte and the one
+     * just under it, the tables do not answer what the formula does.
+     */
+    pub(crate) fn mistakes(self, count : i32) : i32 {
+        var wrong : i32 = 0;
+        for (i of 0..=count) {
+            wrong += self.mistakeAt((i as f64) / (count as f64));
+        }
+        for (byte of 1..256) {
+            let least : f64 = self.least[byte as i64];
+            wrong += self.mistakeAt(least) + self.mistakeAt(least * (1.0 - SRGB_LAST_BIT));
+        }
+        return wrong;
+    }
+
+    /** 1 when `byteOf` is wrong about `light`, else 0. */
+    pub(file) fn mistakeAt(self, light : f64) : i32 {
+        return self.byteOf(light) == SrgbTable::encode(light) ? 0 : 1;
+    }
+
+    /** The byte of `light`, 0 to 1. */
+    pub(crate) fn byteOf(self, light : f64) : i32 {
+        var byte : i32 = self.starts[(light * (SRGB_PARTS as f64)).floorToInt()];
+        while (light >= self.least[(byte + 1) as i64]) {
+            byte += 1;
+        }
+        return byte;
+    }
+
+    /** The light of `value`, a byte or what is between two. */
+    pub(file) static fn decode(value : f64) : f64 {
+        let s : f64 = value / 255.0;
+        if (s <= 0.04045) {
+            return s / 12.92;
+        }
+        return ((s + 0.055) / 1.055).pow(2.4);
+    }
+
+    /** The byte of `light`, by the formula. */
+    pub(file) static fn encode(light : f64) : i32 {
+        let c : f64 = light.max(0.0).min(1.0);
+        var s : f64 = c * 12.92;
+        if (c > 0.0031308) {
+            s = 1.055 * c.pow(1.0 / 2.4) - 0.055;
+        }
+        return ((s * 255.0) + 0.5).floorToInt() as i32;
+    }
+
+    /** The least light whose byte is `byte` (from 1) or more: halved down to it. */
+    pub(file) static fn leastOf(byte : i32) : f64 {
+        let near : f64 = SrgbTable::decode((byte as f64) - 0.5);
+        var under : f64 = near * (1.0 - SRGB_DOUBT);
+        var enough : f64 = near * (1.0 + SRGB_DOUBT);
+        var middle : f64 = near;
+        while (middle > under && middle < enough) {
+            if (SrgbTable::encode(middle) >= byte) {
+                enough = middle;
+            } else {
+                under = middle;
+            }
+            middle = (under + enough) * 0.5;
+        }
+        return enough;
+    }
+
+    /** Fill `starts` from `least`. */
+    pub(file) fn fillStarts(mut self) : void {
+        var byte : i32 = 0;
+        for (part of 0..(SRGB_PARTS + 1)) {
+            let darkest : f64 = (part as f64) / (SRGB_PARTS as f64);
+            while (darkest >= self.least[(byte + 1) as i64]) {
+                byte += 1;
+            }
+            self.starts[part] = byte;
+        }
+    }
+}
