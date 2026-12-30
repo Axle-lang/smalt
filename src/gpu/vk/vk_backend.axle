@@ -65,6 +65,7 @@ use crate::gpu::vk::texture_shape::TextureShape;
 use crate::gpu::vk::vk_frame::{DRAW_BYTES, VkFrame};
 use crate::gpu::vk::vk_frame_reads::VkFrameReads;
 use crate::gpu::vk::vk_frame_slots::VkFrameSlots;
+use crate::gpu::vk::vk_instances::VkInstances;
 use crate::gpu::vk::vk_meshes::VkMeshes;
 use crate::gpu::vk::vk_overlay::VkOverlay;
 use crate::gpu::vk::vk_pipelines::VkPipelines;
@@ -84,18 +85,21 @@ use crate::video::window::Window;
 
 // Where the arguments the driver reads by pointer are in `block`.
 
-/** The vertex buffer of a draw, and its offset (always 0). */
+/** The vertex buffers of a draw, its mesh's and its instances', and their offsets (always 0). */
 const BLK_VERTEX : i64 = 0;
-const BLK_OFFSET : i64 = 8;
+const BLK_OFFSET : i64 = 16;
 
 /** The descriptor set being bound. */
-const BLK_SET : i64 = 16;
+const BLK_SET : i64 = 32;
 
 /** The clear values: colour (4 floats), then depth and stencil. */
-const BLK_CLEAR : i64 = 24;
+const BLK_CLEAR : i64 = 40;
 
 /** Bytes in `block`. */
-const BLK_BYTES : i64 = 56;
+const BLK_BYTES : i64 = 72;
+
+/** From how many draws alike on they are given to the GPU as one. */
+const VKB_MANY : i32 = 3;
 
 /** Shaders a program may have at once. */
 const VKB_SHADERS : i32 = 64;
@@ -107,6 +111,12 @@ const VKB_OWN_SAMPLERS : i32 = 4;
 struct FrameRec {
     cb : i64;
     f  : i32;
+}
+
+/** Copies of a mesh to draw: how many, and which instance is the first. */
+struct Copies {
+    count : i32;
+    first : i32 = 0;
 }
 
 /** A render pass to begin: the pass, the framebuffer it draws into, the colour it clears to. */
@@ -144,6 +154,9 @@ pub(crate) class VkBackend : GpuBackend {
     shaders  : VkShaders;
     reads    : VkFrameReads;
     uploads  : VkUploads;
+
+    /** Where the copies of what is drawn many times at once go. */
+    instances : VkInstances;
 
     /** Reusable argument storage; see the `BLK_` offsets. */
     block     : i64 = 0;
@@ -188,6 +201,7 @@ pub(crate) class VkBackend : GpuBackend {
         self.shaders = new VkShaders(VKB_SHADERS);
         self.reads = new VkFrameReads();
         self.uploads = new VkUploads();
+        self.instances = new VkInstances();
         self.packs = desc.compressedTextures;
 
         self.block = Mem::takeZeroed(BLK_BYTES);
@@ -829,14 +843,66 @@ pub(crate) class VkBackend : GpuBackend {
         );
     }
 
+    /**
+     * The draws of `scene` that start at position `k` of its order and can be recorded together;
+     * how many they are.
+     */
+    pub(file) fn recordDraws(mut self, rec : FrameRec, scene : Scene, k : i32) : i32 {
+        let first : DrawItem = scene.item(scene.orderAt(k));
+        let alike : i32 = scene.alikeFrom(k);
+        // A program's shader reads its matrix, and its own vector, from what is pushed.
+        if (alike >= VKB_MANY && !self.shaders.holds(first.shaderSlot, ShaderKind::Mesh)
+            && self.roomForCopies(scene.drawCount())) {
+            self.recordMany(rec, scene, k, alike);
+            return alike;
+        }
+        self.recordDraw(rec, first);
+        for (i of (k + 1)..(k + alike)) {
+            self.recordDraw(rec, scene.item(scene.orderAt(i)));
+        }
+        return alike;
+    }
+
+    /** Whether there is room for the copies a frame of `draws` draws can make. */
+    pub(file) fn roomForCopies(mut self, draws : i32) : bool {
+        let core = self.core();
+        return self.instances.makeRoom(core.vulkan.ctx, mut core.heap, draws);
+    }
+
+    /** The `count` draws from position `k` on, which look alike, as one. */
+    pub(file) fn recordMany(
+        mut self,
+        rec : FrameRec,
+        scene : Scene,
+        k : i32,
+        count : i32
+    ) : void {
+        let it : DrawItem = scene.item(scene.orderAt(k));
+        let set : i64 = self.textureSet(it.texSlot);
+        if (!self.meshes.canDraw(it.meshSlot) || set == 0) {
+            return;
+        }
+        let first : i32 = self.instances.length();
+        for (i of k..(k + count)) {
+            self.instances.add(scene.modelAt(i));
+        }
+        let blend : bool = it.material.opacity < 1.0;
+        let layout : i64 = self.pipes.layout;
+        self.bindPipe(
+            rec,
+            self.pipes.scenePipeline(blend, !it.material.cullBackface, true),
+            layout
+        );
+        self.bindTexture(rec, layout, set);
+        VkFrame::writeDraw(self.push, it);
+        self.pushDraw(rec, layout);
+        self.drawMesh(rec, it.meshSlot, Copies { count: count, first: first });
+    }
+
     /** One draw of the scene, with the built-in stages or the program's mesh shader. */
     pub(file) fn recordDraw(mut self, rec : FrameRec, it : DrawItem) : void {
-        let ctx = self.ctx();
-        let vb : i64 = self.meshes.vertexBuffer(it.meshSlot);
-        let ib : i64 = self.meshes.indexBuffer(it.meshSlot);
-        let count : i32 = self.meshes.indexCount(it.meshSlot);
         let set : i64 = self.textureSet(it.texSlot);
-        if (vb == 0 || ib == 0 || count <= 0 || set == 0) {
+        if (!self.meshes.canDraw(it.meshSlot) || set == 0) {
             return;
         }
         let blend : bool = it.material.opacity < 1.0;
@@ -850,21 +916,34 @@ pub(crate) class VkBackend : GpuBackend {
             self.bindPipe(rec, self.shaders.meshPipeline(it.shaderSlot, blend, cullNone), layout);
             self.bindGiven(rec, layout, it.shaderSlot, it.bindings);
         } else {
-            self.bindPipe(rec, self.pipes.scenePipeline(blend, cullNone), layout);
+            self.bindPipe(rec, self.pipes.scenePipeline(blend, cullNone, false), layout);
         }
         self.bindTexture(rec, layout, set);
         VkFrame::writeDraw(self.push, it);
         self.pushDraw(rec, layout);
-        Mem::putQword(self.block, BLK_VERTEX, vb);
+        self.drawMesh(rec, it.meshSlot, Copies { count: 1 });
+    }
+
+    /** Draw `copies` of the mesh in `slot`, which can be, with what is bound and pushed. */
+    pub(file) fn drawMesh(mut self, rec : FrameRec, slot : i32, copies : Copies) : void {
+        let ctx = self.ctx();
+        var streams : i32 = 1;
+        Mem::putQword(self.block, BLK_VERTEX, self.meshes.vertexBuffer(slot));
+        if (copies.count > 1) {
+            streams = 2;
+            Mem::putQword(self.block, BLK_VERTEX + 8, self.instances.handle());
+        }
         ctx.table.cmdBindVertexBuffers(
             rec.cb,
             0,
-            1,
+            streams,
             Raw::at(self.block + BLK_VERTEX),
             Raw::at(self.block + BLK_OFFSET)
         );
-        ctx.table.cmdBindIndexBuffer(rec.cb, ib, 0, self.meshes.indexType(it.meshSlot));
-        ctx.table.cmdDrawIndexed(rec.cb, count, 1, 0, 0, 0);
+        let indices : i64 = self.meshes.indexBuffer(slot);
+        ctx.table.cmdBindIndexBuffer(rec.cb, indices, 0, self.meshes.indexType(slot));
+        let count : i32 = self.meshes.indexCount(slot);
+        ctx.table.cmdDrawIndexed(rec.cb, count, copies.count, 0, 0, copies.first);
     }
 
     /** The full-screen triangle, with `item`'s vector pushed. */
@@ -966,8 +1045,10 @@ pub(crate) class VkBackend : GpuBackend {
         if (scene.hasBackground()) {
             self.recordBackground(rec, scene.background());
         }
-        for (k of 0..scene.drawCount()) {
-            self.recordDraw(rec, scene.item(scene.orderAt(k)));
+        self.instances.begin(rec.f);
+        var k : i32 = 0;
+        while (k < scene.drawCount()) {
+            k += self.recordDraws(rec, scene, k);
         }
         ctx.table.cmdEndRenderPass(rec.cb);
     }
@@ -1169,6 +1250,7 @@ pub(crate) class VkBackend : GpuBackend {
             self.slots.release(ctx, mut core.heap);
             self.overlay.release(ctx, mut core.heap);
             self.uploads.release(ctx, mut core.heap);
+            self.instances.release(ctx, mut core.heap);
             self.shaders.destroyAll(ctx);
             self.targets.release(ctx, mut core.heap, self.pipes);
             self.meshes.destroyAll(ctx, mut core.heap);

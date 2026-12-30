@@ -12,6 +12,7 @@ cd "$root"
     --out src/gpu/vk/spirv.axle --class Spirv --visibility "pub(crate)" \
     --header shaders/spirv_header.txt \
     "scene.vert:sceneVert:The lit scene's vertex stage" \
+    "scene_many.vert:sceneManyVert:The same, for a mesh drawn many times at once" \
     "scene.frag:sceneFrag:The lit scene's fragment stage" \
     "overlay.vert:overlayVert:The full-screen triangle — the overlay's, and every pass's" \
     "overlay.frag:overlayFrag:The 2-D overlay's colour-keyed fragment stage" \

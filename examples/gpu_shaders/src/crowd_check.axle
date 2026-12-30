@@ -1,0 +1,160 @@
+// crowd_check — a crowd drawn all at once is the crowd drawn one by one, pixel for pixel.
+//
+// Draws alike that follow each other are one draw to the GPU, through another vertex stage. The
+// same crowd is drawn twice: alike, then with a `shininess` that changes from each to the next.
+// Nothing shows it, as nothing here has a highlight, but it keeps them apart.
+
+use calx::{Mat4d, Vec3d};
+use smalt::{
+    Camera, Color, DirectionalLight, Fog, Frame, FramePixels, Image, Material, MeshBuilder,
+    MeshHandle, PointLight, Renderer, SamplerDesc, Scene, TextureHandle, Window
+};
+
+/** How many stand in each of the three groups. */
+const CROWD : i32 = 500;
+
+/** A square, `side` from its centre to its edges, with a colour a corner. */
+fn card(side : f64) : MeshBuilder {
+    let b = new MeshBuilder(4, 6);
+    b.face(
+        Vec3d::make(-side, -side, 0.0),
+        Vec3d::make(side, -side, 0.0),
+        Vec3d::make(side, side, 0.0),
+        Vec3d::make(-side, side, 0.0),
+        Vec3d::make(0.0, 0.0, 1.0),
+        0,
+        MeshBuilder::rgba(255, 220, 180, 255),
+        MeshBuilder::rgba(180, 255, 220, 255),
+        MeshBuilder::rgba(255, 255, 255, 255),
+        MeshBuilder::rgba(220, 180, 255, 255)
+    );
+    return b;
+}
+
+/** Where number `i` of group `group` stands: scattered, turned, and over one another. */
+fn placeOf(i : i32, group : i32) : Mat4d {
+    let x : f64 = ((i * 37 + group * 11) % 101) as f64;
+    let y : f64 = ((i * 53 + group * 29) % 67) as f64;
+    let z : f64 = ((i * 71 + group * 17) % 89) as f64;
+    let at = Mat4d::translation(Vec3d::make(x * 0.08 - 4.0, y * 0.08 - 2.7, -4.0 - z * 0.05));
+    return at.times(Mat4d::rotationY((i as f64) * 0.7)).times(Mat4d::rotationZ((i as f64) * 0.3));
+}
+
+/** The materials of the groups: opaque, seen through, and with both faces and a cutoff. */
+fn lookOf(group : i32) : Material {
+    var look : Material = Material::textured();
+    if (group == 1) {
+        look.albedo = Color::rgb(0.3, 0.7, 1.0);
+        look.opacity = 0.4;
+    } else if (group == 2) {
+        look.albedo = Color::rgb(1.0, 0.8, 0.2);
+        look.cullBackface = false;
+        look.cutoff = 0.5;
+    }
+    return look;
+}
+
+/** Add the whole crowd to `scene`, `apart` or not. */
+fn gather(mut scene : Scene, mesh : MeshHandle, tex : TextureHandle, apart : bool) : void {
+    for (group of 0..3) {
+        var look : Material = lookOf(group);
+        for (i of 0..CROWD) {
+            if (apart) {
+                look.shininess = 8.0 + ((i % 2) as f64);
+            }
+            scene.add(mesh, tex, look, placeOf(i, group));
+        }
+    }
+}
+
+/** How many pixels of `a`, `w` by `h`, are not those of `b`; all of them when one is missing. */
+fn changedPixels(a : FramePixels, b : i32[], w : i32, h : i32) : i32 {
+    if (a.isEmpty() || b.length == 0) {
+        return w * h;
+    }
+    let got : Frame = a.frame();
+    var count : i32 = 0;
+    for (y of 0..h) {
+        for (x of 0..w) {
+            if (got.at(x, y) != b[(y * w + x) as i64]) {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+/** The pixels of `shown`, kept; none when it is empty. */
+fn keep(shown : FramePixels, w : i32, h : i32) : i32[] {
+    if (shown.isEmpty()) {
+        return new i32[0];
+    }
+    let from : Frame = shown.frame();
+    let all : i32[] = new i32[(w * h) as i64];
+    for (y of 0..h) {
+        for (x of 0..w) {
+            all[(y * w + x) as i64] = from.at(x, y);
+        }
+    }
+    return all;
+}
+
+/** How many of `pixels` are not the background's black. */
+fn drawn(pixels : i32[]) : i32 {
+    var count : i32 = 0;
+    for (i of 0..pixels.length) {
+        if ((pixels[i] & 0xFFFFFF) != 0) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+/** A scene of `w` by `h` lit in every way there is, with nothing in it. */
+fn litScene(w : i32, h : i32) : Scene {
+    let scene = new Scene(16);
+    let eye = new Camera();
+    eye.moveTo(Vec3d::zero());
+    eye.setViewport(w, h);
+    scene.setCamera(eye);
+    scene.setClear(Color::black());
+    scene.setAmbient(Color::rgb(0.6, 0.6, 0.6));
+    scene.setSun(DirectionalLight::make(Vec3d::make(0.3, -0.5, -1.0), Color::white()));
+    scene.setFog(Fog::linear(Color::rgb(0.2, 0.3, 0.4), 4.0, 12.0));
+    return scene;
+}
+
+/** 0 when the crowd is the same both ways, in the window `win` of `w` by `h`; else 1. */
+pub fn checkCrowd(mut gfx : Renderer, win : Window, w : i32, h : i32) : i32 {
+    let white = new Image(2, 2, 1);
+    white.fill(Image::pack(255, 255, 255, 255));
+    white.put(0, 0, 0, Image::pack(200, 90, 40, 100));
+    let tex = gfx.uploadTexture(white, SamplerDesc { nearest: true, mipmaps: false });
+    let mesh = gfx.uploadMesh(card(0.25));
+    let scene = litScene(w, h);
+    var together : i32[] = new i32[0];
+    var wrong : i32 = 0;
+    for (apart of [false, true]) {
+        scene.reset();
+        scene.addLight(PointLight::make(
+            Vec3d::make(1.0, 0.5, -4.0),
+            Color::rgb(1.0, 0.4, 0.2),
+            4.0
+        ));
+        gather(mut scene, mesh, tex, apart);
+        gfx.captureNext();
+        gfx.render(mut scene, win);
+        if (apart) {
+            wrong = changedPixels(gfx.captured(), together, w, h);
+        } else {
+            together = keep(gfx.captured(), w, h);
+        }
+    }
+    gfx.releaseMesh(mesh);
+    gfx.releaseTexture(tex);
+    if (wrong > 0 || drawn(together) < w * h / 4) {
+        println("gpu_shaders: ${wrong} pixels change when a crowd is drawn all at once");
+        return 1;
+    }
+    return 0;
+}

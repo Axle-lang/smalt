@@ -21,7 +21,10 @@
 //     the box's centre for `addBounded`, so world-space chunks drawn with an identity
 //     model still sort. The cheap rule, and the right one for chunk-sized and
 //     sprite-sized objects;
-//   * a draw whose mesh or texture handle is stale is skipped.
+//   * a draw whose mesh or texture handle is stale is skipped;
+//   * draws that follow each other in that order and share their mesh, their texture and their
+//     material are given to the GPU as one, with the built-in shading. A forest costs the CPU
+//     far less when all the oaks are added and then all the pines than with the two mixed.
 //
 // # A program's own shading
 //
@@ -583,6 +586,35 @@ pub class Scene {
             return -1;
         }
         return self.order[k as i64];
+    }
+
+    /** Where the draw at position `k` of the draw order is placed. */
+    pub(crate) fn modelAt(self, k : i32) : Mat4d {
+        return self.items[self.order[k as i64] as i64].model;
+    }
+
+    /**
+     * How many draws from position `k` of the draw order on look like the one there: 1 when the
+     * next does not.
+     */
+    pub(crate) fn alikeFrom(self, k : i32) : i32 {
+        let first : i64 = self.order[k as i64] as i64;
+        var past : i32 = k + 1;
+        while (past < self.count && self.areAlike(first, self.order[past as i64] as i64)) {
+            past += 1;
+        }
+        return past - k;
+    }
+
+    /**
+     * Whether the built-in shading draws items `a` and `b` the same, but for where they are. They
+     * are compared where they lie: a copy of each would cost more than the answer.
+     */
+    pub(file) fn areAlike(self, a : i64, b : i64) : bool {
+        return self.items[a].meshSlot == self.items[b].meshSlot
+            && self.items[a].texSlot == self.items[b].texSlot
+            && self.items[a].shaderSlot == self.items[b].shaderSlot
+            && self.items[a].material.isSame(self.items[b].material);
     }
 
     /** How many draws come first as opaque; the rest are blended, far to near. */

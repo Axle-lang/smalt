@@ -460,6 +460,11 @@ fn checkScene() : i32 {
         GpuCheck::orderAt(scene, 2) == 2 && GpuCheck::orderAt(scene, 3) == 0,
         "blended go far to near"
     );
+    fails += expect(
+        GpuCheck::alikeFrom(scene, 0) == 2 && GpuCheck::alikeFrom(scene, 1) == 1
+            && GpuCheck::alikeFrom(scene, 2) == 2,
+        "draws are alike up to where the material changes"
+    );
 
     // Before any camera, there is nothing to cull against: a bounded draw is added.
     let fresh = new Scene(4);

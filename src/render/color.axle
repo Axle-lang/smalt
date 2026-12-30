@@ -96,6 +96,11 @@ pub struct Color {
         );
     }
 
+    /** Whether `o` is this very colour. */
+    pub(crate) fn isSame(self, o : Color) : bool {
+        return self.r == o.r && self.g == o.g && self.b == o.b;
+    }
+
     /** This colour scaled by `k` — a light's contribution. */
     pub fn scaled(self, k : f64) : Color {
         return Color { r: self.r * k, g: self.g * k, b: self.b * k };

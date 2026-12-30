@@ -1,0 +1,83 @@
+// vk_instances — where the copies of a mesh go, for a draw that makes many at once.
+//
+// Draws that follow each other and differ only in their `model` are one draw to the GPU, of as
+// many instances. The matrices are a second vertex buffer, read once an instance rather than once
+// a vertex (`shaders/scene_many.vert`), and everything else is pushed as for a single draw.
+//
+// Each frame in flight has a buffer of its own, written from the start as the frame is recorded.
+
+use calx::Mat4d;
+
+use crate::gpu::device::roomy_buffer::RoomyBuffer;
+use crate::gpu::device::vk_context::VkContext;
+use crate::gpu::device::vk_heap::GpuHeap;
+use crate::gpu::device::vk_mem::MemUse;
+use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
+use crate::gpu::vk::vk_frame::VkFrame;
+use crate::sys::vk::vk_const::VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+
+/** Bytes an instance takes: a `mat4`. */
+pub(crate) const INSTANCE_BYTES : i32 = 64;
+
+/** Draws the first buffer has room for. */
+const INSTANCES_FIRST : i64 = 1024;
+
+/** The matrices of a frame's instances. */
+pub(crate) class VkInstances {
+    /** One a frame slot. */
+    buffers : RoomyBuffer[];
+
+    /** The slot being written, and how many matrices are in it. */
+    slot  : i64 = 0;
+    count : i64 = 0;
+
+    /** With no room yet: a program that repeats nothing never takes any. */
+    constructor() {
+        self.buffers = new RoomyBuffer[FRAMES_IN_FLIGHT as i64];
+        for (i of 0..self.buffers.length) {
+            self.buffers[i] = new RoomyBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, MemUse::Stream);
+        }
+    }
+
+    /** Start the frame of slot `f`, which the GPU is done with. */
+    pub(crate) fn begin(mut self, f : i32) : void {
+        self.slot = f as i64;
+        self.count = 0;
+    }
+
+    /**
+     * Have room for the matrices of a frame of `draws` draws; whether there is. Only the first
+     * call of a frame can move the buffer, so what was written stays where it is.
+     */
+    pub(crate) fn makeRoom(mut self, ctx : VkContext, mut heap : GpuHeap, draws : i32) : bool {
+        var room : i64 = INSTANCES_FIRST;
+        while (room < (draws as i64)) {
+            room *= 2;
+        }
+        return self.buffers[self.slot].makeRoom(ctx, mut heap, room * (INSTANCE_BYTES as i64));
+    }
+
+    /** Add an instance placed by `model`, for which there is room. */
+    pub(crate) fn add(mut self, model : Mat4d) : void {
+        let at : i64 = self.count * (INSTANCE_BYTES as i64);
+        VkFrame::putMat4(self.buffers[self.slot].mapped(), at, model);
+        self.count += 1;
+    }
+
+    /** How many instances the frame has so far: the number of the next. */
+    pub(crate) fn length(self) : i32 {
+        return self.count as i32;
+    }
+
+    /** The `VkBuffer` of the frame. */
+    pub(crate) fn handle(self) : i64 {
+        return self.buffers[self.slot].handle();
+    }
+
+    /** Destroy the buffers: teardown, on an idle device. */
+    pub(crate) fn release(mut self, ctx : VkContext, mut heap : GpuHeap) : void {
+        for (i of 0..self.buffers.length) {
+            self.buffers[i].release(ctx, mut heap);
+        }
+    }
+}

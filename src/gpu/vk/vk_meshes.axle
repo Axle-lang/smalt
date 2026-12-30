@@ -115,6 +115,12 @@ pub(crate) class VkMeshes {
         return self.indices[slot as i64];
     }
 
+    /** Whether there is something of mesh `slot` to draw. */
+    pub(crate) fn canDraw(self, slot : i32) : bool {
+        return self.vertexBuffer(slot) != 0 && self.indexBuffer(slot) != 0
+            && self.indexCount(slot) > 0;
+    }
+
     /** The `VkIndexType` mesh `slot`'s index buffer is bound with. */
     pub(crate) fn indexType(self, slot : i32) : i32 {
         if (slot >= 0 && slot < self.cap && self.narrow[slot as i64] != 0) {
