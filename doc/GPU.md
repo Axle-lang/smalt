@@ -226,6 +226,11 @@ or a plain copy, when the program added none — draws into the window, with the
 Three targets are always enough: a pass reads at most two and never the one it writes. A frame
 holds at most `Scene::MAX_PASSES` (12) passes.
 
+**Draws alike are one draw.** Those that follow each other in the draw order with the same mesh,
+texture and material reach the GPU as one, of as many instances, whose matrices are a second vertex
+buffer (`vk_instances`, `shaders/scene_many.vert`). The order is never changed for it, so add a
+forest kind by kind. `examples/gpu_shaders` checks that not a pixel tells the two ways apart.
+
 **Textures in linear light.** `SamplerDesc.srgb` uploads the texels as sRGB-encoded and averages
 the mip chain in linear light, so a shader that lights in linear light samples linear light. The
 built-in shading does not ask for it.
@@ -245,7 +250,7 @@ a frame read back and checked.
  │   vk/       vk_backend · vk_frame_slots · vk_frame_reads · vk_overlay · vk_pipelines │
  │             vk_textures · vk_targets · vk_shaders · vk_uploads · vk_meshes           │
  │             vk_msaa · vk_passes · vk_frame · vk_sets · texture_shape · spirv         │
- │             layer_bands · vk_check (the headless test door)                          │
+ │             layer_bands · vk_instances · vk_check (the headless test door)           │
  │   present/  window_device · window_frames · vk_surface · vk_surface_query            │
  │             vk_swapchain · vk_semaphore_rest · vk_readback · gpu_presenter           │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
@@ -452,7 +457,7 @@ All of it is Axle, plus `check_seam.sh`:
 | `examples/gpu_check` | Run in Axle, headless: the vertex layout byte by byte at the shader's offsets and what a vertex refuses; handles, including empty ones and two tables seeded apart; images, their size clamps and their mip chains (alpha-weighted colour, coverage kept for a cut-out at level 3); draw order — 3 000 blended draws sorted far to near, ties stable — and culling, with and without a camera; every member of both shader blocks at the byte the GLSL gives it, `lampLight`, the inverse view-projection and the `user` vectors included; a raw vertex's program bits; the shader and draw vector a draw takes, and the passes a scene accepts and refuses; `Mat4d::inverseChecked` both ways; an sRGB mip level averaged in linear light, and the tables for it against the formula; the facts written twice agreeing (`GpuCheck::constants`); the parts of the 2-D layer that are sent (`GpuCheck::overlayBands`); the Vulkan records' and this port's surface record's layouts; each SPIR-V module's header and size. |
 | `examples/gpu_cube --gpu --smoke` / `--software --smoke` | A real device (or the CPU) opens, draws 120 frames with a mesh and a texture released and re-uploaded halfway — while the frames that drew them are in flight — reads one frame back, then the renderer is closed twice and a closed renderer is shown to refuse a frame and an upload. Exit code 0 when all held. |
 | `examples/bc_check` | Block-compressed upload: the BC1, BC2 and BC3 decoders against hand-computed blocks; the layout arithmetic and every refusal a `BcImage` makes; a BC1 array of 8 x 8, two layers and four levels uploaded and read back, every level and layer (nearest and linear, UNORM and sRGB) within 3 of what the blocks decode to; BC2 and BC3 colour and alpha read back through an alpha test; the textured cube against the same texture uploaded as RGBA8 (the maximum and mean per-channel difference are printed); and, with `--bench`, the upload times, the bytes sent and a 30-cycle memory loop that must stay flat. `--nofeature` runs the decode fallback on a GPU that has the feature, `--software` the CPU rasteriser. |
-| `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. Then the 2-D layer, drawn on somewhere else each frame and compared pixel for pixel. |
+| `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. Then the 2-D layer, drawn on somewhere else each frame and compared pixel for pixel, and a crowd drawn all at once compared with the same one drawn one by one. |
 | `examples/compute_draw --smoke` | Kernels and frames on one device: a mesh raised by a buffer and coloured by an image that kernels rewrite before each frame, read back and compared with what the CPU computes; bindings remade while a frame reads them; a pass skipped once the image it samples is released, a draw left out once its buffer is; an image refused as a texture. Then, with no renderer, what a `GpuPresenter` shows: an image stretched over the window and released right after, one in sRGB, one refused. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
 | `tools/vulkan_check.sh` | `device_check`, `gpu_shaders`, `compute_draw --smoke` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included, shader reads too where the layer can check them: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |
@@ -497,7 +502,9 @@ pixels within four levels of each other.
 * **Linux: the Vulkan path has run on a software device only**, through X11 and through Wayland.
 * **A program's shaders are SPIR-V it compiles itself** (`tools/spirv_tables.py`); the CPU
   fallback cannot run them. A pass reads two colour targets and the depth, no more.
-* **No shadow maps, no instancing**, and MSAA only when asked for (`RendererDesc.samples`). A program
+* **Only draws alike are instanced**, and with the built-in shading: a program's shader is given its
+  matrix and its `user` vector one draw at a time.
+* **No shadow maps**, and MSAA only when asked for (`RendererDesc.samples`). A program
   draws shadows the way voxel does — baked into its vertices — or not at all.
 * **A texture with a mip chain cannot be rewritten in place** (`updateTexture`), and the chain is
   built on the CPU, by the thread that uploads it.

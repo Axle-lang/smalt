@@ -317,7 +317,7 @@ A program that already has a renderer should not have to adopt one to get a wind
 | Vulkan GPU path | ✅ one discrete GPU | ✅ a software device only (lavapipe) | ✅ a software device only (lavapipe) |
 | Audio (`audio_check`) | ✅ | ✅ through ALSA, not listened to | ✅ the same port |
 
-Gamepads, touch, dialogs, IME, drag-and-drop, clipboard formats other than text, several monitors and macOS are not covered. On the GPU side only Vulkan exists, and `Renderer` has no shadows or instancing. **Everything smalt does not do, and how far each claim has been verified, is written down in one place: [`LIMITATIONS.md`](LIMITATIONS.md).**
+Gamepads, touch, dialogs, IME, drag-and-drop, clipboard formats other than text, several monitors and macOS are not covered. On the GPU side only Vulkan exists, and `Renderer` has no shadows. **Everything smalt does not do, and how far each claim has been verified, is written down in one place: [`LIMITATIONS.md`](LIMITATIONS.md).**
 
 ## 📚 Documentation
 

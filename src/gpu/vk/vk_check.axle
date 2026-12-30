@@ -87,8 +87,9 @@ pub class GpuCheck {
 
     /**
      * 0 when each embedded shader module has the SPIR-V header (magic, version 1.0) and the
-     * size its `*Bytes()` declares, else `10 * module + reason` — module 1..5 in the order
-     * scene vertex, scene fragment, overlay vertex, overlay fragment, copy.
+     * size its `*Bytes()` declares, else `10 * module + reason` — module 1..6 in the order
+     * scene vertex, scene fragment, overlay vertex, overlay fragment, copy, scene vertex for
+     * many instances.
      */
     pub static fn shaders() : i32 {
         var r : i32 = GpuCheck::module(Spirv::sceneVert(), Spirv::sceneVertBytes());
@@ -110,6 +111,10 @@ pub class GpuCheck {
         r = GpuCheck::module(Spirv::copyFrag(), Spirv::copyFragBytes());
         if (r != 0) {
             return 50 + r;
+        }
+        r = GpuCheck::module(Spirv::sceneManyVert(), Spirv::sceneManyVertBytes());
+        if (r != 0) {
+            return 60 + r;
         }
         return 0;
     }
@@ -318,6 +323,11 @@ pub class GpuCheck {
     /** How many of `scene`'s draws are opaque (they come first in the draw order). */
     pub static fn opaqueDraws(scene : Scene) : i32 {
         return scene.opaqueDraws();
+    }
+
+    /** How many draws from position `k` of `scene`'s draw order on look alike. */
+    pub static fn alikeFrom(scene : Scene, k : i32) : i32 {
+        return scene.alikeFrom(k);
     }
 
     /** The submission index of the draw at position `k` of `scene`'s draw order. */

@@ -118,6 +118,20 @@ pub struct Material {
         };
     }
 
+    /** Whether a surface of `other` answers light, and is drawn, exactly as one of this does. */
+    pub(crate) fn isSame(self, other : Material) : bool {
+        return self.albedo.isSame(other.albedo) && self.ambient == other.ambient
+            && self.specular == other.specular
+            && self.shininess == other.shininess
+            && self.textured == other.textured
+            && self.cullBackface == other.cullBackface
+            && self.opacity == other.opacity
+            && self.cutoff == other.cutoff
+            && self.directLight == other.directLight
+            && self.lampLight == other.lampLight
+            && self.skyLight == other.skyLight;
+    }
+
     /** A matte, textured surface; the texel is tinted white by default. */
     pub static fn textured() : Material {
         return Material {
