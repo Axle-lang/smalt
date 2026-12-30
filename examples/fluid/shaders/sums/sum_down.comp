@@ -1,0 +1,11 @@
+#version 450
+// Adds what comes before each block of 256 numbers, found one level up, to all of them.
+#extension GL_GOOGLE_include_directive : require
+#include "sums.glsl"
+
+void main() {
+    int at = int(gl_GlobalInvocationID.x);
+    if (at < p.count) {
+        numbers[p.from + at] += numbers[p.above + int(gl_WorkGroupID.x)];
+    }
+}

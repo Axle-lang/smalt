@@ -1,0 +1,82 @@
+// cpu_sort — the particles in the order of their cells, so that neighbours are side by side.
+//
+// A counting sort. Each share has cells of its own, and goes through all the particles for
+// those in them: no two shares write the same cell, and nothing has to be locked.
+
+use crate::cpu::cpu_tables::{CpuTables, cubeAt};
+use crate::water::memory::{floatAt, intAt, putFloat, putInt};
+use crate::water::tank::Tank;
+
+/** Find the cells of particles `from` to `end`. */
+pub(crate) fn findCells(t : CpuTables, from : i32, end : i32) : void {
+    let tank : Tank = t.tank;
+    for (i of (from as i64)..(end as i64)) {
+        let x : i32 = cubeAt(floatAt(t.places, i * 4), tank.sideX());
+        let y : i32 = cubeAt(floatAt(t.places, i * 4 + 1), tank.sideY());
+        let z : i32 = cubeAt(floatAt(t.places, i * 4 + 2), tank.sideZ());
+        putInt(t.cells, i, (z * tank.sideY() + y) * tank.sideX() + x);
+    }
+}
+
+/** The first cell of `share`, one of `shares`. */
+fn firstCell(t : CpuTables, share : i32, shares : i32) : i32 {
+    return ((t.tank.cubes() as i64) * (share as i64) / (shares as i64)) as i32;
+}
+
+/** Count the particles in each cell of `share`. */
+pub(crate) fn countCells(t : CpuTables, share : i32, shares : i32) : void {
+    let first : i32 = firstCell(t, share, shares);
+    let end : i32 = firstCell(t, share + 1, shares);
+    for (c of (first as i64)..(end as i64)) {
+        putInt(t.starts, c, 0);
+    }
+    var counted : i32 = 0;
+    for (i of 0..(t.count as i64)) {
+        let c : i32 = intAt(t.cells, i);
+        if (c >= first && c < end) {
+            putInt(t.starts, c as i64, intAt(t.starts, c as i64) + 1);
+            counted += 1;
+        }
+    }
+    putInt(t.counted, share as i64, counted);
+}
+
+/** Put the particles of the cells of `share` in their order. */
+pub(crate) fn sortCells(t : CpuTables, share : i32, shares : i32) : void {
+    let first : i32 = firstCell(t, share, shares);
+    let end : i32 = firstCell(t, share + 1, shares);
+    endCells(t, share, first, end);
+    for (i of 0..(t.count as i64)) {
+        let c : i32 = intAt(t.cells, i);
+        if (c >= first && c < end) {
+            // A cell's end comes down to its start as its particles are put in.
+            let to : i32 = intAt(t.starts, c as i64) - 1;
+            putInt(t.starts, c as i64, to);
+            moveDrop(t, i, to as i64);
+        }
+    }
+}
+
+/** Turn the counts of cells `first` to `end` into where the particles of each end. */
+fn endCells(t : CpuTables, share : i32, first : i32, end : i32) : void {
+    var at : i32 = 0;
+    for (before of 0..(share as i64)) {
+        at += intAt(t.counted, before);
+    }
+    for (c of (first as i64)..(end as i64)) {
+        at += intAt(t.starts, c);
+        putInt(t.starts, c, at);
+    }
+}
+
+/** Copy particle `i` to place `to` of the sorted ones. */
+fn moveDrop(t : CpuTables, i : i64, to : i64) : void {
+    for (part of 0..4) {
+        let k : i64 = part as i64;
+        putFloat(t.sortedPlaces, to * 4 + k, floatAt(t.places, i * 4 + k));
+    }
+    for (part of 0..3) {
+        let k : i64 = part as i64;
+        putFloat(t.sortedSpeeds, to * 3 + k, floatAt(t.speeds, i * 3 + k));
+    }
+}

@@ -1,0 +1,76 @@
+// sum_levels — a table of numbers turned into the sums of those before each, by a GPU.
+//
+// The table is cut into blocks. Each is summed alone, and its total put in a smaller table above,
+// which is summed the same way; coming back down, each block is told what is before it.
+
+use smalt::{BindingHandle, GpuBatch, KernelHandle};
+
+/** Numbers in a block, as in `sums.glsl`. */
+const BLOCK : i32 = 256;
+
+/** Levels that are summed: enough for 4 billion numbers. */
+const LEVELS : i32 = 4;
+
+/** The levels over `count` numbers, one after the other in a buffer. */
+pub(crate) struct SumLevels {
+    pub(crate) count : i32;
+
+    /** How many numbers level `level` has. */
+    fn sizeOf(self, level : i32) : i32 {
+        var size : i32 = self.count;
+        for (i of 0..level) {
+            size = blocksOf(size);
+        }
+        return size;
+    }
+
+    /** Where level `level` starts. */
+    fn startOf(self, level : i32) : i32 {
+        var at : i32 = 0;
+        for (i of 0..level) {
+            at += self.sizeOf(i);
+        }
+        return at;
+    }
+
+    /** Bytes of the buffer: every level, and the total of the last. */
+    pub(crate) fn bytes(self) : i64 {
+        return ((self.startOf(LEVELS) + 1) as i64) * 4;
+    }
+
+    /** Add to `batch` the summing of the table in `table`, by kernels `up` and `down`. */
+    pub(crate) fn sum(
+        self,
+        mut batch : GpuBatch,
+        up : KernelHandle,
+        down : KernelHandle,
+        table : BindingHandle
+    ) : void {
+        for (level of 0..LEVELS) {
+            self.level(mut batch, up, table, level);
+        }
+        for (i of 1..LEVELS) {
+            self.level(mut batch, down, table, LEVELS - 1 - i);
+        }
+    }
+
+    /** Run `kernel` on level `level`. */
+    fn level(
+        self,
+        mut batch : GpuBatch,
+        kernel : KernelHandle,
+        table : BindingHandle,
+        level : i32
+    ) : void {
+        let size : i32 = self.sizeOf(level);
+        batch.pushI32(0, self.startOf(level));
+        batch.pushI32(4, size);
+        batch.pushI32(8, self.startOf(level + 1));
+        batch.dispatch(kernel, table, blocksOf(size), 1, 1);
+    }
+}
+
+/** The blocks that `count` numbers fill. */
+fn blocksOf(count : i32) : i32 {
+    return (count + BLOCK - 1) / BLOCK;
+}

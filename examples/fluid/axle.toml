@@ -1,0 +1,11 @@
+[package]
+name = "fluid"
+version = "0.1.0"
+
+[dependencies]
+smalt = { path = "../.." }
+calx = { path = "../../vendor/calx" }
+
+# The CPU's water is timed against the GPU's: it gets all the compiler can do.
+[profile.dev]
+opt-level = 3

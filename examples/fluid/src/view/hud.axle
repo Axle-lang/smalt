@@ -1,0 +1,47 @@
+// hud — the panel that says what moves the water, and how long it takes.
+
+use smalt::{BitmapFont, Face, Frame, Rect};
+
+use crate::view::numbers::{grouped, hundredths};
+use crate::water::fluid::Fluid;
+
+/** Where the panel is, from the top left corner, its size, and from one line to the next. */
+const PANEL_W : i32 = 330;
+const PANEL_H : i32 = 132;
+const PANEL_AT : i32 = 12;
+const LINE : i32 = 20;
+
+/** Its colours. */
+const C_PANEL : i32 = 0x161B22;
+const C_TEXT : i32 = 0xE6EAEE;
+const C_HELP : i32 = 0x93A0AE;
+
+/** What the keys do. */
+const KEYS : string = "C: CPU or GPU   1-5: amount   arrows: tilt";
+const MORE_KEYS : string = "R: again   Space: pause   drag, wheel: look";
+
+/** The panel. */
+pub(crate) class Hud {
+    small : BitmapFont;
+    large : BitmapFont;
+
+    constructor() {
+        self.small = BitmapFont::baked(Face::Ui);
+        self.large = BitmapFont::baked(Face::Headline);
+    }
+
+    /** Draw it on `frame`: `fluid`, moved by `mover`, at `rate` frames a second. */
+    pub(crate) fn draw(self, frame : Frame, fluid : Fluid, mover : string, rate : i32) : void {
+        frame.fillRect(Rect::make(PANEL_AT, PANEL_AT, PANEL_W, PANEL_H), C_PANEL);
+        let x : i32 = PANEL_AT + 12;
+        let y : i32 = PANEL_AT + 30;
+        let after : i32 = self.large.draw(frame, x, y, hundredths(fluid.pace.stepMs), C_TEXT);
+        let steps : string = "ms a step, ${fluid.pace.steps} a frame, ${rate} fps";
+        self.small.draw(frame, after + 6, y, steps, C_HELP);
+        self.small.draw(frame, x, y + LINE + 4, mover, C_TEXT);
+        let count : string = grouped(fluid.water.tank.count());
+        self.small.draw(frame, x, y + 2 * LINE + 4, "${count} particles", C_TEXT);
+        self.small.draw(frame, x, y + 3 * LINE + 8, KEYS, C_HELP);
+        self.small.draw(frame, x, y + 4 * LINE + 6, MORE_KEYS, C_HELP);
+    }
+}

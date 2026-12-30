@@ -1,0 +1,35 @@
+// memory — 32-bit numbers at an address, for loops that read billions of them.
+//
+// `Mem` has the same as 64-bit floats, and checks more.
+
+/** Float `i` of those at `base`. */
+pub(crate) fn floatAt(base : i64, i : i64) : f32 {
+    unsafe {
+        let p : ptr<f32> = (base + i * 4) as ptr<f32>;
+        return *p;
+    }
+}
+
+/** Set float `i` of those at `base`. */
+pub(crate) fn putFloat(base : i64, i : i64, v : f32) : void {
+    unsafe {
+        var p : ptr<f32> = (base + i * 4) as ptr<f32>;
+        *p = v;
+    }
+}
+
+/** Whole number `i` of those at `base`. */
+pub(crate) fn intAt(base : i64, i : i64) : i32 {
+    unsafe {
+        let p : ptr<i32> = (base + i * 4) as ptr<i32>;
+        return *p;
+    }
+}
+
+/** Set whole number `i` of those at `base`. */
+pub(crate) fn putInt(base : i64, i : i64, v : i32) : void {
+    unsafe {
+        var p : ptr<i32> = (base + i * 4) as ptr<i32>;
+        *p = v;
+    }
+}

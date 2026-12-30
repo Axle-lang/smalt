@@ -1,0 +1,79 @@
+// orbit — an eye that goes around the tank.
+
+use calx::{Mat4d, Vec3d};
+use smalt::Camera;
+
+use crate::water::tank::Tank;
+
+/** Radians turned for each pixel the mouse is dragged. */
+const TURN_SPEED : f64 = 0.006;
+
+/** How much closer a notch of the wheel gets. */
+const ZOOM : f64 = 0.9;
+
+/** How low and how high the eye goes, in radians above the ground. */
+const LOWEST : f64 = 0.02;
+const HIGHEST : f64 = 1.5;
+
+/** The eye. */
+pub(crate) class Orbit {
+    camera : Camera;
+
+    /** Around the tank, above the ground, and away from the middle in diagonals of the tank. */
+    around : f64 = 0.55;
+    above  : f64 = 0.35;
+    away   : f64 = 0.95;
+
+    constructor() {
+        self.camera = new Camera();
+    }
+
+    /** Turn by a mouse dragged (`dx`, `dy`) pixels. */
+    pub(crate) fn turn(mut self, dx : i32, dy : i32) : void {
+        self.around -= (dx as f64) * TURN_SPEED;
+        self.above = (self.above + (dy as f64) * TURN_SPEED).max(LOWEST).min(HIGHEST);
+    }
+
+    /** Get closer by `notches` of the wheel. */
+    pub(crate) fn zoom(mut self, notches : i32) : void {
+        for (i of 0..notches.abs()) {
+            self.away = notches > 0 ? self.away * ZOOM : self.away / ZOOM;
+        }
+        self.away = self.away.max(0.2).min(4.0);
+    }
+
+    /** Look at the middle of `tank`, for a picture of `width` by `height`. */
+    pub(crate) fn aim(mut self, tank : Tank, width : i32, height : i32) : void {
+        let far : Vec3d = Vec3d::make(
+            tank.sideX() as f64,
+            tank.sideY() as f64,
+            tank.sideZ() as f64
+        );
+        let middle : Vec3d = far.scaled(0.5);
+        let across : f64 = far.length();
+        let flat : f64 = self.above.cos();
+        let from : Vec3d = Vec3d::make(
+            self.around.sin() * flat,
+            self.above.sin(),
+            self.around.cos() * flat
+        );
+        self.camera.setRange(across * 0.02, across * 6.0);
+        self.camera.setViewport(width, height);
+        self.camera.moveTo(middle.plus(from.scaled(self.away * across)));
+        self.camera.lookAt(middle);
+    }
+
+    /** From the tank to the picture. */
+    pub(crate) fn clip(self) : Mat4d {
+        return self.camera.viewProjection();
+    }
+
+    /** The right and the top of the picture, as directions in the tank. */
+    pub(crate) fn right(self) : Vec3d {
+        return self.camera.right();
+    }
+
+    pub(crate) fn up(self) : Vec3d {
+        return self.camera.right().cross(self.camera.forward());
+    }
+}

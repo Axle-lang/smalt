@@ -1,0 +1,253 @@
+// gpu_water — the water stepped by a GPU.
+//
+// A step sorts the particles by cell, finds the density around each, then pushes and moves them.
+// Whatever a step leaves for the next is already counted into cells: the pass that moves a
+// particle is the one that knows where it goes.
+
+use calx::Vec3d;
+use smalt::{
+    BindingHandle, BufferDesc, BufferHandle, BufferMemory, GpuBatch, GpuDevice, GpuError, GpuFault,
+    GpuTicket
+};
+
+use crate::gpu::sum_levels::SumLevels;
+use crate::gpu::water_kernels::WaterKernels;
+use crate::water::drops::{Drops, PLACE_BYTES, SPEED_BYTES};
+use crate::water::tank::Tank;
+
+/** Cells to a cube of side 1, along x: `FINE` in `water.glsl`. */
+const FINE : i32 = 4;
+
+/** Particles in a workgroup. */
+const GROUP : i32 = 64;
+
+/** Bytes a particle takes in `packed` and in `flows`, and in `masks`, as the kernels have them. */
+const PACKED_BYTES : i64 = 8;
+const MASK_BYTES : i64 = 36;
+
+/** Particles past the last that a kernel may read, as it takes them four at a time. */
+const SPARE : i64 = 3;
+
+/** Bytes sent at a time: little memory is needed on the way. */
+const PIECE : i64 = 67108864;
+
+/** How long the GPU may take for anything, in milliseconds. */
+const PATIENCE : i32 = 60000;
+
+/** The buffers of a tank, and what each kernel is given. */
+pub(crate) class GpuWater {
+    pub(crate) tank : Tank;
+    kernels         : WaterKernels;
+    sums            : SumLevels;
+
+    /** Where the particles are between two steps, and how fast they go: `Drops`, on the GPU. */
+    pub(crate) places : BufferHandle;
+    pub(crate) speeds : BufferHandle;
+
+    /** The particles of each cell, for this step and for the next; `turn` is this step's. */
+    tables : BufferHandle[];
+    turn   : i64 = 0;
+
+    /** Each particle's place among those of its cell. */
+    slots : BufferHandle;
+
+    /** The particles in the order of their cells, and their places again in 8 bytes. */
+    drops  : BufferHandle;
+    sorted : BufferHandle;
+    packed : BufferHandle;
+
+    /** What the density pass leaves for the next: `Flows` and `Masks`, in `density.glsl`. */
+    flows : BufferHandle;
+    masks : BufferHandle;
+
+    /** What each kernel is given, by turn. */
+    counting  : BindingHandle;
+    summing   : BindingHandle[];
+    sorting   : BindingHandle[];
+    measuring : BindingHandle[];
+    pushing   : BindingHandle[];
+
+    /** Room for `tank` on `gpu`, stepped by `kernels`. It holds nothing before `load`. */
+    constructor(mut gpu : GpuDevice, tank : Tank, kernels : WaterKernels) ! GpuError {
+        let count : i64 = tank.count() as i64;
+        self.tank = tank;
+        self.kernels = kernels;
+        self.sums = SumLevels { count: tank.cubes() * FINE + 1 };
+        self.places = GpuWater::room(mut gpu, count * PLACE_BYTES);
+        self.speeds = GpuWater::room(mut gpu, count * SPEED_BYTES);
+        self.tables = [
+            GpuWater::room(mut gpu, self.sums.bytes()),
+            GpuWater::room(mut gpu, self.sums.bytes()),
+        ];
+        self.slots = GpuWater::room(mut gpu, count * 4);
+        self.drops = GpuWater::room(mut gpu, count * PLACE_BYTES);
+        self.sorted = GpuWater::room(mut gpu, count * SPEED_BYTES);
+        self.packed = GpuWater::room(mut gpu, (count + SPARE) * PACKED_BYTES);
+        self.flows = GpuWater::room(mut gpu, count * PACKED_BYTES);
+        self.masks = GpuWater::room(mut gpu, count * MASK_BYTES);
+        self.counting = gpu.bind([self.places, self.tables[0], self.slots]);
+        self.summing = [gpu.bind([self.tables[0]]), gpu.bind([self.tables[1]])];
+        self.sorting = [self.bindSort(mut gpu, 0), self.bindSort(mut gpu, 1)];
+        self.measuring = [self.bindDensity(mut gpu, 0), self.bindDensity(mut gpu, 1)];
+        self.pushing = [self.bindForce(mut gpu, 0), self.bindForce(mut gpu, 1)];
+    }
+
+    /** What `sort.glsl` is given when `turn` is this step's table. */
+    fn bindSort(self, mut gpu : GpuDevice, turn : i64) : BindingHandle ! GpuError {
+        return gpu.bind([
+            self.places,
+            self.speeds,
+            self.slots,
+            self.tables[turn],
+            self.drops,
+            self.sorted,
+            self.packed,
+        ]);
+    }
+
+    /** The same, for `density.glsl`. */
+    fn bindDensity(self, mut gpu : GpuDevice, turn : i64) : BindingHandle ! GpuError {
+        return gpu.bind([
+            self.drops,
+            self.packed,
+            self.tables[turn],
+            self.sorted,
+            self.flows,
+            self.masks,
+        ]);
+    }
+
+    /** The same, for `force.glsl`, which fills the table of the next step. */
+    fn bindForce(self, mut gpu : GpuDevice, turn : i64) : BindingHandle ! GpuError {
+        return gpu.bind([
+            self.drops,
+            self.packed,
+            self.tables[turn],
+            self.sorted,
+            self.flows,
+            self.masks,
+            self.places,
+            self.speeds,
+            self.tables[1 - turn],
+            self.slots,
+        ]);
+    }
+
+    /** A buffer of `bytes` bytes that only the GPU reaches. */
+    static fn room(mut gpu : GpuDevice, bytes : i64) : BufferHandle ! GpuError {
+        return gpu.buffer(BufferDesc { bytes: bytes });
+    }
+
+    /** Add a step to `batch`, under `gravity`. */
+    pub(crate) fn step(mut self, mut batch : GpuBatch, gravity : Vec3d) : void {
+        let turn : i64 = self.turn;
+        let kernels : WaterKernels = self.kernels;
+        self.sums.sum(mut batch, kernels.sumUp, kernels.sumDown, self.summing[turn]);
+        self.clear(mut batch, 1 - turn);
+        self.pushParams(mut batch, gravity);
+        batch.dispatch(kernels.sort, self.sorting[turn], self.groups(), 1, 1);
+        batch.dispatch(kernels.density, self.measuring[turn], self.groups(), 1, 1);
+        batch.dispatch(kernels.force, self.pushing[turn], self.groups(), 1, 1);
+        self.turn = 1 - turn;
+    }
+
+    /** Send `drops`, in place of the particles there are. */
+    pub(crate) fn load(mut self, mut gpu : GpuDevice, drops : Drops) : void ! GpuError {
+        GpuWater::send(mut gpu, self.places, drops.places, drops.placeBytes());
+        GpuWater::send(mut gpu, self.speeds, drops.speeds, drops.speedBytes());
+        let batch = new GpuBatch();
+        self.turn = 0;
+        self.clear(mut batch, 0);
+        self.pushParams(mut batch, Vec3d::zero());
+        batch.dispatch(self.kernels.count, self.counting, self.groups(), 1, 1);
+        gpu.submit(batch);
+    }
+
+    /** Copy the particles to `drops`, once every step sent is over. */
+    pub(crate) fn fetch(self, mut gpu : GpuDevice, drops : Drops) : void ! GpuError {
+        let placeBytes : i64 = drops.placeBytes();
+        let speedBytes : i64 = drops.speedBytes();
+        let back : BufferHandle = gpu.buffer(BufferDesc {
+            bytes: placeBytes + speedBytes,
+            memory: BufferMemory::Readback,
+        });
+        let batch = new GpuBatch();
+        batch.copy(self.places, 0, back, 0, placeBytes);
+        batch.copy(self.speeds, 0, back, placeBytes, speedBytes);
+        GpuWater::finish(mut gpu, batch);
+        gpu.read(back, 0, drops.places, placeBytes);
+        gpu.read(back, placeBytes, drops.speeds, speedBytes);
+        gpu.releaseBuffer(back);
+    }
+
+    /** Send `batch` and wait until it is over. */
+    pub(crate) static fn finish(mut gpu : GpuDevice, batch : GpuBatch) : GpuTicket ! GpuError {
+        let ticket : GpuTicket = gpu.submit(batch);
+        if (!gpu.wait(ticket, PATIENCE)) {
+            throw GpuError(GpuFault::Lost, "the GPU has not answered for a minute");
+        }
+        return ticket;
+    }
+
+    /** Release everything but the kernels; work already sent may still use it. */
+    pub(crate) fn release(mut self, mut gpu : GpuDevice) : void {
+        gpu.releaseBindings(self.counting);
+        for (turn of 0..2) {
+            gpu.releaseBindings(self.summing[turn]);
+            gpu.releaseBindings(self.sorting[turn]);
+            gpu.releaseBindings(self.measuring[turn]);
+            gpu.releaseBindings(self.pushing[turn]);
+            gpu.releaseBuffer(self.tables[turn]);
+        }
+        for (buffer of [
+            self.places,
+            self.speeds,
+            self.slots,
+            self.drops,
+            self.sorted,
+            self.packed,
+            self.flows,
+            self.masks,
+        ]) {
+            gpu.releaseBuffer(buffer);
+        }
+    }
+
+    /** Copy `bytes` bytes at `address` into `target`, a piece at a time. */
+    static fn send(
+        mut gpu : GpuDevice,
+        target : BufferHandle,
+        address : i64,
+        bytes : i64
+    ) : void ! GpuError {
+        let batch = new GpuBatch();
+        var at : i64 = 0;
+        while (at < bytes) {
+            batch.reset();
+            batch.upload(target, at, address + at, PIECE.min(bytes - at));
+            gpu.submit(batch);
+            at += PIECE;
+        }
+    }
+
+    /** Set every cell of table `which` to no particle. */
+    fn clear(self, mut batch : GpuBatch, which : i64) : void {
+        batch.fill(self.tables[which], 0, (self.sums.count as i64) * 4, 0);
+    }
+
+    /** `Params`, in `water.glsl`. */
+    fn pushParams(self, mut batch : GpuBatch, gravity : Vec3d) : void {
+        batch.pushI32(0, self.tank.sideX() * FINE);
+        batch.pushI32(4, self.tank.sideY());
+        batch.pushI32(8, self.tank.sideZ());
+        batch.pushI32(12, self.tank.count());
+        batch.pushF32(16, gravity.x);
+        batch.pushF32(20, gravity.y);
+        batch.pushF32(24, gravity.z);
+    }
+
+    /** The workgroups that cover the particles. */
+    fn groups(self) : i32 {
+        return (self.tank.count() + GROUP - 1) / GROUP;
+    }
+}

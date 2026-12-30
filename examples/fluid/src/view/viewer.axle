@@ -1,0 +1,172 @@
+// viewer — the water, to look at and play with.
+
+use calx::Vec3d;
+use smalt::{
+    Clock, Event, EventKind, Events, FramePacer, GpuDevice, GpuError, MouseButton, Renderer,
+    Scancode, Scene, Window
+};
+
+use crate::gpu::water_kernels::WaterKernels;
+use crate::options::Options;
+use crate::view::hud::Hud;
+use crate::view::orbit::Orbit;
+use crate::view::picture::Picture;
+use crate::water::fluid::Fluid;
+use crate::water::physics::GRAVITY;
+use crate::water::tank::{TANKS, Tank};
+
+/** Frames a second. */
+const FRAME_RATE : i32 = 60;
+
+/** Radians the tank leans while an arrow is held. */
+const LEAN : f64 = 0.6;
+
+/** Shows the water until asked to stop. */
+pub(crate) class Viewer {
+    kernels : WaterKernels;
+    fluid   : Fluid;
+    picture : Picture;
+    eye     : Orbit;
+    hud     : Hud;
+    scene   : Scene;
+
+    /** Which tank there is, and whether its water is held still. */
+    level  : i32;
+    paused : bool = false;
+    over   : bool = false;
+
+    /** The names of what can move the water. */
+    gpuName : string;
+    cpuName : string;
+
+    /** To show in `picture` water that is on `gpu`. */
+    constructor(own picture : Picture, mut gpu : GpuDevice) ! GpuError {
+        self.level = Options::tank();
+        self.kernels = WaterKernels::on(mut gpu, WaterKernels::takesHalves(gpu));
+        self.fluid = Viewer::pour(gpu, self.level, self.kernels);
+        self.picture = picture;
+        self.eye = new Orbit();
+        self.hud = new Hud();
+        self.scene = new Scene(1);
+        self.gpuName = gpu.identity().name;
+        self.cpuName = "CPU, ${Options::threads()} threads";
+    }
+
+    /** The water of tank `level`, at rest. */
+    static fn pour(gpu : GpuDevice, level : i32, kernels : WaterKernels) : Fluid ! GpuError {
+        return new Fluid(mut gpu, Tank::at(level), kernels, Options::threads());
+    }
+
+    /** Draw on `win` until it is closed or Escape is pressed. */
+    pub(crate) fn run(
+        mut self,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        mut win : Window,
+        mut clock : Clock,
+        mut events : Events
+    ) : void ! GpuError {
+        let pacer = new FramePacer(FRAME_RATE);
+        while (!self.over) {
+            pacer.tick(mut clock);
+            self.obey(mut gpu, mut events);
+            if (!self.paused) {
+                self.fluid.advance(mut gpu, mut clock, Viewer::pull(events));
+            }
+            if (win.width() > 0 && win.height() > 0) {
+                self.draw(mut gfx, mut gpu, win, pacer.fps() as i32);
+            }
+            events.pump(mut win, mut clock);
+        }
+        self.fluid.close();
+    }
+
+    /** Draw the water and the panel. */
+    fn draw(
+        mut self,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        win : Window,
+        rate : i32
+    ) : void ! GpuError {
+        self.scene.reset();
+        self.eye.aim(self.fluid.water.tank, win.width(), win.height());
+        self.picture.draw(
+            mut gfx,
+            mut gpu,
+            mut self.scene,
+            self.fluid.water,
+            self.eye,
+            win.width(),
+            win.height()
+        );
+        let mover : string = self.fluid.onCpu ? self.cpuName : self.gpuName;
+        self.hud.draw(gfx.overlay(), self.fluid, mover, rate);
+        gfx.render(mut self.scene, win);
+    }
+
+    /** What pulls the water: the ground, aside while an arrow is held. */
+    static fn pull(events : Events) : Vec3d {
+        var lean : f64 = 0.0;
+        if (events.isKeyDown(Scancode::Left)) {
+            lean -= LEAN;
+        }
+        if (events.isKeyDown(Scancode::Right)) {
+            lean += LEAN;
+        }
+        return Vec3d::make(lean.sin() * GRAVITY, -lean.cos() * GRAVITY, 0.0);
+    }
+
+    /** Do what the events of the last frame ask for. */
+    fn obey(mut self, mut gpu : GpuDevice, mut events : Events) : void ! GpuError {
+        if (events.isButtonDown(MouseButton::Left)) {
+            self.eye.turn(events.mouseDX(), events.mouseDY());
+        }
+        self.eye.zoom(events.mouseWheel());
+        while (events.hasNext()) {
+            let e : Event = events.next();
+            if (e.kind == EventKind::Quit) {
+                self.over = true;
+            }
+            if (e.kind == EventKind::KeyDown && !e.repeat) {
+                self.obeyKey(mut gpu, e.scancode);
+            }
+        }
+    }
+
+    /** Do what `key` asks for. */
+    fn obeyKey(mut self, mut gpu : GpuDevice, key : Scancode) : void ! GpuError {
+        match key {
+            Scancode::Escape => {
+                self.over = true;
+            },
+            Scancode::Space => {
+                self.paused = !self.paused;
+            },
+            Scancode::C => {
+                self.fluid.swap(mut gpu);
+            },
+            Scancode::R => {
+                self.refill(mut gpu, self.level);
+            },
+            _ => {
+                let level : i32 = (key as i32) - (Scancode::Num1 as i32);
+                if (level >= 0 && level < TANKS) {
+                    self.refill(mut gpu, level);
+                }
+            },
+        }
+    }
+
+    /** Start again with the water of tank `level`, moved by what moves it now. */
+    fn refill(mut self, mut gpu : GpuDevice, level : i32) : void ! GpuError {
+        let onCpu : bool = self.fluid.onCpu;
+        self.fluid.release(mut gpu);
+        self.fluid.close();
+        self.fluid = Viewer::pour(gpu, level, self.kernels);
+        self.level = level;
+        if (onCpu) {
+            self.fluid.swap(mut gpu);
+        }
+    }
+}

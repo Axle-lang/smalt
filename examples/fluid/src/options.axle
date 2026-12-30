@@ -1,0 +1,71 @@
+// options — the command line.
+
+use std::sys::process::{argAt, argc};
+
+use smalt::{Backend, GpuDesc, RendererDesc};
+
+use crate::water::tank::TANKS;
+
+/** The tank and the CPU threads there are when nothing is said. */
+const USUAL_TANK : i32 = 2;
+const USUAL_THREADS : i32 = 8;
+
+/** The most threads there can be: a pool's 31, and the one that asks. */
+const MOST_THREADS : i32 = 32;
+
+/** What was asked for. */
+pub(crate) class Options {
+    /** Whether `flag` is on the command line. */
+    pub(crate) static fn has(flag : string) : bool {
+        for (i of 1..argc()) {
+            try {
+                if (argAt(i) == flag) {
+                    return true;
+                }
+            } catch e : IndexOutOfBoundsException {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** The number from `from` to `top` that `--name=` gives; `usual` when there is none. */
+    static fn number(name : string, from : i32, top : i32, usual : i32) : i32 {
+        for (i of from..(top + 1)) {
+            if (Options::has("--${name}=${i}")) {
+                return i;
+            }
+        }
+        return usual;
+    }
+
+    /** The tank to start with. */
+    pub(crate) static fn tank() : i32 {
+        return Options::number("tank", 0, TANKS - 1, USUAL_TANK);
+    }
+
+    /** The threads of the CPU's water. */
+    pub(crate) static fn threads() : i32 {
+        return Options::number("threads", 1, MOST_THREADS, USUAL_THREADS);
+    }
+
+    /** The renderer to open: on a CPU Vulkan and nothing less when that is what was asked for. */
+    pub(crate) static fn renderer() : RendererDesc {
+        let software : bool = Options::has("--software-vulkan");
+        return RendererDesc {
+            appName: "fluid",
+            backend: software ? Backend::Gpu : Backend::Auto,
+            softwareVulkan: software,
+            validation: Options::has("--validate"),
+        };
+    }
+
+    /** The device to open when there is nothing to draw. */
+    pub(crate) static fn device() : GpuDesc {
+        return GpuDesc {
+            appName: "fluid",
+            software: Options::has("--software-vulkan"),
+            validation: Options::has("--validate"),
+        };
+    }
+}

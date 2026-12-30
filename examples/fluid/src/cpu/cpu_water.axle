@@ -1,0 +1,118 @@
+// cpu_water — the water stepped by the CPU, on as many threads as asked.
+
+use calx::Vec3d;
+use smalt::{Job, WorkerPool};
+
+use crate::cpu::cpu_flow::{findDensities, moveDrops};
+use crate::cpu::cpu_sort::{countCells, findCells, sortCells};
+use crate::cpu::cpu_tables::CpuTables;
+use crate::water::drops::Drops;
+use crate::water::memory::{putFloat, putInt};
+use crate::water::tank::Tank;
+
+/** Particles a share takes at a time: few enough for deep and shallow water to even out. */
+const CHUNK : i32 = 1024;
+
+/** The parts of a step, in order. Each is cut into shares, and over before the next. */
+enum Part as i8 {
+    FindCells = 0,
+    CountCells = 1,
+    SortCells = 2,
+    FindDensities = 3,
+    MoveDrops = 4,
+}
+
+/** A part of a step, for a pool to run. */
+class PartJob : Job {
+    tables : CpuTables;
+    part   : Part;
+
+    constructor(tables : CpuTables, part : Part) {
+        self.tables = tables;
+        self.part = part;
+    }
+
+    fn run(mut self, share : i32, shares : i32) : void {
+        match self.part {
+            Part::CountCells => {
+                countCells(self.tables, share, shares);
+            },
+            Part::SortCells => {
+                sortCells(self.tables, share, shares);
+            },
+            _ => {
+                self.runChunks(share, shares);
+            },
+        }
+    }
+
+    /** Take every `shares`-th chunk of particles. */
+    fn runChunks(self, share : i32, shares : i32) : void {
+        let count : i32 = self.tables.count;
+        var from : i32 = share * CHUNK;
+        while (from < count) {
+            self.runChunk(from, (from + CHUNK).min(count));
+            from += shares * CHUNK;
+        }
+    }
+
+    fn runChunk(self, from : i32, end : i32) : void {
+        match self.part {
+            Part::FindCells => {
+                findCells(self.tables, from, end);
+            },
+            Part::FindDensities => {
+                findDensities(self.tables, from, end);
+            },
+            _ => {
+                moveDrops(self.tables, from, end);
+            },
+        }
+    }
+}
+
+/** Steps particles in place. */
+pub(crate) class CpuWater : Closeable {
+    tables : CpuTables;
+    pool   : WorkerPool;
+    shares : i32;
+
+    /** The parts, as the pool knows them. */
+    parts : i32[];
+
+    /** To step `drops`, which are in `tank` and outlive this, on `threads` threads. */
+    constructor(drops : Drops, tank : Tank, threads : i32) {
+        self.tables = CpuTables::over(drops, tank, threads);
+        putInt(self.tables.starts, tank.cubes() as i64, drops.count);
+        self.shares = threads;
+        // The thread that asks works too.
+        self.pool = new WorkerPool(threads - 1);
+        self.parts = [
+            self.attach(Part::FindCells),
+            self.attach(Part::CountCells),
+            self.attach(Part::SortCells),
+            self.attach(Part::FindDensities),
+            self.attach(Part::MoveDrops),
+        ];
+    }
+
+    fn attach(mut self, part : Part) : i32 {
+        return self.pool.attach(new PartJob(self.tables, part));
+    }
+
+    /** Move the particles by one step, under `gravity`. */
+    pub(crate) fn step(mut self, gravity : Vec3d) : void {
+        putFloat(self.tables.pull, 0, gravity.x as f32);
+        putFloat(self.tables.pull, 1, gravity.y as f32);
+        putFloat(self.tables.pull, 2, gravity.z as f32);
+        for (i of 0..self.parts.length) {
+            self.pool.run(self.parts[i], self.shares);
+        }
+    }
+
+    /** Stop the threads and free the tables. */
+    pub(crate) fn close(mut self) : void {
+        self.pool.close();
+        self.tables.release();
+    }
+}

@@ -1,0 +1,77 @@
+// fluid — up to four million particles of water, moved by the GPU and drawn from where they are.
+//
+// A block of water falls in a tank. A particle is pushed by those around it, which have to be
+// found among millions sixty times a second and more: kernels sort them, find their neighbours
+// and move them, and what draws them reads the same buffers. The CPU can do the same, on as many
+// threads as it is given: `C` hands the water from one to the other as it falls.
+//
+//     fluid [--tank=0..4] [--threads=1..32] [--compare] [--smoke] [--software-vulkan] [--validate]
+//
+// Keys: C, 1 to 5 for the amount of water, the arrows to tilt the tank, R to start again, Space
+// to pause, Escape to quit; drag to look around, and the wheel to get closer.
+//
+// `--compare` opens no window: it times both on each amount of water, and says how far apart
+// they are. Give it as many threads as the CPU has.
+//
+// `--smoke` checks that both move the water alike, and that it is seen. The exit code is the
+// number of claims that failed; 0 is green. On a machine with no GPU it says so and exits 0.
+//
+// `water/` is what there is to move, `cpu/` and `gpu/` what moves it, `view/` what shows it and
+// `check/` what compares them.
+//
+// Shaders: `shaders/`, compiled into `src/gpu/shaders.axle` by `build_shaders.sh`.
+
+use smalt::{Clock, Events, GpuDevice, GpuError, Platform, PlatformError, Renderer};
+
+use crate::check::compare::Compare;
+use crate::check::smoke::Smoke;
+use crate::options::Options;
+use crate::view::picture::Picture;
+use crate::view::viewer::Viewer;
+
+/** The window's size. */
+const WINDOW_W : i32 = 1280;
+const WINDOW_H : i32 = 720;
+
+/** The exit code: how many claims failed. */
+fn main() : i32 {
+    try {
+        if (Options::has("--compare")) {
+            Compare::run();
+            return 0;
+        }
+        return run();
+    } catch e : PlatformError {
+        println(e.message);
+        return 1;
+    } catch e : GpuError {
+        println(e.message);
+        return 1;
+    }
+}
+
+/** Open a window and a renderer, and show or check the water. */
+fn run() : i32 ! PlatformError, GpuError {
+    let platform = new Platform();
+    defer platform.close();
+    let win = platform.createWindow("smalt — fluid", WINDOW_W, WINDOW_H, 0);
+    defer win.close();
+    let clock = new Clock();
+    defer clock.close();
+    let events = new Events();
+    defer events.close();
+    let gfx = new Renderer(win, Options::renderer());
+    defer gfx.close();
+    println("renderer: ${gfx.backendName()}");
+    if (!gfx.isGpu()) {
+        println("fluid: no GPU, nothing to compute with");
+        return 0;
+    }
+    let gpu : GpuDevice = gfx.device();
+    if (Options::has("--smoke")) {
+        return Smoke::run(mut gfx, mut gpu, win);
+    }
+    let viewer = new Viewer(new Picture(mut gfx, mut gpu), mut gpu);
+    viewer.run(mut gfx, mut gpu, mut win, mut clock, mut events);
+    return 0;
+}

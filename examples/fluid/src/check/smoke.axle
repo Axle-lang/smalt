@@ -1,0 +1,167 @@
+// smoke — whether both move the water alike, and whether it is seen.
+
+use calx::{Vec3d, Vec4d};
+use smalt::{Bmp, Clock, FramePixels, GpuBatch, GpuDevice, GpuError, Renderer, Scene, Window};
+
+use crate::check::likeness::Likeness;
+use crate::cpu::cpu_water::CpuWater;
+use crate::gpu::gpu_water::GpuWater;
+use crate::gpu::water_kernels::WaterKernels;
+use crate::view::orbit::Orbit;
+use crate::view::picture::{BACK_BLUE, BACK_GREEN, BACK_RED, Picture};
+use crate::water::drops::Drops;
+use crate::water::fluid::Fluid;
+use crate::water::physics::GRAVITY;
+use crate::water::tank::Tank;
+
+/** The smallest tank: this runs on a CPU that plays the GPU too. */
+const TANK : i32 = 0;
+
+/**
+ * Steps before both are compared, and how far apart they may have drifted: twice what they do, and
+ * less than a viscosity wrong by a twentieth makes them.
+ */
+const STEPS : i32 = 40;
+const SLACK : f64 = 0.0007;
+
+/** Threads of the CPU's water: more than one, to have them meet. */
+const THREADS : i32 = 4;
+
+/** The checks. */
+pub(crate) class Smoke {
+    /** Run them all; how many claims failed. */
+    pub(crate) static fn run(
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        win : Window
+    ) : i32 ! GpuError {
+        var failed : i32 = Smoke::movesAlike(mut gpu, false);
+        if (WaterKernels::takesHalves(gpu)) {
+            failed += Smoke::movesAlike(mut gpu, true);
+        } else {
+            println("     no 16-bit floats here: the kernels that use them are not checked");
+        }
+        return failed + Smoke::changesHands(mut gpu) + Smoke::isSeen(mut gfx, mut gpu, win);
+    }
+
+    /** Both take a block of still water to the same place; 1 when not. */
+    static fn movesAlike(mut gpu : GpuDevice, halves : bool) : i32 ! GpuError {
+        let tank : Tank = Tank::at(TANK);
+        let mine = new Drops(tank);
+        defer mine.close();
+        let water = new GpuWater(mut gpu, tank, WaterKernels::on(mut gpu, halves));
+        water.load(mut gpu, mine);
+        let batch = new GpuBatch();
+        let cpu = new CpuWater(mine, tank, THREADS);
+        defer cpu.close();
+        // Aside as well as down, for the water to meet three walls.
+        let pull : Vec3d = Vec3d::make(-0.5 * GRAVITY, -GRAVITY, 0.25 * GRAVITY);
+        for (i of 0..STEPS) {
+            water.step(mut batch, pull);
+            cpu.step(pull);
+        }
+        GpuWater::finish(mut gpu, batch);
+        let theirs = new Drops(tank);
+        defer theirs.close();
+        water.fetch(mut gpu, theirs);
+        water.release(mut gpu);
+        let found : Likeness = Likeness::between(theirs, mine, tank);
+        return expect(
+            found.holds(SLACK),
+            "GPU and CPU move the water alike, 16-bit floats ${halves}: ${found.text()}"
+        );
+    }
+
+    /** Water handed from one to the other and back goes on as if it had not been; 1 when not. */
+    static fn changesHands(mut gpu : GpuDevice) : i32 ! GpuError {
+        let tank : Tank = Tank::at(TANK);
+        let clock = new Clock();
+        defer clock.close();
+        let fluid = new Fluid(mut gpu, tank, WaterKernels::on(mut gpu, false), THREADS);
+        defer fluid.close();
+        let still = new Drops(tank);
+        defer still.close();
+        let pull : Vec3d = Vec3d::make(0.0, -GRAVITY, 0.0);
+        for (hand of 0..4) {
+            for (i of 0..3) {
+                fluid.advance(mut gpu, mut clock, pull);
+            }
+            fluid.swap(mut gpu);
+        }
+        let now = new Drops(tank);
+        defer now.close();
+        fluid.water.fetch(mut gpu, now);
+        fluid.release(mut gpu);
+        let found : Likeness = Likeness::between(now, still, tank);
+        let whole : bool = found.lost == 0 && found.outside == 0 && found.furthest > 0.0;
+        return expect(whole, "water that changes hands falls and stays whole: ${found.text()}");
+    }
+
+    /** A frame has water where it is and nothing where it is not; how many are not so. */
+    static fn isSeen(mut gfx : Renderer, mut gpu : GpuDevice, win : Window) : i32 ! GpuError {
+        let tank : Tank = Tank::at(TANK);
+        let drops = new Drops(tank);
+        defer drops.close();
+        let water = new GpuWater(mut gpu, tank, WaterKernels::on(mut gpu, false));
+        water.load(mut gpu, drops);
+        let picture = new Picture(mut gfx, mut gpu);
+        let eye = new Orbit();
+        let scene = new Scene(1);
+        eye.aim(tank, win.width(), win.height());
+        gfx.captureNext();
+        picture.draw(mut gfx, mut gpu, mut scene, water, eye, win.width(), win.height());
+        gfx.render(mut scene, win);
+        let seen : FramePixels = gfx.captured();
+        // The block fills half of the tank: its middle is water, and the other half's is not.
+        let half : f64 = (tank.sideX() as f64) * 0.25;
+        let y : f64 = (tank.sideY() as f64) / 3.0;
+        let z : f64 = (tank.sideZ() as f64) * 0.5;
+        let failed : i32 = expect(
+            isWater(colorAt(seen, eye, Vec3d::make(half, y, z))),
+            "a frame has water where the block is"
+        )
+            + expect(
+                isBack(colorAt(seen, eye, Vec3d::make(half * 3.0, y, z))),
+                "and nothing where it is not"
+            );
+        if (failed > 0) {
+            Bmp::write("fluid.bmp", seen.frame());
+        }
+        return failed;
+    }
+}
+
+/** Print `claim` and whether it is `true`; 1 when it is not. */
+fn expect(holds : bool, claim : string) : i32 {
+    println(holds ? "ok   ${claim}" : "FAIL ${claim}");
+    return holds ? 0 : 1;
+}
+
+/** The pixel of `seen` where `eye` sees `at`; -1 when there are no pixels. */
+fn colorAt(seen : FramePixels, eye : Orbit, at : Vec3d) : i32 {
+    if (seen.isEmpty()) {
+        return -1;
+    }
+    let to : Vec4d = eye.clip().apply(Vec4d::make(at.x, at.y, at.z, 1.0));
+    let x : i32 = ((to.x / to.w * 0.5 + 0.5) * (seen.w as f64)) as i32;
+    let y : i32 = ((0.5 - to.y / to.w * 0.5) * (seen.h as f64)) as i32;
+    return seen.frame().at(x, y);
+}
+
+/** Channel `channel` of `pixel`, 0 to 1: red, green, blue. */
+fn channelOf(pixel : i32, channel : i32) : f64 {
+    return (((pixel >> (16 - 8 * channel)) & 0xFF) as f64) / 255.0;
+}
+
+/** Whether `pixel` is of still water: blue, whatever its light. */
+fn isWater(pixel : i32) : bool {
+    let blue : f64 = channelOf(pixel, 2);
+    return pixel != -1 && blue > 0.15 && blue > 2.0 * channelOf(pixel, 0);
+}
+
+/** Whether `pixel` is what is behind the water. */
+fn isBack(pixel : i32) : bool {
+    return pixel != -1 && (channelOf(pixel, 0) - BACK_RED).abs() < 0.01
+        && (channelOf(pixel, 1) - BACK_GREEN).abs() < 0.01
+        && (channelOf(pixel, 2) - BACK_BLUE).abs() < 0.01;
+}

@@ -1,0 +1,95 @@
+// likeness — whether two waters are the same, particle by particle.
+//
+// Each side sorts its particles its own way: they are told apart by the number each carries.
+
+use smalt::Mem;
+
+use crate::water::drops::Drops;
+use crate::water::memory::{floatAt, intAt, putInt};
+use crate::water::tank::Tank;
+
+/** What was found. */
+pub(crate) struct Likeness {
+    /** Particles whose number is out of range, or another's too. */
+    pub(crate) lost : i32 = 0;
+
+    /** Particles out of the tank, or nowhere. */
+    pub(crate) outside : i32 = 0;
+
+    /** How far apart the two places of a particle are, for the furthest, along any axis. */
+    pub(crate) furthest : f64 = 0.0;
+
+    /** Compare `drops` with `others`; both are in `tank`. */
+    pub(crate) static fn between(drops : Drops, others : Drops, tank : Tank) : Likeness {
+        let where : i64 = Mem::take((drops.count as i64) * 4);
+        defer Mem::release(where);
+        return Likeness {
+            lost: indexDrops(drops, where),
+            outside: countOutside(drops, tank),
+            furthest: furthestApart(drops, others, where),
+        };
+    }
+
+    /** Whether every particle is there, in the tank, and within `slack` of its other self. */
+    pub(crate) fn holds(self, slack : f64) : bool {
+        return self.lost == 0 && self.outside == 0 && self.furthest <= slack;
+    }
+
+    pub(crate) fn text(self) : string {
+        return "${self.lost} lost, ${self.outside} outside, ${self.furthest} apart at most";
+    }
+}
+
+/** Write at `where` the index of each number, -1 for those not found; how many are lost. */
+fn indexDrops(drops : Drops, where : i64) : i32 {
+    let count : i64 = drops.count as i64;
+    for (i of 0..count) {
+        putInt(where, i, -1);
+    }
+    var lost : i32 = 0;
+    for (i of 0..count) {
+        let number : i64 = floatAt(drops.places, i * 4 + 3) as i64;
+        if (number < 0 || number >= count || intAt(where, number) >= 0) {
+            lost += 1;
+        } else {
+            putInt(where, number, i as i32);
+        }
+    }
+    return lost;
+}
+
+/** How many of `drops` are not in `tank`. */
+fn countOutside(drops : Drops, tank : Tank) : i32 {
+    var outside : i32 = 0;
+    for (i of 0..(drops.count as i64)) {
+        // Not a number is in no range.
+        let inside : bool = isWithin(floatAt(drops.places, i * 4), tank.sideX())
+            && isWithin(floatAt(drops.places, i * 4 + 1), tank.sideY())
+            && isWithin(floatAt(drops.places, i * 4 + 2), tank.sideZ());
+        if (!inside) {
+            outside += 1;
+        }
+    }
+    return outside;
+}
+
+fn isWithin(at : f32, side : i32) : bool {
+    return at >= 0.0 && at <= (side as f32);
+}
+
+/** How far the particle of `drops` furthest from its other self is from it. */
+fn furthestApart(drops : Drops, others : Drops, where : i64) : f64 {
+    var most : f64 = 0.0;
+    for (i of 0..(others.count as i64)) {
+        let twin : i64 = intAt(where, floatAt(others.places, i * 4 + 3) as i64) as i64;
+        if (twin >= 0) {
+            for (axis of 0..3) {
+                let k : i64 = axis as i64;
+                let here : f32 = floatAt(drops.places, twin * 4 + k);
+                let there : f32 = floatAt(others.places, i * 4 + k);
+                most = most.max(((here - there) as f64).abs());
+            }
+        }
+    }
+    return most;
+}

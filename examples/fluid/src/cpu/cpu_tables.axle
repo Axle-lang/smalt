@@ -1,0 +1,89 @@
+// cpu_tables — what the CPU's water works on, and the search for the particles near one.
+
+use smalt::Mem;
+
+use crate::water::drops::Drops;
+use crate::water::tank::Tank;
+
+/** Addresses of tables, a value to be read by many threads. */
+pub(crate) struct CpuTables {
+    pub(crate) tank  : Tank;
+    pub(crate) count : i32;
+
+    /** The particles: x, y, z and number, then the speeds. */
+    pub(crate) places : i64;
+    pub(crate) speeds : i64;
+
+    /** The same in the order of their cells, and the density around each. */
+    pub(crate) sortedPlaces : i64;
+    pub(crate) sortedSpeeds : i64;
+    pub(crate) densities    : i64;
+
+    /** The cell of each particle, and where each cell's particles start once sorted. */
+    pub(crate) cells  : i64;
+    pub(crate) starts : i64;
+
+    /** How many particles each share of the sort has. */
+    pub(crate) counted : i64;
+
+    /** x, y and z of what pulls the water. */
+    pub(crate) pull : i64;
+
+    /** To step `drops`, which are in `tank`, in at most `shares` shares. */
+    pub(crate) static fn over(drops : Drops, tank : Tank, shares : i32) : CpuTables {
+        return CpuTables {
+            tank: tank,
+            count: drops.count,
+            places: drops.places,
+            speeds: drops.speeds,
+            sortedPlaces: Mem::takeZeroed(drops.placeBytes()),
+            sortedSpeeds: Mem::takeZeroed(drops.speedBytes()),
+            densities: Mem::takeZeroed((drops.count as i64) * 4),
+            cells: Mem::takeZeroed((drops.count as i64) * 4),
+            starts: Mem::takeZeroed((tank.cubes() as i64) * 4 + 4),
+            counted: Mem::takeZeroed((shares as i64) * 4),
+            pull: Mem::takeZeroed(12),
+        };
+    }
+
+    /** Free all but the particles, which are not its own. */
+    pub(crate) fn release(self) : void {
+        Mem::release(self.sortedPlaces);
+        Mem::release(self.sortedSpeeds);
+        Mem::release(self.densities);
+        Mem::release(self.cells);
+        Mem::release(self.starts);
+        Mem::release(self.counted);
+        Mem::release(self.pull);
+    }
+}
+
+/** The cube of side 1 that is at `at` along an axis of `side` cubes. */
+pub(crate) fn cubeAt(at : f32, side : i32) : i32 {
+    return (at as i32).max(0).min(side - 1);
+}
+
+/** The cells around a point: the first and the last along each axis. */
+pub(crate) struct Around {
+    pub(crate) x0 : i32;
+    pub(crate) x1 : i32;
+    pub(crate) y0 : i32;
+    pub(crate) y1 : i32;
+    pub(crate) z0 : i32;
+    pub(crate) z1 : i32;
+}
+
+/** The cells of `tank` within reach of (`x`, `y`, `z`). */
+pub(crate) fn around(tank : Tank, x : f32, y : f32, z : f32) : Around {
+    let cx : i32 = cubeAt(x, tank.sideX());
+    let cy : i32 = cubeAt(y, tank.sideY());
+    let cz : i32 = cubeAt(z, tank.sideZ());
+    return Around {
+        x0: (cx - 1).max(0),
+        x1: (cx + 1).min(tank.sideX() - 1),
+        y0: (cy - 1).max(0),
+        y1: (cy + 1).min(tank.sideY() - 1),
+        z0: (cz - 1).max(0),
+        z1: (cz + 1).min(tank.sideZ() - 1),
+    };
+}

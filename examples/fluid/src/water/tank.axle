@@ -1,0 +1,63 @@
+// tank — how much water there is, and the tank it falls into.
+
+/** Particles along each side of a cube of side 1. */
+const PER_REACH : i32 = 2;
+
+/** The amounts of water there are, from 16 thousand particles to nearly 4 million. */
+pub(crate) const TANKS : i32 = 5;
+
+/** A block of still water in the corner of a tank twice as long and half as high again. */
+pub(crate) struct Tank {
+    /** The sides of the block, in reaches. */
+    pub(file) long : i32;
+    pub(file) high : i32;
+    pub(file) wide : i32;
+
+    /** Tank `level`, from 0 to `TANKS - 1`. */
+    pub(crate) static fn at(level : i32) : Tank {
+        return match level {
+            0 => Tank { long: 16, high: 16, wide: 8 },
+            1 => Tank { long: 32, high: 16, wide: 16 },
+            2 => Tank { long: 32, high: 32, wide: 32 },
+            3 => Tank { long: 64, high: 64, wide: 32 },
+            _ => Tank { long: 128, high: 64, wide: 60 },
+        };
+        // A little less than 64: some GPUs take no more than 65 535 groups of 64 particles.
+    }
+
+    /** The sides of the tank, in reaches. */
+    pub(crate) fn sideX(self) : i32 {
+        return 2 * self.long;
+    }
+
+    pub(crate) fn sideY(self) : i32 {
+        return self.high + self.high / 2;
+    }
+
+    pub(crate) fn sideZ(self) : i32 {
+        return self.wide;
+    }
+
+    /** Cubes of side 1 in the tank. */
+    pub(crate) fn cubes(self) : i32 {
+        return self.sideX() * self.sideY() * self.sideZ();
+    }
+
+    /** Particles along each side of the block. */
+    pub(crate) fn alongX(self) : i32 {
+        return PER_REACH * self.long;
+    }
+
+    pub(crate) fn alongY(self) : i32 {
+        return PER_REACH * self.high;
+    }
+
+    pub(crate) fn alongZ(self) : i32 {
+        return PER_REACH * self.wide;
+    }
+
+    /** Particles in the block. */
+    pub(crate) fn count(self) : i32 {
+        return self.alongX() * self.alongY() * self.alongZ();
+    }
+}
