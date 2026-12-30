@@ -81,7 +81,7 @@ use crate::platform::{sys_file, plain_file};
 use crate::platform::audio_format;
 use crate::platform::{sys_clock, sys_app, sys_screen, sys_blit, sys_audio, sys_gpu_loader};
 use crate::platform::retry_pace;
-use crate::render::color;
+use crate::render::{color, mix_table};
 use crate::render::rect;
 use crate::render::{device, vertex, texture, mesh, camera, frame, glyphs, text, surface, damage};
 use crate::render::soft::{shade, raster};

@@ -56,10 +56,17 @@ use std::numeric::math;
 
 use crate::kernel::mem::Mem;
 use crate::render::color::Color;
+use crate::render::mix_table::MixTable;
 use crate::render::rect::Rect;
 
 /** Coverage denominator of the anti-aliased primitives — four levels, 0..3. */
 const FRAME_COVERAGE : i32 = 3;
+
+/** From how many columns on a fill copies its first row rather than write each one. */
+const FRAME_COPY_COLUMNS : i32 = 16;
+
+/** From how many pixels on a shade makes a table rather than mix each one. */
+const FRAME_TABLE_PIXELS : i64 = 512;
 
 /** Points sampled around a circle when stroking one. */
 const FRAME_RING_STEPS : i32 = 64;
@@ -195,19 +202,49 @@ pub struct Frame {
      *
      * The clip is intersected once and the rows are written as runs — no
      * per-pixel test, which is the whole reason to reach for this rather
-     * than a loop over `plot`.
+     * than a loop over `plot`. Wide rows are copies of the first.
      */
     pub fn fillRect(self, r : Rect, packed : i32) : void {
         let s = self.span(r);
         if (s.isEmpty()) {
             return;
         }
-        let stride : i64 = self.w as i64;
-        for (y of s.y..(s.y + s.h)) {
-            let at : i64 = (y as i64) * stride + (s.x as i64);
-            for (i of 0..s.w) {
-                Mem::putWordOf(self.px, at + (i as i64), packed);
+        if (s.w < FRAME_COPY_COLUMNS) {
+            for (y of s.y..(s.y + s.h)) {
+                self.fillRun(self.wordAt(s.x, y), s.w, packed);
             }
+            return;
+        }
+        let first : i64 = self.wordAt(s.x, s.y);
+        self.fillRun(first, s.w, packed);
+        for (y of (s.y + 1)..(s.y + s.h)) {
+            self.copyRun(self.wordAt(s.x, y), self.px + first * Mem::WORD_BYTES, s.w);
+        }
+    }
+
+    /** Write `packed` to the `count` words from word `at` of the plane. */
+    pub(file) fn fillRun(self, at : i64, count : i32, packed : i32) : void {
+        for (i of at..(at + (count as i64))) {
+            Mem::putWordOf(self.px, i, packed);
+        }
+    }
+
+    /** Which word of the plane (`x`, `y`) is. */
+    pub(file) fn wordAt(self, x : i32, y : i32) : i64 {
+        return (y as i64) * (self.w as i64) + (x as i64);
+    }
+
+    /** Copy the `count` words at address `from` over those from word `at` of the plane. */
+    pub(file) fn copyRun(self, at : i64, from : i64, count : i32) : void {
+        let to : i64 = self.px + at * Mem::WORD_BYTES;
+        let bytes : i64 = (count as i64) * Mem::WORD_BYTES;
+        if ((to - from).abs() >= bytes) {
+            Mem::copy(to, from, bytes);
+            return;
+        }
+        // A plane blitted onto itself, a few columns aside.
+        for (i of 0..(count as i64)) {
+            Mem::putWordOf(to, i, Mem::wordOf(from, i));
         }
     }
 
@@ -248,17 +285,29 @@ pub struct Frame {
         if (s.isEmpty() || den <= 0 || num <= 0) {
             return;
         }
-        let stride : i64 = self.w as i64;
+        if (num >= den) {
+            self.fillRect(s, packed);
+        } else if ((s.w as i64) * (s.h as i64) < FRAME_TABLE_PIXELS) {
+            self.mixEach(s, packed, num, den);
+        } else {
+            self.mixByTable(s, new MixTable(packed, num, den));
+        }
+    }
+
+    /** Mix every pixel of `s`, which is inside the clip, with `packed`. */
+    pub(file) fn mixEach(self, s : Rect, packed : i32, num : i32, den : i32) : void {
         for (y of s.y..(s.y + s.h)) {
-            let at : i64 = (y as i64) * stride + (s.x as i64);
-            for (i of 0..s.w) {
-                let idx : i64 = at + (i as i64);
-                Mem::putWordOf(
-                    self.px,
-                    idx,
-                    Color::mix(Mem::wordOf(self.px, idx), packed, num, den)
-                );
+            let at : i64 = self.wordAt(s.x, y);
+            for (i of at..(at + (s.w as i64))) {
+                Mem::putWordOf(self.px, i, Color::mix(Mem::wordOf(self.px, i), packed, num, den));
             }
+        }
+    }
+
+    /** The same, by a table of what `Color::mix` answers. */
+    pub(file) fn mixByTable(self, s : Rect, table : MixTable) : void {
+        for (y of s.y..(s.y + s.h)) {
+            table.mixRun(self.px, self.wordAt(s.x, y), s.w as i64);
         }
     }
 
@@ -418,15 +467,9 @@ pub struct Frame {
         if (s.isEmpty() || src == 0) {
             return;
         }
-        let stride : i64 = self.w as i64;
-        for (row of 0..s.h) {
-            let dy : i32 = s.y + row;
-            let sy : i32 = dy - y;
-            let dstAt : i64 = (dy as i64) * stride + (s.x as i64);
-            let srcAt : i64 = (sy as i64) * (srcW as i64) + ((s.x - x) as i64);
-            for (i of 0..s.w) {
-                Mem::putWordOf(self.px, dstAt + (i as i64), Mem::wordOf(src, srcAt + (i as i64)));
-            }
+        for (row of s.y..(s.y + s.h)) {
+            let srcAt : i64 = ((row - y) as i64) * (srcW as i64) + ((s.x - x) as i64);
+            self.copyRun(self.wordAt(s.x, row), src + srcAt * Mem::WORD_BYTES, s.w);
         }
     }
 
