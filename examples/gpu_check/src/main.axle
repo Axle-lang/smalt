@@ -803,8 +803,12 @@ fn checkKernelScan() : i32 {
     code[8] = 4467;
     fails += expect(GpuCheck::kernelNeeds(code) == "FloatControls", "so is a rounding mode");
     code[8] = 9;
+    fails += expect(GpuCheck::kernelNeeds(code) == "Float16", "and 16-bit floats");
+    code[8] = 4433;
+    fails += expect(GpuCheck::kernelNeeds(code) == "Storage16", "and buffers of them");
+    code[8] = 61;
     fails += expect(
-        GpuCheck::kernelNeeds(code) == "SPIR-V capability 9",
+        GpuCheck::kernelNeeds(code) == "SPIR-V capability 61",
         "and one that is never turned on"
     );
     code[9] = 0;

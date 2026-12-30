@@ -276,3 +276,18 @@ pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_ROUNDING_MODE_RTE
 
 /** `offsetof(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTEFloat64)`. */
 pub(crate) const VKO_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_ROUNDING_MODE_RTE_FLOAT64 : i64 = 68;
+
+/** `sizeof(VkPhysicalDeviceFeatures2)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_FEATURES_2_BYTES : i64 = 240;
+
+/** `sizeof(VkPhysicalDeviceShaderFloat16Int8Features)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_BYTES : i64 = 24;
+
+/** `offsetof(VkPhysicalDeviceShaderFloat16Int8Features, shaderFloat16)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_SHADER_FLOAT16 : i64 = 16;
+
+/** `sizeof(VkPhysicalDevice16BitStorageFeatures)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_BYTES : i64 = 32;
+
+/** `offsetof(VkPhysicalDevice16BitStorageFeatures, storageBuffer16BitAccess)`. */
+pub(crate) const VKO_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_STORAGE_BUFFER_16BIT_ACCESS : i64 = 16;

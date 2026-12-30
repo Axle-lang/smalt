@@ -8,6 +8,7 @@
 //   * random batches, equal to the CPU doing one thing after the other;
 //   * images of every shape and format, copied, cleared, shrunk, written and sampled by kernels;
 //   * draws read back texel by texel: vertices, instances, depth, shadows, several targets;
+//   * numbers in 16-bit floats, known to the last bit;
 //   * the nearest of thousands of 256-bit words, equal to the CPU's to the last bit;
 //   * a conjugate gradient in 64-bit floats that decides by itself when to stop;
 //   * mistakes, each refused with an error that says what it is;
@@ -35,6 +36,7 @@ use crate::image_kernels::ImageKernels;
 use crate::image_refusals::ImageRefusals;
 use crate::images::Images;
 use crate::lifetimes::Lifetimes;
+use crate::narrow::Narrow;
 use crate::options::Options;
 use crate::pipeline_file::PipelineFile;
 use crate::refusals::Refusals;
@@ -80,6 +82,8 @@ fn describe(info : GpuInfo) : string {
         Cap::MemoryBudget,
         Cap::Draw,
         Cap::StorageFormats,
+        Cap::Float16,
+        Cap::Storage16,
     ];
     var text : string = "";
     for (i of 0..known.length) {
@@ -133,12 +137,14 @@ fn checkParts(mut gpu : GpuDevice) : i32 ! GpuError {
     return fails + Scenes::run(mut gpu);
 }
 
-/** Two small programs made of these parts, against the CPU. */
+/** Small programs made of these parts, against the CPU. */
 fn checkPrograms(mut gpu : GpuDevice) : i32 ! GpuError {
     let clock = new Clock();
     defer clock.close();
+    println("16-bit floats");
+    var fails : i32 = Narrow::run(mut gpu);
     println("nearest words");
-    let fails : i32 = Hamming::run(mut gpu, mut clock);
+    fails += Hamming::run(mut gpu, mut clock);
     println("conjugate gradient");
     return fails + Gradient::run(mut gpu);
 }

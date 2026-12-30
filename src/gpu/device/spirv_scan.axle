@@ -23,11 +23,13 @@ const SPIRV_HEADER_WORDS : i64 = 5;
 const SPIRV_OP_CAPABILITY : i32 = 17;
 const SPIRV_CAP_MATRIX : i32 = 0;
 const SPIRV_CAP_SHADER : i32 = 1;
+const SPIRV_CAP_FLOAT16 : i32 = 9;
 const SPIRV_CAP_FLOAT64 : i32 = 10;
 const SPIRV_CAP_INT64 : i32 = 11;
 const SPIRV_CAP_INT16 : i32 = 22;
 const SPIRV_CAP_STORAGE_FORMATS : i32 = 49;
 const SPIRV_CAP_IMAGE_QUERY : i32 = 50;
+const SPIRV_CAP_STORAGE16 : i32 = 4433;
 
 /** `DenormPreserve` to `RoundingModeRTZ`: what `SPV_KHR_float_controls` adds. */
 const SPIRV_CAP_FLOATS_FIRST : i32 = 4464;
@@ -130,6 +132,12 @@ pub(crate) class SpirvScan {
         if (declared == SPIRV_CAP_MATRIX || declared == SPIRV_CAP_SHADER
             || declared == SPIRV_CAP_IMAGE_QUERY) {
             return "";
+        }
+        if (declared == SPIRV_CAP_FLOAT16) {
+            return caps.lacking([Cap::Float16]);
+        }
+        if (declared == SPIRV_CAP_STORAGE16) {
+            return caps.lacking([Cap::Storage16]);
         }
         if (declared == SPIRV_CAP_FLOAT64) {
             return caps.lacking([Cap::Float64]);

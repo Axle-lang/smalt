@@ -177,12 +177,18 @@ The base is Vulkan 1.0. The rest is asked for by name, never by version:
 | `FloatControls` | A kernel can fix rounding, denormals and NaN; `floats()` says which. |
 | `MemoryBudget` | `space().free`. |
 | `Draw` | `raster`, and `shrinkImage`. A GPU made only to compute lacks it. |
+| `Float16` | 16-bit floats in kernels: half the size, three decimal digits. |
+| `Storage16` | Buffers of 16-bit floats and integers. Without it a kernel packs them two to a word (`packHalf2x16`). |
 | `StorageFormats` | Kernels store images of any format; without it, those of four channels and the 32-bit ones of one. |
 
 `GpuDesc.need` lists what the program cannot do without: a GPU lacking one is passed over, and when none
 is left the error (`GpuFault::Missing`) names it. For the others, `gpu.has(cap)`. A capability the GPU
-has is always on. A kernel that declares any other SPIR-V capability — 16-bit floats, subgroups — is
+has is always on. A kernel that declares any other SPIR-V capability — 8-bit integers, subgroups — is
 refused, since the device was not made with it.
+
+In GLSL, 16-bit values take `GL_EXT_shader_explicit_arithmetic_types_float16` and
+`GL_EXT_shader_16bit_storage`. Compiled for Vulkan 1.0, as `tools/spirv_tables.py` does, add
+`#pragma use_storage_buffer`: without it some validation layers take the buffers for uniform ones, and complain.
 
 `GpuDevice::list()` shows every GPU with its identity, limits and capabilities, and `GpuDesc.index` picks
 one. Otherwise the best is taken: discrete before integrated, never a software Vulkan unless
@@ -313,8 +319,8 @@ of SPIR-V, and the layout of every record against the C headers.
 `examples/device_check`, with one: every command; images of every shape and format against the bytes they
 were made from; draws read back texel by texel — instances and counts written by a kernel, depth, a shadow
 map, two targets, four samples a texel; dependent dispatches in all three barrier modes; forty
-random batches equal to the CPU doing one thing after the other; a hundred batches in flight; the nearest of
-2 048 words of 256 bits for 2 048 others, equal to the CPU's; a conjugate gradient in 64-bit floats that stops
+random batches equal to the CPU doing one thing after the other; a hundred batches in flight; 16-bit floats
+known to the last bit, or their kernel refused; the nearest of 2 048 words of 256 bits for 2 048 others, equal to the CPU's; a conjugate gradient in 64-bit floats that stops
 by itself, its residual computed by the CPU and two runs identical; mistakes refused; 5 000 buffers released
 while in use, 300 alive at once; four threads on one device; waits that end
 with the work, or on time beside a longer one. `--validate` turns the Khronos layer on,

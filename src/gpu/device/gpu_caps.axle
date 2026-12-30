@@ -37,6 +37,12 @@ pub enum Cap as i32 {
      * of one.
      */
     StorageFormats = 8,
+
+    /** 16-bit floats in kernels: half the size, and three decimal digits. */
+    Float16 = 9,
+
+    /** Buffers of 16-bit values, floats and integers, read and written as they are. */
+    Storage16 = 10,
 }
 
 /** A set of capabilities. */
@@ -62,6 +68,11 @@ pub struct CapSet {
         return CapSet { bits: self.bits | (1 << (cap as i32)) };
     }
 
+    /** This set, without `cap`. */
+    pub(crate) fn without(self, cap : Cap) : CapSet {
+        return CapSet { bits: self.bits & ~(1 << (cap as i32)) };
+    }
+
     /** The first of `need` that is not in the set, or "" when they all are. */
     pub(crate) fn lacking(self, need : Cap[]) : string {
         for (i of 0..need.length) {
@@ -84,6 +95,8 @@ pub struct CapSet {
             Cap::MemoryBudget => "MemoryBudget",
             Cap::Draw => "Draw",
             Cap::StorageFormats => "StorageFormats",
+            Cap::Float16 => "Float16",
+            Cap::Storage16 => "Storage16",
         };
     }
 }

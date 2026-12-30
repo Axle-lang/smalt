@@ -24,6 +24,7 @@ cd "$here"
     "tiles.comp:tiles:The squares of the grid, and how to draw them" \
     "pair.frag:pair:Two images at once" \
     "shadow.frag:shadow:What a shadow map hides" \
+    "narrow.comp:narrow:A half and one, in 16-bit floats" \
     "hamming.comp:hamming:The nearest of many 256-bit words" \
     "apply.comp:apply:Conjugate gradient: the matrix times the direction" \
     "alpha.comp:alpha:Conjugate gradient: how far to go" \

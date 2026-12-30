@@ -11,6 +11,7 @@ use crate::gpu::device::device_extensions::DeviceExtensions;
 use crate::gpu::device::gpu_caps::{Cap, CapSet};
 use crate::gpu::device::gpu_desc::GpuDesc;
 use crate::gpu::device::gpu_limits::{GpuIdentity, GpuLimits};
+use crate::gpu::device::narrow_features::NarrowFeatures;
 use crate::gpu::device::vk_adapter::{FlagFilter, QueueFilter, VkAdapter, VkFamily};
 use crate::gpu::device::vk_context::VkContext;
 use crate::gpu::device::vk_features::VkFeatures;
@@ -160,6 +161,7 @@ pub(crate) class GpuSurvey : QueueFilter {
         // What the extensions give is asked about with queries of Vulkan 1.1.
         if (ctx.version.min(identity.api) >= VK_API_VERSION_1_1 && probe.has11()) {
             caps = DeviceExtensions::addTo(caps, probe, physical);
+            caps = NarrowFeatures::confirm(caps, probe, physical);
         }
         return GpuInfo { limits: GpuLimits::from(props), caps: caps, identity: identity };
     }

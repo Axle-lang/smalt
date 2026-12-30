@@ -1,0 +1,23 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+// Buffers declared as Vulkan 1.1 does: some validation layers take the older way, with 16-bit
+// values in it, for uniform buffers.
+#pragma use_storage_buffer
+// Half of each number and one more, all in 16-bit floats. After them, what is left of 1 once
+// 2048 was added and taken away: nothing, as 2049 is not one of these floats.
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer In { float16_t from[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Out { float16_t to[]; };
+layout(push_constant) uniform Push { uint count; float one; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < count) {
+        to[i] = from[i] * 0.5hf + 1.0hf;
+    } else if (i == count) {
+        precise float16_t sum = float16_t(one) + 2048.0hf;
+        precise float16_t left = sum - 2048.0hf;
+        to[i] = left;
+    }
+}
