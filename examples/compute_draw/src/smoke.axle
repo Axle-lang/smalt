@@ -7,6 +7,7 @@ use smalt::{
     TextureHandle, Window
 };
 
+use crate::crowd::{Crowd, crowdWork};
 use crate::options::Options;
 use crate::picture_smoke::PictureSmoke;
 use crate::pixels::{Pixels, Shown};
@@ -16,6 +17,9 @@ use crate::waves::Waves;
 
 /** Frames drawn before one is read: a stale buffer would show an older time. */
 pub(crate) const FRAMES : i32 = 8;
+
+/** Frames drawn and read while another thread sends work. */
+const CROWD_FRAMES : i32 = 10;
 
 /** Seconds between two frames, enough for each to look different. */
 pub(crate) const STEP : f64 = 0.25;
@@ -60,7 +64,8 @@ pub(crate) class Smoke {
             events.pump(mut win, mut clock);
             smoke.step(mut gfx, mut gpu, win, (i as f64) * STEP);
         }
-        let failed : i32 = smoke.showsLatest(mut gfx, mut gpu, win)
+        let failed : i32 = smoke.sharesDevice(mut gfx, mut gpu, win)
+            + smoke.showsLatest(mut gfx, mut gpu, win)
             + smoke.skipsPass(mut gfx, mut gpu, win)
             + smoke.leavesOut(mut gfx, mut gpu, win)
             + Smoke::refusesNumbers(mut gfx, mut gpu);
@@ -102,6 +107,61 @@ pub(crate) class Smoke {
         self.step(mut gfx, mut gpu, win, time);
         let claim : string = "a frame shows what the kernels sent right before it made";
         return Pixels::expect(gfx.captured(), Shown::Relief, time, claim);
+    }
+
+    /** Frames show their own waves while another thread sends its own; how many claims failed. */
+    fn sharesDevice(
+        mut self,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        win : Window
+    ) : i32 ! GpuError {
+        let lent : GpuDevice = gfx.device();
+        let crowd = new Crowd();
+        let other = spawn crowdWork(mut lent, crowd);
+        crowd.awaitFirst();
+        let failed : i32 = self.framesBeside(crowd, mut gfx, mut gpu, win);
+        crowd.over.set(true);
+        return failed + Smoke::crowdWasRight(await other);
+    }
+
+    /** Draw frames while `crowd` works; how many show something else, one more if it hardly did. */
+    fn framesBeside(
+        mut self,
+        crowd : Crowd,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        win : Window
+    ) : i32 ! GpuError {
+        var failed : i32 = 0;
+        var alone : i32 = 0;
+        for (i of 0..CROWD_FRAMES) {
+            let before : i32 = crowd.rounds.get();
+            let time : f64 = (i as f64) * STEP;
+            gfx.captureNext();
+            self.step(mut gfx, mut gpu, win, time);
+            let claim : string = "frame ${i} is its own while another thread sends work";
+            failed += Pixels::expect(gfx.captured(), Shown::Relief, time, claim);
+            if (crowd.rounds.get() == before) {
+                alone += 1;
+            }
+        }
+        println("     ${crowd.rounds.get()} batches sent meanwhile, none during ${alone} frames");
+        if (alone > CROWD_FRAMES / 2) {
+            println("FAIL the two threads hardly met");
+            failed += 1;
+        }
+        return failed;
+    }
+
+    /** 0 when the other thread found no wrong height, 1 when it did or stopped. */
+    static fn crowdWasRight(wrong : i32) : i32 {
+        if (wrong != 0) {
+            println("FAIL the other thread's work: ${wrong} heights are wrong (-1: it stopped)");
+            return 1;
+        }
+        println("ok   and so is the other thread's work");
+        return 0;
     }
 
     /** A pass shows its texture, and is skipped once the image is released; how many are not so. */

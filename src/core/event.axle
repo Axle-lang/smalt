@@ -158,7 +158,9 @@ pub struct Event {
  * When the ring is full the **oldest** event is dropped rather than the
  * newest. A game that stops polling is already misbehaving; keeping the
  * most recent input is what lets it recover, and dropping the newest
- * would strand a key-up and leave a key stuck down forever.
+ * would strand a key-up and leave a key stuck down forever. A `Quit` is
+ * never dropped: it is said once, and a mouse that reports thousands of
+ * times a second fills the ring in one slow frame.
  */
 pub class EventQueue {
     /** Events the queue can hold; a full queue drops the oldest. */
@@ -182,11 +184,47 @@ pub class EventQueue {
     pub(crate) fn push(mut self, e : Event) : void {
         let slots = EventQueue::SLOTS as i32;
         if (self.count == slots) {
-            self.head = (self.head + 1) % slots;
-            self.count -= 1;
+            self.dropOldest();
         }
         self.items[((self.head + self.count) % slots) as i64] = e;
         self.count += 1;
+    }
+
+    /** Make room for one more: the oldest event goes, or the next one when that is a `Quit`. */
+    pub(file) fn dropOldest(mut self) : void {
+        let oldest : Event = self.next();
+        if (oldest.kind == EventKind::Quit) {
+            self.items[self.head as i64] = oldest;
+        }
+    }
+
+    /**
+     * What is wrong with a queue that was given more events than it holds; empty when nothing
+     * is. `self_check` asks: a program cannot put events in one.
+     */
+    pub static fn overflowProblem() : string {
+        let q = new EventQueue();
+        let slots : i32 = EventQueue::SLOTS as i32;
+        q.push(Event { kind: EventKind::MouseMotion, timestamp: 0 });
+        q.push(Event { kind: EventKind::Quit, timestamp: 1 });
+        for (i of 2..(slots + 10)) {
+            q.push(Event { kind: EventKind::MouseMotion, timestamp: i as i64 });
+        }
+        if (q.pending() != slots) {
+            return "a full queue holds ${q.pending()} events, not ${slots}";
+        }
+        if (q.next().kind != EventKind::Quit) {
+            return "a full queue lost a Quit";
+        }
+        for (i of 11..(slots + 10)) {
+            if (q.next().timestamp != i as i64) {
+                return "a full queue did not keep the newest events, in order";
+            }
+        }
+        if (q.hasNext() || q.next().kind != EventKind::None) {
+            return "an emptied queue still answers events";
+        }
+        return "";
     }
 
     /** Take the oldest event, or the empty event when there is none. */
