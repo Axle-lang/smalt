@@ -77,6 +77,7 @@ use crate::video::sys_clipboard::SysClipboard;
 use crate::video::sys_cursor::SysCursor;
 use crate::video::sys_drain::SysDrain;
 use crate::video::cursor::CURSOR_SHAPE_COUNT;
+use crate::video::x11::button_check::buttonsHold;
 use crate::video::x11::shape_cursor::freeShapeCursors;
 use crate::video::x11::x_window_ops::{pinSize, registerCloseProtocol, removeDecorations, roundTrip};
 
@@ -377,6 +378,8 @@ pub(crate) class SysWindow : Closeable {
      * What it proves is the whole chain — that the records this backend
      * fills are the records the server hands back, that the type at
      * offset zero routes them, and that `absorb` latches what it read.
+     * The last step is the decoder's: [`buttonsHold`] presses buttons
+     * this machine's mouse may not have.
      *
      * The window is left as it was found: the close is recorded, not
      * obeyed, and the size *is* adopted, with one resize left waiting
@@ -451,7 +454,7 @@ pub(crate) class SysWindow : Closeable {
         if (!roundTrip(mut self, scratch, X_CONFIGURE_NOTIFY, width, height)) {
             return 7;
         }
-        return 0;
+        return buttonsHold() ? 0 : 8;
     }
 
     /** Destroy the window and release what it holds. */

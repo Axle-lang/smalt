@@ -128,6 +128,12 @@ pub(crate) const X_BUTTON_MIDDLE : i32 = 2;
 /** `Button3`. */
 pub(crate) const X_BUTTON_RIGHT : i32 = 3;
 
+/** The first side button. Xlib names none past `Button5`; 6 and 7 are a wheel turned sideways. */
+pub(crate) const X_BUTTON_BACK : i32 = 8;
+
+/** The second side button. */
+pub(crate) const X_BUTTON_FORWARD : i32 = 9;
+
 /** `ZPixmap` — the image format a framebuffer is. */
 pub(crate) const X_Z_PIXMAP : i32 = 2;
 

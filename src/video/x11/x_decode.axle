@@ -13,7 +13,8 @@ use crate::core::mouse::{MouseButton, MouseState};
 use crate::kernel::blob::Blob;
 use crate::kernel::raw::Raw;
 use crate::sys::x11_const::{
-    X_BUTTON_MIDDLE, X_BUTTON_RIGHT, X_BUTTON_WHEEL_DOWN, X_BUTTON_WHEEL_UP
+    X_BUTTON_BACK, X_BUTTON_FORWARD, X_BUTTON_LEFT, X_BUTTON_MIDDLE, X_BUTTON_RIGHT,
+    X_BUTTON_WHEEL_DOWN, X_BUTTON_WHEEL_UP
 };
 use crate::sys::x11_lib::XLookupString;
 use crate::sys::x11_types::{XButtonEvent, XKeyEvent, XMotionEvent};
@@ -117,7 +118,10 @@ pub(crate) fn handleKey(
     }
 }
 
-/** Turn one button event into state changes and queued events. */
+/**
+ * Turn one button event into state changes and queued events. A button the library has no name
+ * for is dropped.
+ */
 pub(crate) fn handleButton(
     event : ptr,
     press : bool,
@@ -130,21 +134,15 @@ pub(crate) fn handleButton(
         let number : i32 = (*btn).button as i32;
 
         if (isWheel(number)) {
-            // A wheel is a *press* of button 4 or 5 in the X
-            // protocol, and the matching release carries no
-            // information — counting both would double every notch.
-            if (!press) {
-                return;
+            if (press) {
+                handleWheel(number, stamp, mut queue, mut mouse);
             }
-            var notches = X_WHEEL_NOTCH;
-            if (number == X_BUTTON_WHEEL_DOWN) {
-                notches = 0 - X_WHEEL_NOTCH;
-            }
-            mouse.scroll(notches);
-            queue.push(Event { kind: EventKind::MouseWheel, timestamp: stamp, wheel: notches });
             return;
         }
 
+        if (!isButton(number)) {
+            return;
+        }
         let b = buttonOf(number);
         if (press) {
             mouse.press(b);
@@ -167,6 +165,16 @@ pub(crate) fn handleButton(
             y: (*btn).y,
         });
     }
+}
+
+/**
+ * Turn one notch of the wheel into a scroll. A wheel is a *press* of button 4 or 5 in the X
+ * protocol, and the matching release carries no information: counting both would double it.
+ */
+fn handleWheel(number : i32, stamp : i64, mut queue : EventQueue, mut mouse : MouseState) : void {
+    let notches = number == X_BUTTON_WHEEL_DOWN ? 0 - X_WHEEL_NOTCH : X_WHEEL_NOTCH;
+    mouse.scroll(notches);
+    queue.push(Event { kind: EventKind::MouseWheel, timestamp: stamp, wheel: notches });
 }
 
 /** Turn one motion event into a position and a delta. */
@@ -230,11 +238,19 @@ pub(crate) fn handleCrossing(
     }
 }
 
+/** Whether [`buttonOf`] has a name for an X button number: a wheel turned sideways has none. */
+fn isButton(button : i32) : bool {
+    return (button >= X_BUTTON_LEFT && button <= X_BUTTON_RIGHT)
+        || button == X_BUTTON_BACK || button == X_BUTTON_FORWARD;
+}
+
 /** The mouse button an X button number names. */
 pub(crate) fn buttonOf(button : i32) : MouseButton {
     return match button {
         X_BUTTON_RIGHT => MouseButton::Right,
         X_BUTTON_MIDDLE => MouseButton::Middle,
+        X_BUTTON_BACK => MouseButton::X1,
+        X_BUTTON_FORWARD => MouseButton::X2,
         _ => MouseButton::Left,
     };
 }

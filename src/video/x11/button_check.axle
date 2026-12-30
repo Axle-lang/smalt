@@ -1,0 +1,34 @@
+// button_check — the buttons a two-button test machine has not got.
+//
+// The records are given to `handleButton` as the server would send them, with a queue of their
+// own, so nothing reaches the program that asks.
+
+use crate::core::event::{Event, EventKind, EventQueue};
+use crate::core::mouse::{MouseButton, MouseState};
+use crate::kernel::blob::Blob;
+use crate::sys::x11_const::{X_BUTTON_BACK, X_BUTTON_FORWARD, X_EVENT_BYTES};
+use crate::sys::x11_types::XButtonEvent;
+use crate::video::x11::x_decode::handleButton;
+
+/** The button a horizontal wheel presses when it turns left. */
+const TURNED_LEFT : i32 = 6;
+
+/** Press X button `number`; the event that came of it, `EventKind::None` for none. */
+fn press(number : i32) : Event {
+    let record = new Blob(X_EVENT_BYTES);
+    defer record.close();
+    unsafe {
+        (*(record.at() as ptr<XButtonEvent>)).button = number as u32;
+    }
+    let queue = new EventQueue();
+    let mouse = new MouseState();
+    handleButton(record.at(), true, 0, mut queue, mut mouse);
+    return queue.next();
+}
+
+/** Whether both side buttons are themselves, and a wheel turned sideways is no button. */
+pub(crate) fn buttonsHold() : bool {
+    return press(X_BUTTON_BACK).button == MouseButton::X1
+        && press(X_BUTTON_FORWARD).button == MouseButton::X2
+        && press(TURNED_LEFT).kind == EventKind::None;
+}
