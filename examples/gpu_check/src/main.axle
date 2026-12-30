@@ -355,6 +355,8 @@ fn checkMips() : i32 {
         byteMean == 128 && lightMean == 188,
         "an sRGB mip averages linear light (${byteMean}, ${lightMean})"
     );
+    let wrong : i32 = GpuCheck::srgbMistakes(100000);
+    fails += expect(wrong == 0, "sRGB bytes are what the formula says (${wrong} are not)");
     fails += expect(
         Image::mipLevels(8, 4) == 4 && Image::mipLevels(1, 1) == 1,
         "levels count halvings"
@@ -372,6 +374,17 @@ fn checkMips() : i32 {
     fails += expect(edge.mipTailWords(2) == 1, "a 2x2 image has one texel below it");
     fails += expect(((tail[0] >>> 16) & 0xFF) == 255, "colour is weighted by alpha");
     fails += expect(((tail[0] >>> 24) & 0xFF) == 64, "and alpha is the plain mean");
+
+    // Opaque texels are averaged two channels at a time: nothing may leak from one to the next.
+    let solid = new Image(2, 2, 1);
+    solid.put(0, 0, 0, Image::pack(255, 0, 255, 255));
+    solid.put(1, 0, 0, Image::pack(255, 1, 255, 255));
+    solid.put(0, 1, 0, Image::pack(255, 0, 254, 255));
+    solid.put(1, 1, 0, Image::pack(255, 1, 0, 255));
+    fails += expect(
+        solid.mipTail(2, 0.0)[0] == Image::pack(255, 1, 191, 255),
+        "opaque texels are averaged channel by channel, to the nearest"
+    );
 
     // A 32x32 leaf: 40 % of its texels opaque, scattered. Plain averaging thins it as it
     // shrinks; with the cut-out it was made for, every level keeps about 40 % above it.

@@ -29,6 +29,7 @@ use crate::gpu::device::spirv_scan::{SPIRV_KERNEL, SpirvScan};
 use crate::gpu::image::Image;
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
+use crate::gpu::srgb_table::SrgbTable;
 use crate::gpu::vk::layer_bands::{LayerBand, LayerBands};
 use crate::gpu::vk::spirv::Spirv;
 use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
@@ -184,6 +185,13 @@ pub class GpuCheck {
     pub static fn heapRanges(seed : i32, steps : i32) : i32 {
         let check = new HeapCheck(seed);
         return check.run(steps);
+    }
+
+    /** For how many of `count` lights the table that makes sRGB bytes is not what the formula says. */
+    pub static fn srgbMistakes(count : i32) : i32 {
+        let table = new SrgbTable();
+        table.fill();
+        return table.mistakes(count);
     }
 
     /** Whether one block of memory can have `gaps` gaps at once and lose none (`heap_check`). */
