@@ -1,11 +1,10 @@
 // msg_decode — the `MSG` fields, unpacked, and the translation table.
 //
-// `SysDrain` presents the two calls a portable file makes — `newScratch`
-// and `drain` — plus `buttonOf`, which both ports answer. Everything
-// else here reads bit ranges out of a `wParam` / `lParam` pair that
-// exists only on Windows, so it is port-private: a name declared on one
-// port and not another is a call that compiles for one target and fails
-// for the other.
+// `SysDrain` presents the two calls a portable file makes, `newScratch`
+// and `drain`. Everything here reads bit ranges out of a `wParam` /
+// `lParam` pair that exists only on Windows, so it is port-private: a
+// name declared on one port and not another is a call that compiles for
+// one target and fails for the other.
 
 use crate::core::event::{Event, EventKind, EventQueue};
 use crate::core::keyboard::{KeyboardState, Scancode};
@@ -17,15 +16,9 @@ use crate::sys::win32_user::{ReleaseCapture, SetCapture, TrackMouseEvent};
 use crate::video::win_const::{
     TME_LEAVE, WM_MOUSELEAVE, WHEEL_DELTA, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP
+    WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2
 };
 use crate::video::win_keymap::WinKeymap;
-
-/** The first UTF-16 surrogate — a code unit that is half a character. */
-const SURROGATE_LOW_BOUND : i32 = 55296;
-
-/** The last UTF-16 surrogate. */
-const SURROGATE_HIGH_BOUND : i32 = 57343;
 
 /** The sign bound of a 16-bit field. */
 const WORD_SIGN_BOUND : i64 = 32768;
@@ -78,9 +71,9 @@ pub(crate) fn keyOf(lp : i64) : Scancode {
     return WinKeymap::lookup(scanOf(lp), extendedOf(lp));
 }
 
-/** Wheel notches, from the signed high half of `wParam`. */
+/** How far the wheel turned, in `WHEEL_DELTA`ths of a notch: the signed high half of `wParam`. */
 pub(crate) fn wheelOf(wp : i64) : i32 {
-    return signedWord(wp >>> 16) / WHEEL_DELTA;
+    return signedWord(wp >>> 16);
 }
 
 /**
@@ -107,7 +100,7 @@ fn watchForLeave(hwnd : ptr) : void {
  * Split out of the drain loop so the loop stays a loop: this is the
  * whole translation table, and it reads as one — one arm per message,
  * with the pairs that differ only in a boolean (`WM_KEYDOWN` and
- * `WM_SYSKEYDOWN`, the three button-down messages) folded into the arm
+ * `WM_SYSKEYDOWN`, the four button-down messages) folded into the arm
  * that treats them alike.
  */
 pub(crate) fn handle(
@@ -137,13 +130,11 @@ pub(crate) fn handle(
             queue.push(Event { kind: EventKind::KeyUp, timestamp: stamp, scancode: sc });
         },
         WM_CHAR => {
-            let cp : i32 = (wp & 0xFFFF) as i32;
-            // A surrogate half is not a character. Dropping it loses
-            // astral-plane text input, which no key on a keyboard
-            // produces; pairing it would need state this layer has no
-            // reason to carry.
-            if (cp < SURROGATE_LOW_BOUND || cp > SURROGATE_HIGH_BOUND) {
-                queue.push(Event { kind: EventKind::TextInput, timestamp: stamp, text: cp });
+            // A character past U+FFFF — an emoji from the system's panel — comes as two
+            // messages; the first of them types nothing yet.
+            let typed : i32 = keys.joinUnit((wp & 0xFFFF) as i32);
+            if (typed != 0) {
+                queue.push(Event { kind: EventKind::TextInput, timestamp: stamp, text: typed });
             }
         },
         WM_MOUSEMOVE => {
@@ -168,8 +159,8 @@ pub(crate) fn handle(
             }
             queue.push(e);
         },
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
-            let b = buttonOf(message);
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => {
+            let b = buttonOf(message, wp);
             // The first button down takes the capture, so a drag that leaves
             // the window keeps its messages and ends where it began.
             if (!mouse.anyDown() && !Raw::isNil(hwnd)) {
@@ -187,8 +178,8 @@ pub(crate) fn handle(
                 clicks: mouse.countClick(b, stamp, at, down),
             });
         },
-        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-            let b = buttonOf(message);
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => {
+            let b = buttonOf(message, wp);
             mouse.release(b);
             // The last button up gives the capture back.
             if (!mouse.anyDown()) {
@@ -210,9 +201,10 @@ pub(crate) fn handle(
             queue.push(Event { kind: EventKind::MouseLeft, timestamp: stamp });
         },
         WM_MOUSEWHEEL => {
-            let notches = wheelOf(wp);
-            mouse.scroll(notches);
-            queue.push(Event { kind: EventKind::MouseWheel, timestamp: stamp, wheel: notches });
+            let notches = mouse.turnWheel(wheelOf(wp), WHEEL_DELTA);
+            if (notches != 0) {
+                queue.push(Event { kind: EventKind::MouseWheel, timestamp: stamp, wheel: notches });
+            }
         },
         WM_CLOSE | WM_QUIT => {
             queue.push(Event { kind: EventKind::Quit, timestamp: stamp });
@@ -221,11 +213,17 @@ pub(crate) fn handle(
     }
 }
 
+/** The side button named by the high half of `wParam`. */
+fn sideButtonOf(wp : i64) : MouseButton {
+    return signedWord(wp >>> 16) == XBUTTON2 ? MouseButton::X2 : MouseButton::X1;
+}
+
 /** The button a message names, or `Left` for a message that names none. */
-pub(crate) fn buttonOf(message : i32) : MouseButton {
+fn buttonOf(message : i32, wp : i64) : MouseButton {
     return match message {
         WM_RBUTTONDOWN | WM_RBUTTONUP => MouseButton::Right,
         WM_MBUTTONDOWN | WM_MBUTTONUP => MouseButton::Middle,
+        WM_XBUTTONDOWN | WM_XBUTTONUP => sideButtonOf(wp),
         _ => MouseButton::Left,
     };
 }

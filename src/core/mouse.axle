@@ -49,6 +49,9 @@ pub class MouseState {
     lastY      : i32 = 0;
     clickRun   : i32 = 0;
 
+    /** What the wheel turned since its last whole notch, in the platform's unit. */
+    wheelRest : i32 = 0;
+
     /**
      * Whether a real pointer position has been seen yet.
      *
@@ -169,6 +172,22 @@ pub class MouseState {
     /** Accumulate `notches` of wheel travel. */
     pub(crate) fn scroll(mut self, notches : i32) : void {
         self.wheel += notches;
+    }
+
+    /**
+     * Turn the wheel by `amount`, of which `perNotch` make a notch: the whole notches it
+     * completes, now accumulated. A smooth wheel turns by less than a notch at a time, so the
+     * rest is kept for the next turn, unless that one goes the other way.
+     */
+    pub(crate) fn turnWheel(mut self, amount : i32, perNotch : i32) : i32 {
+        if ((amount > 0) != (self.wheelRest > 0)) {
+            self.wheelRest = 0;
+        }
+        let turned : i32 = self.wheelRest + amount;
+        let notches : i32 = turned / perNotch;
+        self.wheelRest = turned % perNotch;
+        self.scroll(notches);
+        return notches;
     }
 
     /** Enter or leave relative mode. */

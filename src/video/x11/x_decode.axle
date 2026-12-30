@@ -1,11 +1,10 @@
 // x_decode — the `XEvent` unions, unpacked, and the per-kind handlers.
 //
-// `SysDrain` presents the two calls a portable file makes — `newScratch`
-// and `drain` — plus `buttonOf`, which both ports answer. Everything
-// else here reads an X11 record or asks the server to translate a
-// keysym, so it is port-private: a name declared on one port and not
-// another is a call that compiles for one target and fails for the
-// other.
+// `SysDrain` presents the two calls a portable file makes, `newScratch`
+// and `drain`. Everything here reads an X11 record or asks the server to
+// translate a keysym, so it is port-private: a name declared on one port
+// and not another is a call that compiles for one target and fails for
+// the other.
 
 use crate::core::event::{Event, EventKind, EventQueue};
 use crate::core::keyboard::{KeyboardState, Scancode};
@@ -47,8 +46,7 @@ pub(crate) fn isWheel(button : i32) : bool {
  * This is the one place in the backend that consults the keyboard
  * *layout*, which is what text input means. `XLookupString` answers
  * in Latin-1, so what reaches the queue is a codepoint under 256 —
- * the same practical range `WM_CHAR` covers once its surrogate
- * halves are dropped.
+ * narrower than on Win32, where any character arrives.
  *
  * `text` is the caller's scratch: this runs per key press, and a
  * malloc per keystroke to hold one byte is a cost with no purpose.
@@ -245,7 +243,7 @@ fn isButton(button : i32) : bool {
 }
 
 /** The mouse button an X button number names. */
-pub(crate) fn buttonOf(button : i32) : MouseButton {
+fn buttonOf(button : i32) : MouseButton {
     return match button {
         X_BUTTON_RIGHT => MouseButton::Right,
         X_BUTTON_MIDDLE => MouseButton::Middle,
