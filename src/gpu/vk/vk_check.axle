@@ -20,6 +20,7 @@
 // (`doc/GPU.md` says how) — Axle has no SPIR-V compiler to ask.
 use calx::Mat4d;
 
+use crate::gpu::backend::OverlayView;
 use crate::gpu::device::barrier_check::BarrierCheck;
 use crate::gpu::device::gpu_caps::CapSet;
 use crate::gpu::device::heap_check::HeapCheck;
@@ -28,6 +29,7 @@ use crate::gpu::device::spirv_scan::{SPIRV_KERNEL, SpirvScan};
 use crate::gpu::image::Image;
 use crate::gpu::mesh_builder::MeshBuilder;
 use crate::gpu::scene::{DrawItem, Scene};
+use crate::gpu::vk::layer_bands::{LayerBand, LayerBands};
 use crate::gpu::vk::spirv::Spirv;
 use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
 use crate::gpu::vk::vk_frame::{
@@ -277,6 +279,22 @@ pub class GpuCheck {
     /** The side of the overlay texture made for a layer side of `v` on a device whose limit is `most`. */
     pub static fn overlayCapacity(v : i32, most : i32) : i32 {
         return VkOverlay::capacityFor(v, most);
+    }
+
+    /**
+     * The parts sent to the GPU of a 2-D layer of `words`, `w` to a row: for each its columns and
+     * its rows, as in "10-20,0-32 " (`layer_bands`).
+     */
+    pub static fn overlayBands(words : i32[], w : i32) : string {
+        let bands = new LayerBands();
+        let h : i32 = (words.length / (w as i64)) as i32;
+        bands.find(OverlayView { base: Mem::addressOf(words), w: w, h: h });
+        var all : string = "";
+        for (i of 0..bands.length()) {
+            let band : LayerBand = bands.at(i);
+            all = "${all}${band.x0}-${band.x1},${band.y0}-${band.y1} ";
+        }
+        return all;
     }
 
     /** Draw `i` of `scene` in submission order, as the backends read it. */

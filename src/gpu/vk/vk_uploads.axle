@@ -163,7 +163,7 @@ pub(crate) class VkUploads {
                     self.widths[k],
                     self.heights[k]
                 );
-                cmd.fillImage(ctx, cb, self.staging[f as i64].handle(), self.copyArr, ImageMove {
+                cmd.fillImage(ctx, cb, self.staging[f as i64].handle(), self.copyArr, 1, ImageMove {
                     image: image,
                     layers: self.layers[k],
                     from: ImageUse::sampled(),

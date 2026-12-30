@@ -134,8 +134,8 @@ pub(crate) class VkCmd {
     }
 
     /**
-     * Record the copy of `regions` of `buffer` into the image of `move`, between its two uses: it
-     * waits for the first, and the second waits for it.
+     * Record the copy of the first `count` of `regions` of `buffer` into the image of `move`,
+     * between its two uses: it waits for the first, and the second waits for it.
      */
     pub(crate) fn fillImage(
         mut self,
@@ -143,6 +143,7 @@ pub(crate) class VkCmd {
         cb : i64,
         buffer : i64,
         regions : VkBufferImageCopy[],
+        count : i64,
         move : ImageMove
     ) : void {
         var before : ImageMove = copy move;
@@ -153,7 +154,7 @@ pub(crate) class VkCmd {
             buffer,
             move.image,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            regions.length as i32,
+            count as i32,
             VkAddr::bufferImageCopy(regions)
         );
         var after : ImageMove = copy move;

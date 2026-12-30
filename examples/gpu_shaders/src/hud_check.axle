@@ -1,0 +1,74 @@
+// hud_check — the 2-D layer over an empty scene, pixel for pixel, as what is drawn on it moves.
+//
+// Only what is drawn on the layer goes to the GPU, whose texture keeps the rest of older frames.
+// So each frame draws somewhere else, and is read back whole: what an older one left anywhere
+// would show against the black behind.
+
+use calx::{Mat4d, Vec3d};
+use smalt::{Color, Frame, FramePixels, Rect, Renderer, Scene, Surface, Window};
+
+/** Frames drawn: the places come round, so each is drawn on again after others were. */
+const HUD_FRAMES : i32 = 10;
+
+/** The colour of the boxes in frame `n`. */
+fn inkOf(n : i32) : i32 {
+    return 0x204060 + n;
+}
+
+/** Draw the HUD of frame `n` on `on`: one of five, the last of which is nothing at all. */
+fn drawHud(on : Frame, n : i32, w : i32, h : i32) : void {
+    let ink : i32 = inkOf(n);
+    let turn : i32 = n % 5;
+    if (turn == 0) {
+        on.fillRect(Rect::make(5, 3, 90, 40), ink);
+        on.fillRect(Rect::make(w - 31, h - 17, 31, 17), ink);
+    } else if (turn == 1) {
+        on.fillRect(on.clipRect(), ink);
+    } else if (turn == 2) {
+        on.fillRect(Rect::make(w - 60, 0, 60, 20), ink);
+        on.plot(0, h - 1, ink);
+    } else if (turn == 3) {
+        on.fillRect(Rect::make(w / 2, 30, 1, 100), ink);
+    }
+}
+
+/** How many pixels of `shown` are not those of `wanted`. */
+fn differing(shown : FramePixels, wanted : Frame, w : i32, h : i32) : i32 {
+    if (shown.isEmpty()) {
+        return w * h;
+    }
+    let got : Frame = shown.frame();
+    var count : i32 = 0;
+    for (y of 0..h) {
+        for (x of 0..w) {
+            if ((got.at(x, y) & 0xFFFFFF) != wanted.at(x, y)) {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+/** The number of frames whose HUD is not what was drawn; `w` by `h` is the size of `win`. */
+pub fn checkHud(mut gfx : Renderer, win : Window, w : i32, h : i32) : i32 {
+    let scene = new Scene(1);
+    scene.setViewProjection(Mat4d::identity(), Vec3d::zero());
+    scene.setClear(Color::black());
+    let wanted = new Surface(w, h);
+    defer wanted.close();
+    var fails : i32 = 0;
+    for (n of 0..HUD_FRAMES) {
+        wanted.clear(0);
+        drawHud(wanted.frame(), n, w, h);
+        drawHud(gfx.overlay(), n, w, h);
+        scene.reset();
+        gfx.captureNext();
+        gfx.render(mut scene, win);
+        let wrong : i32 = differing(gfx.captured(), wanted.frame(), w, h);
+        if (wrong > 0) {
+            println("gpu_shaders: ${wrong} pixels of HUD ${n} are not what was drawn");
+            fails += 1;
+        }
+    }
+    return fails;
+}

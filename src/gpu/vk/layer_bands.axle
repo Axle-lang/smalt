@@ -1,0 +1,125 @@
+// layer_bands — which parts of the 2-D layer have something drawn on them.
+//
+// A HUD covers little of the window, and every word of the layer that is sent to the GPU crosses
+// the bus. So the layer is cut into bands of `BAND_ROWS` rows, each as wide as what is drawn in
+// it, and the rest is left where it is. One box around everything would not do: a score in one
+// corner and a map in the opposite one would make it the whole window.
+//
+// Finding them reads the layer once, from the CPU's own memory.
+
+use crate::gpu::backend::OverlayView;
+use crate::kernel::growing::longerArray;
+use crate::kernel::mem::Mem;
+
+/** The most rows in a band. */
+const BAND_ROWS : i32 = 32;
+
+/** A part of the layer: columns `x0 .. x1` of rows `y0 .. y1`. */
+pub(crate) struct LayerBand {
+    pub x0 : i32 = 0;
+    pub y0 : i32 = 0;
+    pub x1 : i32 = 0;
+    pub y1 : i32 = 0;
+
+    /** What of it is inside `w` by `h` from the top-left. */
+    pub(crate) fn within(self, w : i32, h : i32) : LayerBand {
+        return LayerBand {
+            x0: self.x0,
+            y0: self.y0,
+            x1: self.x1.min(w),
+            y1: self.y1.min(h),
+        };
+    }
+
+    /** Whether there is nothing in it. */
+    pub(crate) fn isEmpty(self) : bool {
+        return self.x1 <= self.x0 || self.y1 <= self.y0;
+    }
+}
+
+/** The bands of one layer, from the top. */
+pub(crate) class LayerBands {
+    bands : LayerBand[];
+    count : i64 = 0;
+
+    /** None. */
+    constructor() {
+        self.bands = new LayerBand[0];
+    }
+
+    /** How many there are. */
+    pub(crate) fn length(self) : i64 {
+        return self.count;
+    }
+
+    /** Band `i`. */
+    pub(crate) fn at(self, i : i64) : LayerBand {
+        return self.bands[i];
+    }
+
+    /** Find those of `layer`: every word that is not zero is in one. */
+    pub(crate) fn find(mut self, layer : OverlayView) : void {
+        self.count = 0;
+        var top : i32 = 0;
+        while (top < layer.h) {
+            let bottom : i32 = (top + BAND_ROWS).min(layer.h);
+            self.keep(LayerBands::drawn(layer, top, bottom));
+            top = bottom;
+        }
+    }
+
+    /** Add `band`, unless it is empty. */
+    pub(file) fn keep(mut self, band : LayerBand) : void {
+        if (band.isEmpty()) {
+            return;
+        }
+        if (self.count == self.bands.length) {
+            self.bands = longerArray<LayerBand>(self.bands, self.count);
+        }
+        self.bands[self.count] = band;
+        self.count += 1;
+    }
+
+    /** What is drawn in rows `top .. bottom` of `layer`. */
+    pub(file) static fn drawn(layer : OverlayView, top : i32, bottom : i32) : LayerBand {
+        var band : LayerBand = LayerBand { x0: layer.w, y0: bottom, x1: 0, y1: top };
+        for (y of top..bottom) {
+            let row : i64 = layer.base + (y as i64) * (layer.w as i64) * 4;
+            if (!LayerBands::isBlank(row, layer.w)) {
+                band.x0 = LayerBands::firstDrawn(row, band.x0);
+                band.x1 = LayerBands::pastDrawn(row, band.x1, layer.w);
+                band.y0 = band.y0.min(y);
+                band.y1 = y + 1;
+            }
+        }
+        return band;
+    }
+
+    /** Whether the `w` words at `row` are all zero. */
+    pub(file) static fn isBlank(row : i64, w : i32) : bool {
+        // All of them together, not up to the first: a loop with one way out is many at a time.
+        var any : i32 = 0;
+        for (x of 0..w) {
+            any = any | Mem::wordOf(row, x as i64);
+        }
+        return any == 0;
+    }
+
+    /** The first column of `row` before `limit` with something in it, or `limit`. */
+    pub(file) static fn firstDrawn(row : i64, limit : i32) : i32 {
+        var x : i32 = 0;
+        while (x < limit && Mem::wordOf(row, x as i64) == 0) {
+            x += 1;
+        }
+        return x;
+    }
+
+    /** One past the last column of `row` from `limit` to `w` with something in it, or `limit`. */
+    pub(file) static fn pastDrawn(row : i64, limit : i32, w : i32) : i32 {
+        var x : i32 = w;
+        while (x > limit && Mem::wordOf(row, (x - 1) as i64) == 0) {
+            x -= 1;
+        }
+        return x;
+    }
+}

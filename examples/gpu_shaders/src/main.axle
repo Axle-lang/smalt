@@ -15,8 +15,10 @@
 //     colour where the scene drew (depth below 1) and the scene's own colour where only
 //     the background is — reading the previous pass, the kept colour and the depth.
 //
+// After it, the 2-D layer is drawn on in a new place each frame and read back (`hud_check`).
+//
 // So the corner of the capture must be the texture's colour, and its middle the quad's
-// colour inverted. Exit code: the number of pixels that were not; 0 is green. On a
+// colour inverted. Exit code: the number of pixels and HUDs that were not; 0 is green. On a
 // machine with no GPU it says so and exits 0 — the CPU fallback runs no SPIR-V.
 //
 // `--staged` sends the meshes through staging buffers even where the CPU can write the GPU's
@@ -32,6 +34,7 @@ use smalt::{
     Bmp, RawVertex
 };
 
+use crate::hud_check::checkHud;
 use crate::shaders::Shaders;
 
 /** The window's size. */
@@ -270,8 +273,9 @@ fn run() : i32 ! PlatformError {
             fails += check(gfx.captured(), backColor(n));
         }
     }
+    fails += checkHud(mut gfx, win, SIDE_W, SIDE_H);
     if (fails == 0) {
-        println("gpu_shaders: background, mesh shader, passes, texture update and capture all held");
+        println("gpu_shaders: background, mesh shader, passes, texture update, capture and HUD all held");
     }
     return fails;
 }

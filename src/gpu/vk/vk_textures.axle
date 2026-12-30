@@ -405,7 +405,8 @@ pub(crate) class VkTextures {
         if (cb == 0) {
             return false;
         }
-        core.cmd.fillImage(core.vulkan.ctx, cb, staging.buffer, regions, ImageMove {
+        let count : i64 = regions.length;
+        core.cmd.fillImage(core.vulkan.ctx, cb, staging.buffer, regions, count, ImageMove {
             image: image.image,
             mips: shape.mips,
             layers: shape.layers,

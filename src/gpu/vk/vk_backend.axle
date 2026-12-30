@@ -713,8 +713,8 @@ pub(crate) class VkBackend : GpuBackend {
     }
 
     /**
-     * Make sure the overlay's texture holds a `ov.w` x `ov.h` layer and copy the layer
-     * into frame slot `f`'s staging buffer; whether the overlay can be drawn this frame.
+     * Make sure the overlay's texture holds a `ov.w` x `ov.h` layer and copy what is drawn on it
+     * into frame slot `f`'s staging buffer; whether there is an overlay to draw this frame.
      *
      * A texture that is too small is released and a bigger one made: the slot this frees
      * is free only until the very next call takes one again, and nothing else runs in
@@ -1042,17 +1042,17 @@ pub(crate) class VkBackend : GpuBackend {
             self.recordCopy(rec, chain.inputs);
         }
         if (drawOverlay) {
-            self.overlay.recordDraw(
-                ctx,
-                self.pipes,
-                self.textures,
-                rec.cb,
-                self.block + BLK_SET,
-                self.frames.swap.w,
-                self.frames.swap.h
-            );
+            self.recordOverlay(rec);
         }
         ctx.table.cmdEndRenderPass(rec.cb);
+    }
+
+    /** The 2-D layer, over what the present pass drew. */
+    pub(file) fn recordOverlay(mut self, rec : FrameRec) : void {
+        let layout : i64 = self.pipes.layout;
+        self.bindPipe(rec, self.pipes.overlayPipeline(), layout);
+        self.bindTexture(rec, layout, self.textures.setOf(self.overlay.slot));
+        self.overlay.drawBands(self.ctx(), rec.cb, self.frames.swap.w, self.frames.swap.h);
     }
 
     /** Record the whole frame into `rec` against swapchain image `index`. */

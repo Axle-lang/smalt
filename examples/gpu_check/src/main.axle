@@ -807,6 +807,33 @@ fn checkConstants() : i32 {
     return fails;
 }
 
+/** The parts of the 2-D layer that are sent to the GPU: all that is drawn, and little else. */
+fn checkOverlayBands() : i32 {
+    let w : i32 = 101;
+    let words : i32[] = new i32[(w * 70) as i64];
+    var fails : i32 = expect(GpuCheck::overlayBands(words, w) == "", "an empty layer has no band");
+    words[0] = 1;
+    words[words.length - 1] = 1;
+    fails += expect(
+        GpuCheck::overlayBands(words, w) == "0-1,0-1 100-101,69-70 ",
+        "opposite corners are two small bands"
+    );
+    words[(w * 5 + 40) as i64] = 1;
+    words[(w * 32 + 7) as i64] = 1;
+    fails += expect(
+        GpuCheck::overlayBands(words, w) == "0-41,0-6 7-8,32-33 100-101,69-70 ",
+        "a band is as wide as what is drawn in it, and row 32 begins another"
+    );
+    for (i of 0..words.length) {
+        words[i] = 1;
+    }
+    fails += expect(
+        GpuCheck::overlayBands(words, w) == "0-101,0-32 0-101,32-64 0-101,64-70 ",
+        "a full layer is covered whole"
+    );
+    return fails;
+}
+
 /** Materials: the voxel one is sky-lit, unlit by the sun and lit by lamps; the baked one by neither. */
 fn checkMaterials() : i32 {
     var fails : i32 = 0;
@@ -856,6 +883,7 @@ fn main() : i32 {
     fails += checkInverse();
     fails += checkShading();
     fails += checkConstants();
+    fails += checkOverlayBands();
     fails += checkHeap();
     fails += checkKeptPipelines();
     fails += checkBarriers();
