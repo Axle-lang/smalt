@@ -244,20 +244,23 @@ pub(crate) class VkContext {
         self.table.getPhysicalDeviceMemoryProperties(self.physical, Raw::at(self.memProps));
     }
 
-    /** Make the device of the picked GPU, with `extensions`. */
-    pub(crate) fn makeDevice(mut self, extensions : VkNames) : void ! PlatformError {
+    /** Make the device of the picked GPU, with `extensions` and `more`, as in `createDevice`. */
+    pub(crate) fn makeDevice(mut self, extensions : VkNames, more : i64) : void ! PlatformError {
         if (extensions.incomplete) {
             throw PlatformError("vulkan: out of memory naming the device's extensions");
         }
         self.features = VkFeatures::read(self.table, self.physical, self.desc.robust);
-        self.createDevice(extensions);
+        self.createDevice(extensions, more);
         self.table.getDeviceQueue(self.device, self.family, 0, Raw::at(self.scratch));
         self.queue = Mem::qwordAt(self.scratch, 0);
         self.pipelines.open(self.table, self.device, self.scratch);
     }
 
-    /** Make the logical device: one queue, `features` and `extensions`. */
-    pub(file) fn createDevice(mut self, extensions : VkNames) : void ! PlatformError {
+    /**
+     * Make the logical device: one queue, `features`, `extensions`, and what the chain of records
+     * at `more` asks for (0: nothing).
+     */
+    pub(file) fn createDevice(mut self, extensions : VkNames, more : i64) : void ! PlatformError {
         var features : VkPhysicalDeviceFeatures[] = new VkPhysicalDeviceFeatures[1];
         features[0] = self.features.record();
 
@@ -270,6 +273,7 @@ pub(crate) class VkContext {
         queues[0] = queue;
 
         var info : VkDeviceCreateInfo = VkInit::deviceCreateInfo();
+        info.pNext = Raw::at(more);
         info.queueCreateInfoCount = 1;
         info.pQueueCreateInfos = VkAddr::deviceQueueCreateInfo(queues);
         info.enabledExtensionCount = extensions.count;

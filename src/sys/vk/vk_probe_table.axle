@@ -14,6 +14,7 @@ pub class VkProbeTable {
     pEnumerateDeviceExtensionProperties : ptr = Raw::nil();
     pGetPhysicalDeviceProperties2       : ptr = Raw::nil();
     pGetPhysicalDeviceMemoryProperties2 : ptr = Raw::nil();
+    pGetPhysicalDeviceFeatures2         : ptr = Raw::nil();
 
     /** An empty table; `load` fills it. */
     constructor() {}
@@ -30,13 +31,15 @@ pub class VkProbeTable {
             table,
             "vkGetPhysicalDeviceMemoryProperties2"
         );
+        self.pGetPhysicalDeviceFeatures2 = found.need(table, "vkGetPhysicalDeviceFeatures2");
         return found.missing;
     }
 
-    /** Whether the two 1.1 queries can be called. */
+    /** Whether the three 1.1 queries can be called. */
     pub fn has11(self) : bool {
         return !Raw::isNil(self.pGetPhysicalDeviceProperties2)
-            && !Raw::isNil(self.pGetPhysicalDeviceMemoryProperties2);
+            && !Raw::isNil(self.pGetPhysicalDeviceMemoryProperties2)
+            && !Raw::isNil(self.pGetPhysicalDeviceFeatures2);
     }
 
     /**
@@ -75,6 +78,14 @@ pub class VkProbeTable {
         unsafe {
             let f : extern "C" (i64, ptr) => void = self.pGetPhysicalDeviceProperties2 as extern "C" (i64, ptr) => void;
             f(physicalDevice, pProperties);
+        }
+    }
+
+    /** `void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures2* pFeatures)`. */
+    pub fn getPhysicalDeviceFeatures2(self, physicalDevice : i64, pFeatures : ptr) : void {
+        unsafe {
+            let f : extern "C" (i64, ptr) => void = self.pGetPhysicalDeviceFeatures2 as extern "C" (i64, ptr) => void;
+            f(physicalDevice, pFeatures);
         }
     }
 

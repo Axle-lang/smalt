@@ -1,0 +1,24 @@
+// chained_query — a question to a GPU that Vulkan 1.0 has no room for.
+//
+// Since 1.1 a query's record has a `pNext`, which points at another record that the driver
+// fills too: a newer fact is asked about by its own record, behind an older one.
+
+use crate::kernel::mem::Mem;
+
+/** Two records, the first pointing at the second. */
+pub(crate) class ChainedQuery {
+    /**
+     * A zeroed block for a record of type `type_` and `bytes` bytes, then one of `nextType` and
+     * `nextBytes`, linked; 0 when there is no memory. The caller frees it.
+     */
+    pub(crate) static fn take(type_ : i32, bytes : i64, nextType : i32, nextBytes : i64) : i64 {
+        let block : i64 = Mem::takeZeroed(bytes + nextBytes);
+        if (block != 0) {
+            // `sType`, then `pNext` at the next multiple of 8.
+            Mem::putDword(block, 0, type_);
+            Mem::putQword(block, 8, block + bytes);
+            Mem::putDword(block + bytes, 0, nextType);
+        }
+        return block;
+    }
+}

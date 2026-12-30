@@ -9,6 +9,7 @@ use crate::gpu::device::device_extensions::DeviceExtensions;
 use crate::gpu::device::gpu_desc::{GpuDesc, GpuVersion};
 use crate::gpu::device::gpu_error::{GpuError, GpuFault};
 use crate::gpu::device::gpu_survey::{GpuInfo, GpuSurvey};
+use crate::gpu::device::narrow_features::NarrowFeatures;
 use crate::gpu::device::vk_adapter::QueueFilter;
 use crate::gpu::device::vk_context::{ContextDesc, VkContext};
 use crate::gpu::device::vk_names::VkNames;
@@ -142,7 +143,9 @@ pub(crate) class GpuOpening : Closeable {
         self.ctx.pickAdapter(mut self.survey);
         let info : GpuInfo = self.survey.info(self.survey.indexOf(self.ctx.physical));
         DeviceExtensions::enable(info.caps, mut extensions);
-        self.ctx.makeDevice(extensions);
+        let narrow = new NarrowFeatures(info.caps);
+        defer narrow.close();
+        self.ctx.makeDevice(extensions, narrow.first);
         return info;
     }
 

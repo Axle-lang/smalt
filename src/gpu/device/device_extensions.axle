@@ -10,7 +10,8 @@ use crate::gpu::device::vk_names::VkNames;
 use crate::kernel::mem::Mem;
 use crate::kernel::raw::Raw;
 use crate::sys::vk::vk_const::{
-    VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME
+    VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
+    VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME
 };
 use crate::sys::vk::vk_out::VKO_EXTENSION_PROPERTIES_BYTES;
 use crate::sys::vk::vk_probe_table::VkProbeTable;
@@ -22,15 +23,17 @@ const EXTENSIONS_MAX : i32 = 1024;
 pub(crate) class DeviceExtensions {
     /** The capabilities that are extensions. */
     pub(file) static fn known() : Cap[] {
-        return [Cap::FloatControls, Cap::MemoryBudget];
+        return [Cap::FloatControls, Cap::MemoryBudget, Cap::Float16, Cap::Storage16];
     }
 
     /** The extension `cap`, one of `known`, is. */
     pub(file) static fn nameOf(cap : Cap) : string {
-        if (cap == Cap::FloatControls) {
-            return VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME;
-        }
-        return VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+        return match cap {
+            Cap::FloatControls => VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
+            Cap::Float16 => VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,
+            Cap::Storage16 => VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
+            _ => VK_EXT_MEMORY_BUDGET_EXTENSION_NAME,
+        };
     }
 
     /** `base`, and those `physical` has. */

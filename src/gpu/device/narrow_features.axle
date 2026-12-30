@@ -1,0 +1,127 @@
+// narrow_features — the 16-bit capabilities, asked about and turned on.
+//
+// Each is an extension with one feature inside: a GPU that lists the extension may still say no
+// to the feature, and a device has it only if it was asked for by a record of its own, chained
+// to the one the device is made with. The question and the request are the same record, so what
+// each capability needs is written once.
+
+use crate::core::error::PlatformError;
+use crate::gpu::device::chained_query::ChainedQuery;
+use crate::gpu::device::gpu_caps::{Cap, CapSet};
+use crate::kernel::mem::Mem;
+use crate::kernel::raw::Raw;
+use crate::sys::vk::vk_const::{
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES
+};
+use crate::sys::vk::vk_out::{
+    VKO_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_BYTES,
+    VKO_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_STORAGE_BUFFER_16BIT_ACCESS,
+    VKO_PHYSICAL_DEVICE_FEATURES_2_BYTES, VKO_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_BYTES,
+    VKO_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_SHADER_FLOAT16
+};
+use crate::sys::vk::vk_probe_table::VkProbeTable;
+
+/** The record of a capability: its `sType`, its size, and where its `VkBool32` is. */
+struct NarrowRecord {
+    pub(file) type_ : i32;
+    pub(file) bytes : i64;
+    pub(file) at    : i64;
+}
+
+/** The records a device is made with. They have to live until it is. */
+pub(crate) class NarrowFeatures {
+    /** Where the records are, one after the other. */
+    block : i64 = 0;
+
+    /** The record that points at all the others; 0 when nothing is asked for. */
+    pub(crate) first : i64 = 0;
+
+    /** Ask for those of `caps`. */
+    constructor(caps : CapSet) ! PlatformError {
+        let known : Cap[] = NarrowFeatures::known();
+        var bytes : i64 = 0;
+        for (i of 0..known.length) {
+            bytes += NarrowFeatures::recordOf(known[i]).bytes;
+        }
+        self.block = Mem::takeZeroed(bytes);
+        if (self.block == 0) {
+            throw PlatformError("vulkan: out of memory asking for a GPU's features");
+        }
+        var end : i64 = self.block;
+        for (i of 0..known.length) {
+            if (caps.has(known[i])) {
+                let record : NarrowRecord = NarrowFeatures::recordOf(known[i]);
+                self.chain(end, record);
+                end += record.bytes;
+            }
+        }
+    }
+
+    /** Write `record` at `to`, in front of the others. */
+    pub(file) fn chain(mut self, to : i64, record : NarrowRecord) : void {
+        // `sType`, then `pNext` at the next multiple of 8.
+        Mem::putDword(to, 0, record.type_);
+        Mem::putQword(to, 8, self.first);
+        Mem::putDword(to, record.at, 1);
+        self.first = to;
+    }
+
+    /** Free the records: the device is made, or never will be. */
+    pub(crate) fn close(mut self) : void {
+        Mem::release(self.block);
+        self.block = 0;
+        self.first = 0;
+    }
+
+    /** The capabilities that are asked for this way. */
+    pub(file) static fn known() : Cap[] {
+        return [Cap::Float16, Cap::Storage16];
+    }
+
+    /** The record of `cap`, one of `known`. */
+    pub(file) static fn recordOf(cap : Cap) : NarrowRecord {
+        if (cap == Cap::Float16) {
+            return NarrowRecord {
+                type_: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+                bytes: VKO_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_BYTES,
+                at: VKO_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_SHADER_FLOAT16,
+            };
+        }
+        return NarrowRecord {
+            type_: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+            bytes: VKO_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_BYTES,
+            at: VKO_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES_STORAGE_BUFFER_16BIT_ACCESS,
+        };
+    }
+
+    /** `caps`, whose extensions `physical` lists, without those whose feature it has not. */
+    pub(crate) static fn confirm(caps : CapSet, probe : VkProbeTable, physical : i64) : CapSet {
+        let known : Cap[] = NarrowFeatures::known();
+        var kept : CapSet = caps;
+        for (i of 0..known.length) {
+            if (caps.has(known[i]) && !NarrowFeatures::isOffered(known[i], probe, physical)) {
+                kept = kept.without(known[i]);
+            }
+        }
+        return kept;
+    }
+
+    /** Whether `physical` has the feature of `cap`. */
+    pub(file) static fn isOffered(cap : Cap, probe : VkProbeTable, physical : i64) : bool {
+        let record : NarrowRecord = NarrowFeatures::recordOf(cap);
+        let block : i64 = ChainedQuery::take(
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+            VKO_PHYSICAL_DEVICE_FEATURES_2_BYTES,
+            record.type_,
+            record.bytes
+        );
+        if (block == 0) {
+            return false;
+        }
+        defer Mem::release(block);
+        probe.getPhysicalDeviceFeatures2(physical, Raw::at(block));
+        return Mem::dwordAt(block + VKO_PHYSICAL_DEVICE_FEATURES_2_BYTES, record.at) != 0;
+    }
+}
