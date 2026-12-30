@@ -13,13 +13,13 @@
 // Interleaved signed 16-bit frames, `CHANNELS` per frame, at `RATE`.
 //
 // WHY A CYCLE AND NOT A CALLBACK. Every low-latency audio API wants to
-// call *you* on its own thread. Axle cannot hand out a function address,
-// so the whole design turns on finding a path where the device reports a
-// finished block as *state the caller polls* rather than as a call. On
-// Windows that is `waveOut` opened with `CALLBACK_NULL`, where the
-// device sets `WHDR_DONE` in each header; WASAPI and XAudio2 are COM,
-// reached through a vtable slot obtained at run time, and are therefore
-// unreachable from here at all.
+// call *you* on its own thread, which must neither wait nor allocate, and
+// so cannot take the mixer's lock. The design turns on finding a path
+// where the device reports a finished block as *state the caller polls*
+// rather than as a call. On Windows that is `waveOut` opened with
+// `CALLBACK_NULL`, where the device sets `WHDR_DONE` in each header.
+// WASAPI can be polled too and would shorten the latency, but it is COM:
+// every call goes through a vtable declared by hand. It is not written.
 //
 // Latency is `BLOCKS * BLOCK_FRAMES / RATE`, and the floor is set by how
 // often the caller pumps: a block that comes free between two pumps is

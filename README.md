@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://axle-lang.dev"><img alt="Powered by Axle" src="https://img.shields.io/badge/powered%20by-Axle-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
-  <a href="https://axle-lang.dev"><img alt="Axle 0.24.0+" src="https://img.shields.io/badge/axle-0.24.0%2B-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
+  <a href="https://axle-lang.dev"><img alt="Axle 0.25.0+" src="https://img.shields.io/badge/axle-0.25.0%2B-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
 </p>
 <p align="center">
   <img alt="Rendering: CPU or Vulkan" src="https://img.shields.io/badge/rendering-CPU%20%C2%B7%20Vulkan-FF7A45?style=flat-square&labelColor=1b1b2b">
@@ -89,7 +89,7 @@
 ### 📐 Maths and sound
 
 - **The maths is [calx](https://github.com/Axle-lang/calx)'s** — `Vec2d` `Vec3d` `Vec4d` `Mat4d` `Quatd` `Aabb3d` `Plane3d` `Frustumd` and the rest of its library: a git submodule in `vendor/calx`, the one dependency smalt has. smalt keeps only `Rect`, the whole-pixel rectangle a framebuffer owns.
-- **Sound with no callback** — every low-latency audio API wants to call *you*, and Axle cannot hand out a function address. `waveOut` with `CALLBACK_NULL` reports a finished block as a flag you poll; ALSA's `snd_pcm_avail_update` answers the same question. A 32-voice mixer with positional sound sits on top.
+- **Sound with no callback** — every low-latency audio API wants to call *you*, on a thread of its own that must neither wait nor allocate. smalt asks instead: `waveOut` with `CALLBACK_NULL` reports a finished block as a flag you poll; ALSA's `snd_pcm_avail_update` answers the same question. A 32-voice mixer with positional sound sits on top.
 
 ### 🧯 Safety and portability
 
@@ -182,18 +182,19 @@ That is the whole setup. No DLL beside the binary, no `[link]` section — `gdi3
 
 ### Prerequisite
 
-Only the Axle compiler, **v0.24.0 or newer**:
+Only the Axle compiler, **v0.25.0 or newer**:
 
 ```bash
-axle --version      # must print 0.24.0 or higher
+axle --version      # must print 0.25.0 or higher
 ```
 
-0.24 is a floor, not a preference. The spellings came in 0.20: annotations are values —
+0.25 is a floor, not a preference: it is what CI builds with. The spellings came in 0.20:
+annotations are values —
 `@layout(packed)`, `@link(symbol = "…")` — and an array is made with
 `new T[n]` (there is no `malloc<T>`); a shared object is `share new X(…)`;
 memory released by hand is the statement `drop value;` (`free` is gone, and
 `drop` is a keyword, so a field that mirrors a C name is spelled `drop_`).
-0.24 changes the rest: a binding the body reassigns is `var` (`let mut` is gone), and
+0.24 changed the rest: a binding the body reassigns is `var` (`let mut` is gone), and
 `mut` marks a parameter a callee writes through, granted again at the call site
 (`pump(mut win, mut clock)`; `own` is written there too for an owning parameter). A struct read
 out of a place and then changed is copied on purpose, `var b = copy self.back;`, or the place
@@ -207,7 +208,7 @@ version that builds both.
 
 <br>
 
-- **Windows** — install the x64 `.msi` from the `v0.24.0` (or newer) release; it puts `axle.exe` in `C:\Program Files (x86)\Axle\` and on your `PATH`.
+- **Windows** — install the x64 `.msi` from the `v0.25.0` (or newer) release; it puts `axle.exe` in `C:\Program Files (x86)\Axle\` and on your `PATH`.
 - **Other platforms** — see [axle-lang.dev](https://axle-lang.dev).
 
 On Linux, the X11 port needs `libx11-dev` and `libasound2-dev`; the
@@ -244,7 +245,7 @@ A textured cube on a tiled floor, lit and depth-tested, at a locked 60 fps. `WAS
 | `self_check` | asserts the maths, the frame pacer, the clip, the glyph metrics, the formatters and the containers — runs headless, no display needed |
 | `gpu_check` | asserts what surrounds the driver — the mesh builder's vertex layout, handles, images and their mip chains, the scene's ordering, culling and passes, the shader blocks' byte offsets, `Mat4d::inverseChecked`, the Vulkan record layouts — headless, no GPU needed |
 | `audio_check` | asserts the WAV decode, the mix sample by sample, and the device's block cycle |
-| `proc_check` | asserts the window procedure — headless, under a second |
+| `proc_check` | asserts the port's event path — the Win32 window procedure, or the X11 or Wayland connection — in a hidden window, under a second |
 
 A program that already has a renderer should not have to adopt one to get a window. smalt stays a framebuffer underneath, and says so by shipping two programs that use it that way.
 
@@ -310,11 +311,11 @@ A program that already has a renderer should not have to adopt one to get a wind
 
 | | Windows (Win32) | Linux (X11) | Linux (Wayland) |
 |---|---|---|---|
-| Builds | ✅ every example (Axle 0.24) | ✅ every example passes `axle check --deep --target x86_64-unknown-linux-gnu` (Axle 0.24, from Windows) | ✅ `tools/wayland_check` passes `axle check --deep` (Axle 0.24, from Windows); not yet linked or run on Linux |
-| Headless checks (`self_check`, `gpu_check`) | ✅ | ✅ | — |
-| A window opens and draws | ✅ | ✅ `ui_panel --snap` drew a frame and `spinning_cube` ran, both under Xvfb | — |
-| Vulkan GPU path | ✅ one discrete GPU | not run | not run |
-| Audio | ✅ | builds | — |
+| Builds | ✅ every example | ✅ every example | ✅ the examples it was run with ([`LIMITATIONS.md` §1.4](LIMITATIONS.md#14-wayland-specifically)) |
+| Checks (`self_check`, `gpu_check`, `proc_check`) | ✅ | ✅ | ✅ |
+| A window opens and draws | ✅ | ✅ `ui_panel --snap` drew a frame and `spinning_cube` ran, on Xwayland (WSLg) | ✅ `ui_panel --snap` drew a frame and `spinning_cube` ran, on Weston (WSLg) |
+| Vulkan GPU path | ✅ one discrete GPU | ✅ a software device only (lavapipe) | ✅ a software device only (lavapipe) |
+| Audio (`audio_check`) | ✅ | ✅ through ALSA, not listened to | ✅ the same port |
 
 Gamepads, touch, dialogs, IME, drag-and-drop, clipboard formats other than text, several monitors and macOS are not covered. On the GPU side only Vulkan exists, and `Renderer` has no shadows or instancing. **Everything smalt does not do, and how far each claim has been verified, is written down in one place: [`LIMITATIONS.md`](LIMITATIONS.md).**
 

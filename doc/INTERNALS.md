@@ -167,7 +167,7 @@ Input still comes from the queue, which `PeekMessageW` drains every frame: `WM_K
 
 ## The Wayland backend
 
-> **Status.** This port does not compile with Axle 0.20.0 yet (see [`LIMITATIONS.md` §1.4](../LIMITATIONS.md#14-wayland-specifically)); what follows is the design it was written to.
+> **Status.** It builds and runs with Axle 0.25.0, on one compositor (see [`LIMITATIONS.md` §1.4](../LIMITATIONS.md#14-wayland-specifically)).
 
 Wayland gives a client less than X11 does, and most of the port is that
 sentence made concrete.

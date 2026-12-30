@@ -63,10 +63,9 @@ extern "C" from "asound" {
      * `snd_pcm_sframes_t snd_pcm_avail_update(snd_pcm_t *)` — frames the
      * device could accept right now, or `-errno`.
      *
-     * This is what makes ALSA answerable by *polling* rather than by
-     * callback, which is the whole reason this backend can exist: Axle
-     * cannot hand out a function address, so a device that only reports
-     * through a callback is unreachable.
+     * This is what makes ALSA answerable by *polling* rather than by a
+     * callback on a thread of its own, which could not wait for the
+     * mixer's lock.
      */
     fn snd_pcm_avail_update(pcm : ptr) : i64;
 

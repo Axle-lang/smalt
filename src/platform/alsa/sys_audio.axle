@@ -14,9 +14,9 @@
 // `AUDIO_RATE` — `platform::audio_format`'s, not this file's.
 //
 // WHY A CYCLE AND NOT A CALLBACK. Every low-latency audio API wants to
-// call *you* on its own thread. Axle cannot hand out a function address,
-// so the whole design turns on finding a path where the device reports
-// its state as something the caller *polls*. ALSA's
+// call *you* on its own thread, which must neither wait nor allocate, and
+// so cannot take the mixer's lock. The design turns on finding a path
+// where the device reports its state as something the caller *polls*. ALSA's
 // `SND_PCM_ACCESS_RW_INTERLEAVED` is that path: the caller pushes, and
 // `snd_pcm_avail_update` answers how much room there is.
 //
