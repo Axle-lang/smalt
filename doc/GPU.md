@@ -244,7 +244,7 @@ a frame read back and checked.
  │   vk/       vk_backend · vk_frame_slots · vk_frame_reads · vk_overlay · vk_pipelines │
  │             vk_textures · vk_targets · vk_shaders · vk_uploads · vk_meshes           │
  │             vk_msaa · vk_passes · vk_frame · vk_sets · texture_shape · spirv         │
- │             vk_check (the headless test door)                                        │
+ │             layer_bands · vk_check (the headless test door)                          │
  │   present/  window_device · window_frames · vk_surface · vk_surface_query            │
  │             vk_swapchain · vk_semaphore_rest · vk_readback · gpu_presenter           │
  │   device/   vk_context · vk_instance · vk_adapter · vk_limits · vk_features          │
@@ -369,11 +369,12 @@ but read at measured offsets (`vk_out`).
 **One frame**, with two in flight (what it takes to show one is `window_frames`, what is drawn in it
 is `vk_backend`): wait for the slot's last submission → sweep the graveyard → acquire an
 image, waiting at most a tenth of a second (an out-of-date swapchain is rebuilt and the frame
-skipped — that is how a resize is absorbed) → write the frame block, stage the overlay and any
-texture updates → record (the uploads; one barrier for what the shaders read of the program's own
-work, `vk_frame_reads`; the scene pass: background, opaque then blended draws;
-each program pass; the present pass: the last pass or a copy, then the overlay; a read-back when
-one was asked for) → submit → present. A steady frame allocates nothing; a swapchain rebuild
+skipped — that is how a resize is absorbed) → write the frame block, stage what is drawn on the
+overlay (`layer_bands`: a small HUD costs what it covers, not the window) and any texture updates →
+record (the uploads; one barrier for what the shaders read of the program's own work,
+`vk_frame_reads`; the scene pass: background, opaque then blended draws; each program pass; the
+present pass: the last pass or a copy, then the overlay; a read-back when one was asked for) →
+submit → present. A steady frame allocates nothing; a swapchain rebuild
 (which remakes the targets with it) and an overlay that outgrew its texture (made with room to
 spare, so a drag-resize remakes it a handful of times) are the exceptions.
 
@@ -447,10 +448,10 @@ All of it is Axle, plus `check_seam.sh`:
 | Check | What it holds |
 |---|---|
 | `axle build` / `axle check` (the examples; Windows, Linux X11, Linux Wayland) | The Axle compiles for every target `axle.toml` promises. |
-| `examples/gpu_check` | Run in Axle, headless: the vertex layout byte by byte at the shader's offsets and what a vertex refuses; handles, including empty ones and two tables seeded apart; images, their size clamps and their mip chains (alpha-weighted colour, coverage kept for a cut-out at level 3); draw order — 3 000 blended draws sorted far to near, ties stable — and culling, with and without a camera; every member of both shader blocks at the byte the GLSL gives it, `lampLight`, the inverse view-projection and the `user` vectors included; a raw vertex's program bits; the shader and draw vector a draw takes, and the passes a scene accepts and refuses; `Mat4d::inverseChecked` both ways; an sRGB mip level averaged in linear light; the facts written twice agreeing (`GpuCheck::constants`); the Vulkan records' and this port's surface record's layouts; each SPIR-V module's header and size. |
+| `examples/gpu_check` | Run in Axle, headless: the vertex layout byte by byte at the shader's offsets and what a vertex refuses; handles, including empty ones and two tables seeded apart; images, their size clamps and their mip chains (alpha-weighted colour, coverage kept for a cut-out at level 3); draw order — 3 000 blended draws sorted far to near, ties stable — and culling, with and without a camera; every member of both shader blocks at the byte the GLSL gives it, `lampLight`, the inverse view-projection and the `user` vectors included; a raw vertex's program bits; the shader and draw vector a draw takes, and the passes a scene accepts and refuses; `Mat4d::inverseChecked` both ways; an sRGB mip level averaged in linear light; the facts written twice agreeing (`GpuCheck::constants`); the parts of the 2-D layer that are sent (`GpuCheck::overlayBands`); the Vulkan records' and this port's surface record's layouts; each SPIR-V module's header and size. |
 | `examples/gpu_cube --gpu --smoke` / `--software --smoke` | A real device (or the CPU) opens, draws 120 frames with a mesh and a texture released and re-uploaded halfway — while the frames that drew them are in flight — reads one frame back, then the renderer is closed twice and a closed renderer is shown to refuse a frame and an upload. Exit code 0 when all held. |
 | `examples/bc_check` | Block-compressed upload: the BC1, BC2 and BC3 decoders against hand-computed blocks; the layout arithmetic and every refusal a `BcImage` makes; a BC1 array of 8 x 8, two layers and four levels uploaded and read back, every level and layer (nearest and linear, UNORM and sRGB) within 3 of what the blocks decode to; BC2 and BC3 colour and alpha read back through an alpha test; the textured cube against the same texture uploaded as RGBA8 (the maximum and mean per-channel difference are printed); and, with `--bench`, the upload times, the bytes sent and a 30-cycle memory loop that must stay flat. `--nofeature` runs the decode fallback on a GPU that has the feature, `--software` the CPU rasteriser. |
-| `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. |
+| `examples/gpu_shaders` | A program's shaders on a real device: a background whose texture is rewritten each frame, a mesh shader, two passes; the frame read back has each one's mark where it should. Then the 2-D layer, drawn on somewhere else each frame and compared pixel for pixel. |
 | `examples/compute_draw --smoke` | Kernels and frames on one device: a mesh raised by a buffer and coloured by an image that kernels rewrite before each frame, read back and compared with what the CPU computes; bindings remade while a frame reads them; a pass skipped once the image it samples is released, a draw left out once its buffer is; an image refused as a texture. Then, with no renderer, what a `GpuPresenter` shows: an image stretched over the window and released right after, one in sRGB, one refused. |
 | `gpu_cube --gpu --smoke` under the Khronos validation layer | The same run with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_KHRONOS_VALIDATION_VALIDATE_SYNC=1` (core, object-lifetime, thread-safety and synchronization checks): not one error or warning. A run, not a gate — the layer is not part of the tree. |
 | `tools/vulkan_check.sh` | `device_check`, `gpu_shaders`, `compute_draw --smoke` and `gpu_cube --smoke` on a software Vulkan (lavapipe) under the validation layer, synchronization checks included, shader reads too where the layer can check them: their exit codes, and not one message. It fails if the layer did not load. CI runs it on every push. |

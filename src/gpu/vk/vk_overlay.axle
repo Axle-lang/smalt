@@ -3,9 +3,15 @@
 // `Renderer::overlay()` hands the program a `Frame` over a buffer of `0x00RRGGBB` words
 // the size of the window. On the GPU that buffer has to become a texture every frame it
 // was drawn on: it is copied into this frame slot's staging buffer, the copy into the
-// overlay texture is recorded ahead of the render pass, and the overlay pipeline draws one
+// overlay texture is recorded ahead of the render pass, and the overlay pipeline draws a
 // triangle over the screen sampling it. A word that is entirely zero is transparent — the
 // colour key `shaders/overlay.frag` applies, so black is drawn as 0x010101.
+//
+// # Only what is drawn
+//
+// Of the layer, only the bands with something in them (`layer_bands`) are copied, and the triangle
+// is drawn once for each, cut to it. The rest of the texture holds what older frames left there,
+// and is never seen.
 //
 // # One texel, one pixel
 //
@@ -19,8 +25,7 @@
 // # Growing, never shrinking
 //
 // The texture is made with room to spare (each side rounded up to `OVL_STEP` texels) and
-// is remade only when the layer outgrows it. Its parts outside the layer hold whatever was
-// copied there last; the scissor never lets them show. So dragging a window's edge remakes
+// is remade only when the layer outgrows it. So dragging a window's edge remakes
 // the texture a handful of times rather than once a frame.
 //
 // The texture is a slot of the backend's `VkTextures`, taken when the backend is built so a
@@ -38,12 +43,12 @@ use crate::gpu::device::vk_heap::GpuHeap;
 use crate::gpu::device::vk_mem::MemUse;
 use crate::gpu::image::SamplerDesc;
 use crate::gpu::present::window_frames::FRAMES_IN_FLIGHT;
-use crate::gpu::vk::vk_pipelines::VkPipelines;
+use crate::gpu::vk::layer_bands::{LayerBand, LayerBands};
 use crate::gpu::vk::vk_textures::VkTextures;
+use crate::kernel::growing::longerArray;
 use crate::kernel::mem::Mem;
-use crate::kernel::raw::Raw;
-use crate::sys::vk::vk_const::{VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_PIPELINE_BIND_POINT_GRAPHICS};
-use crate::sys::vk::vk_types::VkBufferImageCopy;
+use crate::sys::vk::vk_const::VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+use crate::sys::vk::vk_types::{VkBufferImageCopy, VkRect2D};
 
 /** The overlay texture's sides are rounded up to a multiple of this many texels. */
 const OVL_STEP : i32 = 256;
@@ -57,15 +62,15 @@ pub(crate) class VkOverlay {
     texW : i32 = 0;
     texH : i32 = 0;
 
-    /** The layer staged for the frame being recorded. */
+    /** The width of the layer staged for the frame being recorded, and what is drawn on it. */
     layerW : i32 = 0;
-    layerH : i32 = 0;
+    bands  : LayerBands;
 
     /** The staging buffer of each frame in flight. */
     staging : RoomyBuffer[];
 
-    /** The one region of a copy: the driver reads it by address. */
-    copyArr : VkBufferImageCopy[];
+    /** The regions of a copy, one for each band: the driver reads them by address. */
+    regions : VkBufferImageCopy[];
     view    : ViewArea;
 
     /** No texture yet, no staging buffers. */
@@ -74,7 +79,8 @@ pub(crate) class VkOverlay {
         for (i of 0..self.staging.length) {
             self.staging[i] = new RoomyBuffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemUse::Staging);
         }
-        self.copyArr = new VkBufferImageCopy[1];
+        self.bands = new LayerBands();
+        self.regions = new VkBufferImageCopy[0];
         self.view = new ViewArea();
     }
 
@@ -102,8 +108,8 @@ pub(crate) class VkOverlay {
     }
 
     /**
-     * Copy the layer `ov` into frame slot `f`'s staging buffer, growing the buffer if
-     * it is too small; whether the overlay can be drawn this frame.
+     * Copy what is drawn on the layer `ov` into frame slot `f`'s staging buffer, growing the
+     * buffer if it is too small; whether there is something to draw this frame.
      *
      * Slot `f`'s last submission was waited for before this runs, so the frame that last read the
      * old buffer is finished and it can be destroyed on the spot.
@@ -118,20 +124,39 @@ pub(crate) class VkOverlay {
         if (self.slot < 0 || ov.w <= 0 || ov.h <= 0) {
             return false;
         }
+        self.bands.find(ov);
+        if (self.bands.length() == 0) {
+            return false;
+        }
         let k : i64 = f as i64;
         let bytes : i64 = (ov.w as i64) * (ov.h as i64) * 4;
         if (!self.staging[k].makeRoom(ctx, mut heap, bytes)) {
             return false;
         }
-        Mem::copy(self.staging[k].mapped(), ov.base, bytes);
         self.layerW = ov.w;
-        self.layerH = ov.h;
+        for (i of 0..self.bands.length()) {
+            self.copyBand(self.staging[k].mapped(), ov.base, self.bands.at(i));
+        }
         return true;
     }
 
+    /** Copy `band` of the layer at `from` to the same place of the one at `to`. */
+    pub(file) fn copyBand(self, to : i64, from : i64, band : LayerBand) : void {
+        let bytes : i64 = ((band.x1 - band.x0) as i64) * 4;
+        for (y of band.y0..band.y1) {
+            let at : i64 = self.placeOf(band.x0, y);
+            Mem::copy(to + at, from + at, bytes);
+        }
+    }
+
+    /** Where the word at (`x`, `y`) is in the layer, in bytes. */
+    pub(file) fn placeOf(self, x : i32, y : i32) : i64 {
+        return ((y as i64) * (self.layerW as i64) + (x as i64)) * 4;
+    }
+
     /**
-     * Record the copy of slot `f`'s staging buffer into the texture, bracketed by the two
-     * barriers that make it safe.
+     * Record the copy of the bands in slot `f`'s staging buffer into the texture, bracketed by
+     * the two barriers that make it safe.
      *
      * The first barrier's source is the *fragment shader* stage: the previous frame may
      * still be sampling the texture while this frame's copy wants to write it, and an
@@ -145,55 +170,64 @@ pub(crate) class VkOverlay {
         cb : i64,
         f : i32
     ) : void {
-        // The buffer holds the whole layer row by row; only what fits the texture is copied.
-        let w : i32 = self.layerW.min(self.texW);
-        let h : i32 = self.layerH.min(self.texH);
-        self.copyArr[0] = VkCmd::levelAt(0, 0, 1, w, h);
-        self.copyArr[0].bufferRowLength = self.layerW;
-        self.copyArr[0].bufferImageHeight = self.layerH;
-        cmd.fillImage(ctx, cb, self.staging[f as i64].handle(), self.copyArr, ImageMove {
+        let count : i64 = self.listRegions();
+        if (count == 0) {
+            return;
+        }
+        cmd.fillImage(ctx, cb, self.staging[f as i64].handle(), self.regions, count, ImageMove {
             image: textures.imageOf(self.slot),
             from: ImageUse::sampled(),
             to: ImageUse::sampled(),
         });
     }
 
-    /**
-     * Record the overlay's draw inside the render pass, over a `swapW` x `swapH` target:
-     * the texture's size as the viewport, the layer cut to the target as the scissor.
-     * `setAt` is the address of an 8-byte slot the descriptor-set bind reads from.
-     */
-    pub(crate) fn recordDraw(
-        mut self,
-        ctx : VkContext,
-        pipes : VkPipelines,
-        textures : VkTextures,
-        cb : i64,
-        setAt : i64,
-        swapW : i32,
-        swapH : i32
-    ) : void {
-        ctx.table.cmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes.overlayPipeline());
-        Mem::putQword(setAt, 0, textures.setOf(self.slot));
-        ctx.table.cmdBindDescriptorSets(
-            cb,
-            VK_PIPELINE_BIND_POINT_GRAPHICS,
-            pipes.layout,
-            1,
-            1,
-            Raw::at(setAt),
+    /** Write a region for each band that fits the texture; how many there are. */
+    pub(file) fn listRegions(mut self) : i64 {
+        if (self.regions.length < self.bands.length()) {
+            self.regions = longerArray<VkBufferImageCopy>(self.regions, self.bands.length());
+        }
+        var count : i64 = 0;
+        for (i of 0..self.bands.length()) {
+            let band : LayerBand = self.bands.at(i).within(self.texW, self.texH);
+            if (!band.isEmpty()) {
+                self.regions[count] = self.regionOf(band);
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    /** The copy of `band` from the staging buffer, which is laid out as the layer. */
+    pub(file) fn regionOf(self, band : LayerBand) : VkBufferImageCopy {
+        let at : i64 = self.placeOf(band.x0, band.y0);
+        var region : VkBufferImageCopy = VkCmd::levelAt(
+            at,
             0,
-            Raw::nil()
+            1,
+            band.x1 - band.x0,
+            band.y1 - band.y0
         );
-        let cutW : i32 = self.layerW.min(self.texW).min(swapW);
-        let cutH : i32 = self.layerH.min(self.texH).min(swapH);
-        self.view.set(
-            ctx,
-            cb,
-            ViewArea::rect(0, 0, self.texW, self.texH),
-            ViewArea::rect(0, 0, cutW, cutH)
-        );
-        ctx.table.cmdDraw(cb, 3, 1, 0, 0);
+        region.bufferRowLength = self.layerW;
+        region.imageOffset.x = band.x0;
+        region.imageOffset.y = band.y0;
+        return region;
+    }
+
+    /**
+     * Draw each band over a `w` by `h` target, inside its render pass: the overlay's pipeline
+     * and texture are bound. The viewport is the texture's size, and the scissor the band.
+     */
+    pub(crate) fn drawBands(mut self, ctx : VkContext, cb : i64, w : i32, h : i32) : void {
+        let all : VkRect2D = ViewArea::rect(0, 0, self.texW, self.texH);
+        for (i of 0..self.bands.length()) {
+            let band : LayerBand = self.bands.at(i).within(self.texW.min(w), self.texH.min(h));
+            if (!band.isEmpty()) {
+                let wide : i32 = band.x1 - band.x0;
+                let high : i32 = band.y1 - band.y0;
+                self.view.set(ctx, cb, all, ViewArea::rect(band.x0, band.y0, wide, high));
+                ctx.table.cmdDraw(cb, 3, 1, 0, 0);
+            }
+        }
     }
 
     /** Destroy the staging buffers. The texture is the texture table's to destroy. */
