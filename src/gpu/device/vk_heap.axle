@@ -17,8 +17,9 @@
 //   * A request over half a full-size block gets a block of its own, exactly sized, which
 //     goes back to the driver when it empties. So does any emptied block that is
 //     not the last of its kind, and any emptied block of plain system memory (host
-//     visible, not device-local): that is where texture uploads stage, and keeping
-//     64 MiB of it for an upload that happened once is waste.
+//     visible, not device-local) over `SPARE_BYTES`: that is where texture uploads stage, and
+//     keeping 64 MiB of it for an upload that happened once is waste. A smaller one stays, as
+//     asking the driver for it again takes longer than most uploads.
 //   * When the driver refuses a new block, the request is tried once more with a
 //     block exactly its size: a heap with 40 MiB left can still take a 1 MiB texture.
 //     A memory type the driver has refused is remembered as full — the next request
@@ -119,6 +120,9 @@ pub(crate) class GpuHeap {
 
     /** Blocks the heap can hold at once. */
     pub static MAX_BLOCKS : i32 = 256;
+
+    /** The largest block of system memory that is kept with nothing in it. */
+    pub static SPARE_BYTES : i64 = 16777216;
 
     typeCount : i32;
     typeFlags : i32[];
@@ -344,13 +348,15 @@ pub(crate) class GpuHeap {
         }
     }
 
-    /** Whether the emptied block `b` stays: the last shared one of its kind, on the device. */
+    /**
+     * Whether the emptied block `b` stays: the last shared one of its kind, on the device or small.
+     */
     pub(file) fn keeps(self, b : i32) : bool {
         let block : HeapBlock = self.blocks[b as i64];
         let memType : i32 = block.kind.memType;
         let systemRam : bool = self.typeHas(memType, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
             && !self.typeHas(memType, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (block.dedicated || systemRam) {
+        if (block.dedicated || (systemRam && block.ranges.size > GpuHeap::SPARE_BYTES)) {
             return false;
         }
         for (k of 0..self.high) {
