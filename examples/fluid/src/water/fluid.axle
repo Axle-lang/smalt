@@ -1,0 +1,128 @@
+// fluid — the water of a tank, moved by the GPU or by the CPU, whichever is asked for.
+//
+// What is drawn is always on the GPU. When the CPU moves the water, it is sent there after.
+
+use calx::Vec3d;
+use smalt::{Cap, Clock, GpuBatch, GpuDevice, GpuError, GpuTicket, GpuTime};
+
+use crate::cpu::cpu_water::CpuWater;
+use crate::gpu::gpu_water::GpuWater;
+use crate::gpu::water_kernels::WaterKernels;
+use crate::water::drops::Drops;
+use crate::water::pace::Pace;
+use crate::water::tank::Tank;
+
+/** The water. */
+pub(crate) class Fluid : Closeable {
+    pub(crate) water : GpuWater;
+
+    /** The CPU's copy: out of date while the GPU moves the water. */
+    drops : Drops;
+    cpu   : CpuWater;
+
+    /** Whether the CPU moves the water. */
+    pub(crate) onCpu : bool = false;
+
+    /** The steps of a frame, and how long each takes on what moves the water. */
+    pub(crate) pace : Pace;
+
+    /** The batch whose time is awaited, and its steps: 0 when there is none. */
+    timed      : GpuTicket;
+    timedSteps : i32 = 0;
+
+    batch : GpuBatch;
+
+    /** The water of `tank` at rest, on `gpu`, for `kernels` or `threads` threads to move. */
+    constructor(
+        mut gpu : GpuDevice,
+        tank : Tank,
+        kernels : WaterKernels,
+        threads : i32
+    ) ! GpuError {
+        self.drops = new Drops(tank);
+        self.water = new GpuWater(mut gpu, tank, kernels);
+        self.cpu = new CpuWater(self.drops, tank, threads);
+        self.pace = new Pace();
+        self.batch = new GpuBatch();
+        self.water.load(mut gpu, self.drops);
+    }
+
+    /** Have the other of the two move the water, from where it is. */
+    pub(crate) fn swap(mut self, mut gpu : GpuDevice) : void ! GpuError {
+        if (!self.onCpu) {
+            self.water.fetch(mut gpu, self.drops);
+        }
+        self.onCpu = !self.onCpu;
+        self.pace.reset();
+        self.timedSteps = 0;
+    }
+
+    /** Move the water by as many steps as a frame has time for, under `gravity`. */
+    pub(crate) fn advance(
+        mut self,
+        mut gpu : GpuDevice,
+        mut clock : Clock,
+        gravity : Vec3d
+    ) : void ! GpuError {
+        if (self.onCpu) {
+            self.advanceOnCpu(mut gpu, mut clock, gravity);
+        } else {
+            self.advanceOnGpu(mut gpu, gravity);
+        }
+    }
+
+    fn advanceOnCpu(
+        mut self,
+        mut gpu : GpuDevice,
+        mut clock : Clock,
+        gravity : Vec3d
+    ) : void ! GpuError {
+        let from : f64 = clock.seconds();
+        for (i of 0..self.pace.steps) {
+            self.cpu.step(gravity);
+        }
+        self.pace.note((clock.seconds() - from) * 1000.0 / (self.pace.steps as f64));
+        self.water.load(mut gpu, self.drops);
+    }
+
+    fn advanceOnGpu(mut self, mut gpu : GpuDevice, gravity : Vec3d) : void ! GpuError {
+        self.readTime(mut gpu);
+        let timing : bool = self.timedSteps == 0 && gpu.has(Cap::Timestamps);
+        self.batch.reset();
+        if (timing) {
+            self.batch.mark("from");
+        }
+        for (i of 0..self.pace.steps) {
+            self.water.step(mut self.batch, gravity);
+        }
+        if (timing) {
+            self.batch.mark("to");
+        }
+        let sent : GpuTicket = gpu.submit(self.batch);
+        if (timing) {
+            self.timed = sent;
+            self.timedSteps = self.pace.steps;
+        }
+    }
+
+    /** Take the time of the batch that is awaited, if it is over. */
+    fn readTime(mut self, mut gpu : GpuDevice) : void ! GpuError {
+        if (self.timedSteps == 0 || !gpu.isDone(self.timed)) {
+            return;
+        }
+        let marks : GpuTime[] = gpu.times(self.timed);
+        self.pace.note((marks[1].ns as f64) / 1000000.0 / (self.timedSteps as f64));
+        self.timedSteps = 0;
+    }
+
+    /** Let go of what is on `gpu`. */
+    pub(crate) fn release(mut self, mut gpu : GpuDevice) : void {
+        self.water.release(mut gpu);
+    }
+
+    /** Stop the threads, and free the CPU's copy. */
+    pub(crate) fn close(mut self) : void {
+        self.cpu.close();
+        self.drops.close();
+    }
+}

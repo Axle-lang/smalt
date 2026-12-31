@@ -1,0 +1,52 @@
+// pace — how many steps a frame has time for.
+//
+// It is tried rather than computed: a GPU with little to do slows its clock down, and a step
+// then takes twice the time it would if there were more of them.
+
+/** Milliseconds of a frame the water may take, and the most steps it is given. */
+const BUDGET_MS : f64 = 13.0;
+const MOST_STEPS : i32 = 6;
+
+/** Measures between a change and what is made of it: time for the clock to follow. */
+const SETTLING : i32 = 15;
+
+/** Measures between a step too many and the next try. */
+const RETRYING : i32 = 600;
+
+/** The part of a new measure in the time that is shown: it would flicker otherwise. */
+const NEWS : f64 = 0.1;
+
+/** The steps of a frame. */
+pub(crate) class Pace {
+    /** Milliseconds a step takes; 0 before it is known. */
+    pub(crate) stepMs : f64 = 0.0;
+
+    /** Steps to make in the next frame. */
+    pub(crate) steps : i32 = 1;
+
+    /** Measures to let pass before the steps change again. */
+    waiting : i32 = SETTLING;
+
+    /** Start again, for water that something else moves. */
+    pub(crate) fn reset(mut self) : void {
+        self.stepMs = 0.0;
+        self.steps = 1;
+        self.waiting = SETTLING;
+    }
+
+    /** Take into account that each of the steps of a frame took `ms`. */
+    pub(crate) fn note(mut self, ms : f64) : void {
+        self.stepMs = self.stepMs > 0.0 ? self.stepMs + (ms - self.stepMs) * NEWS : ms;
+        if (self.waiting > 0) {
+            self.waiting -= 1;
+            return;
+        }
+        if (self.stepMs * (self.steps as f64) > BUDGET_MS) {
+            self.steps = ((BUDGET_MS / self.stepMs) as i32).max(1);
+            self.waiting = RETRYING;
+        } else if (self.steps < MOST_STEPS) {
+            self.steps += 1;
+            self.waiting = SETTLING;
+        }
+    }
+}

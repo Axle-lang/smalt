@@ -1,0 +1,24 @@
+// physics — the constants of the water, as `shaders/water/water.glsl` has them.
+//
+// Lengths are in reaches: two particles act on each other when less than 1 apart.
+
+/** How hard the water pushes back when pressed, and how much it drags its neighbours along. */
+pub(crate) const STIFF : f32 = 4000.0;
+pub(crate) const VISCOUS : f32 = 2.0;
+
+/** Seconds in a step. */
+pub(crate) const STEP : f32 = 0.002;
+
+/**
+ * What makes sums into densities, and into forces: 315 / (64 pi) and 45 / pi, times the mass of a
+ * particle. That is 1/8, as eight of them fill a cube of side 1 at a density of 1.
+ */
+pub(crate) const POLY : f32 = 0.195835184;
+pub(crate) const SPIKY : f32 = 1.790493110;
+
+/** How close to a wall a particle gets, and what the wall gives back of its speed. */
+pub(crate) const SKIN : f32 = 0.01;
+pub(crate) const BOUNCE : f32 = -0.3;
+
+/** The pull of the ground. */
+pub(crate) const GRAVITY : f64 = 10.0;

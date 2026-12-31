@@ -1,0 +1,177 @@
+// picture — the water drawn on the GPU that moved it, from the buffers it is in.
+//
+// Each particle is a small lit ball. Nothing of them comes back to the CPU: the draws read what
+// the kernels wrote, and the renderer has the picture as a texture.
+
+use calx::{Mat4d, Vec3d};
+use smalt::{
+    Access, BindingHandle, ColorTarget, DepthTarget, DepthTest, DrawDesc, GpuBatch, GpuDevice,
+    GpuError, ImageColor, ImageDesc, ImageFormat, ImageHandle, ImagePart, RasterDesc, RasterHandle,
+    Renderer, SamplerHandle, SamplingDesc, Scene, ShaderCode, ShaderDesc, ShaderHandle, ShaderKind,
+    TargetDesc, TextureHandle, Topology
+};
+
+use crate::gpu::gpu_water::GpuWater;
+use crate::gpu::shaders::Shaders;
+use crate::view::orbit::Orbit;
+use crate::water::tank::Tank;
+
+/** Bytes of `View`, in `view.glsl`. */
+const VIEW_PUSH : i32 = 112;
+
+/** The radius of a ball: they overlap a little where water is at rest. */
+const RADIUS : f64 = 0.34;
+
+/** Ends of the edges of a tank. */
+const EDGE_ENDS : i32 = 24;
+
+/** What is behind the water: red, green and blue. */
+pub(crate) const BACK_RED : f64 = 0.05;
+pub(crate) const BACK_GREEN : f64 = 0.06;
+pub(crate) const BACK_BLUE : f64 = 0.09;
+
+/** Draws the water, and shows it. */
+pub(crate) class Picture {
+    balls : RasterHandle;
+    edges : RasterHandle;
+
+    /** What puts the picture behind a frame, and how it is read there. */
+    show    : ShaderHandle;
+    sampler : SamplerHandle;
+
+    /** The picture, its depths, and what the renderer calls it; of no size at first. */
+    color   : ImageHandle = ImageHandle { index: -1, gen: 0 };
+    depth   : ImageHandle = ImageHandle { index: -1, gen: 0 };
+    texture : TextureHandle = TextureHandle::none();
+    width   : i32 = 0;
+    height  : i32 = 0;
+
+    /** The work of a frame, filled again for each. */
+    batch : GpuBatch;
+
+    /** For frames of `gfx`, whose device `gpu` is. */
+    constructor(mut gfx : Renderer, mut gpu : GpuDevice) ! GpuError {
+        self.balls = gpu.raster(RasterDesc {
+            vertex: ShaderCode { code: Shaders::dropVertex(), bytes: Shaders::dropVertexBytes() },
+            fragment: ShaderCode {
+                code: Shaders::dropFragment(),
+                bytes: Shaders::dropFragmentBytes(),
+            },
+            access: [Access::Read, Access::Read],
+            pushBytes: VIEW_PUSH,
+            colors: [ImageFormat::Rgba8],
+            depth: DepthTest { on: true },
+        });
+        self.edges = gpu.raster(RasterDesc {
+            vertex: ShaderCode { code: Shaders::tankVertex(), bytes: Shaders::tankVertexBytes() },
+            fragment: ShaderCode {
+                code: Shaders::tankFragment(),
+                bytes: Shaders::tankFragmentBytes(),
+            },
+            access: [Access::Read, Access::Read],
+            pushBytes: VIEW_PUSH,
+            topology: Topology::Lines,
+            colors: [ImageFormat::Rgba8],
+            depth: DepthTest { on: true },
+        });
+        self.show = gfx.uploadShader(ShaderDesc {
+            kind: ShaderKind::Background,
+            frag: Shaders::show(),
+            fragBytes: Shaders::showBytes(),
+        });
+        self.sampler = gpu.sampler(SamplingDesc { nearest: true });
+        self.batch = new GpuBatch();
+    }
+
+    /** Draw `water` as `eye` sees it, `width` by `height`, and put it behind `scene`. */
+    pub(crate) fn draw(
+        mut self,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        mut scene : Scene,
+        water : GpuWater,
+        eye : Orbit,
+        width : i32,
+        height : i32
+    ) : void ! GpuError {
+        self.resize(mut gfx, mut gpu, width, height);
+        let drops : BindingHandle = gpu.bind([water.places, water.speeds]);
+        self.batch.reset();
+        self.batch.beginTarget(self.target());
+        self.pushView(eye, water.tank);
+        self.batch.draw(DrawDesc {
+            raster: self.balls,
+            bindings: drops,
+            count: water.tank.count() * 3,
+        });
+        self.batch.draw(DrawDesc { raster: self.edges, bindings: drops, count: EDGE_ENDS });
+        self.batch.endTarget();
+        gpu.submit(self.batch);
+        gpu.releaseBindings(drops);
+        scene.setBackground(self.show, self.texture);
+    }
+
+    /** What is drawn into, cleared first. */
+    fn target(self) : TargetDesc {
+        return TargetDesc {
+            color: ColorTarget {
+                part: ImagePart::first(self.color),
+                clear: ImageColor { r: BACK_RED, g: BACK_GREEN, b: BACK_BLUE, a: 1.0 },
+            },
+            depth: DepthTarget { part: ImagePart::first(self.depth) },
+        };
+    }
+
+    /** Make the picture anew when it is of another size. */
+    fn resize(
+        mut self,
+        mut gfx : Renderer,
+        mut gpu : GpuDevice,
+        width : i32,
+        height : i32
+    ) : void ! GpuError {
+        if (width == self.width && height == self.height) {
+            return;
+        }
+        gfx.releaseTexture(self.texture);
+        gpu.releaseImage(self.color);
+        gpu.releaseImage(self.depth);
+        self.color = Picture::canvas(mut gpu, ImageFormat::Rgba8, width, height);
+        self.depth = Picture::canvas(mut gpu, ImageFormat::Depth32, width, height);
+        self.texture = gfx.textureFrom(self.color, self.sampler);
+        self.width = width;
+        self.height = height;
+    }
+
+    /** An image to draw into. */
+    static fn canvas(
+        mut gpu : GpuDevice,
+        format : ImageFormat,
+        width : i32,
+        height : i32
+    ) : ImageHandle ! GpuError {
+        return gpu.image(ImageDesc { format: format, width: width, height: height, target: true });
+    }
+
+    /** `View`, in `view.glsl`. */
+    fn pushView(mut self, eye : Orbit, tank : Tank) : void {
+        let m : Mat4d = eye.clip();
+        self.pushRow(0, m.m00, m.m10, m.m20, m.m30);
+        self.pushRow(16, m.m01, m.m11, m.m21, m.m31);
+        self.pushRow(32, m.m02, m.m12, m.m22, m.m32);
+        self.pushRow(48, m.m03, m.m13, m.m23, m.m33);
+        let right : Vec3d = eye.right();
+        let up : Vec3d = eye.up();
+        self.pushRow(64, right.x, right.y, right.z, RADIUS);
+        self.pushRow(80, up.x, up.y, up.z, 0.0);
+        self.pushRow(96, tank.sideX() as f64, tank.sideY() as f64, tank.sideZ() as f64, 0.0);
+    }
+
+    /** Push four numbers from byte `at` on. */
+    fn pushRow(mut self, at : i32, x : f64, y : f64, z : f64, w : f64) : void {
+        self.batch.pushF32(at, x);
+        self.batch.pushF32(at + 4, y);
+        self.batch.pushF32(at + 8, z);
+        self.batch.pushF32(at + 12, w);
+    }
+}

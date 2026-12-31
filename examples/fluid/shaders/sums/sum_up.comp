@@ -1,0 +1,41 @@
+#version 450
+// Turns each block of 256 numbers into the sums of those before each, and puts the block's total
+// one level up, where the totals are numbers to be summed in turn.
+#extension GL_GOOGLE_include_directive : require
+#include "sums.glsl"
+
+shared int sums[BLOCK];
+
+// Whether `k` ends a group of `2 * span`, which is where a level of the tree is worked out.
+bool endsPair(uint k, uint span) {
+    return (k & (2u * span - 1u)) == 2u * span - 1u;
+}
+
+void main() {
+    uint k = gl_LocalInvocationIndex;
+    int at = int(gl_GlobalInvocationID.x);
+    sums[k] = at < p.count ? numbers[p.from + at] : 0;
+    barrier();
+    for (uint span = 1u; span < BLOCK; span <<= 1) {
+        if (endsPair(k, span)) {
+            sums[k] += sums[k - span];
+        }
+        barrier();
+    }
+    if (k == BLOCK - 1u) {
+        numbers[p.above + int(gl_WorkGroupID.x)] = sums[k];
+        sums[k] = 0;
+    }
+    barrier();
+    for (uint span = BLOCK / 2u; span > 0u; span >>= 1) {
+        if (endsPair(k, span)) {
+            int left = sums[k - span];
+            sums[k - span] = sums[k];
+            sums[k] += left;
+        }
+        barrier();
+    }
+    if (at < p.count) {
+        numbers[p.from + at] = sums[k];
+    }
+}

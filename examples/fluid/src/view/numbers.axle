@@ -1,0 +1,18 @@
+// numbers — numbers as people read them.
+
+/** `v` with two decimals. */
+pub(crate) fn hundredths(v : f64) : string {
+    let all : i64 = (v * 100.0 + 0.5) as i64;
+    let rest : i64 = all % 100;
+    return rest < 10 ? "${all / 100}.0${rest}" : "${all / 100}.${rest}";
+}
+
+/** `n`, its thousands apart. */
+pub(crate) fn grouped(n : i32) : string {
+    if (n < 1000) {
+        return "${n}";
+    }
+    let rest : i32 = n % 1000;
+    let zeros : string = rest < 10 ? "00" : rest < 100 ? "0" : "";
+    return "${grouped(n / 1000)} ${zeros}${rest}";
+}

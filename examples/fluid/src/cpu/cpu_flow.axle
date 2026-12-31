@@ -1,0 +1,124 @@
+// cpu_flow — how dense the water is around each particle, and how that moves it.
+//
+// The sums are those of `density.glsl` and `force.glsl`, written plainly: the compiler makes of
+// them what it can.
+
+use crate::cpu::cpu_tables::{Around, CpuTables, around};
+use crate::water::memory::{floatAt, intAt, putFloat};
+use crate::water::physics::{BOUNCE, POLY, SKIN, SPIKY, STEP, STIFF, VISCOUS};
+use crate::water::tank::Tank;
+
+/** Closer than this, squared, two particles have no direction from one to the other. */
+const TOUCHING : f32 = 0.000000000001;
+
+/** Work out the density around sorted particles `from` to `end`. */
+pub(crate) fn findDensities(t : CpuTables, from : i32, end : i32) : void {
+    for (i of (from as i64)..(end as i64)) {
+        putFloat(t.densities, i, POLY * sumAround(t, i));
+    }
+}
+
+/** The sum over the particles within reach of `i` that its density is made of. */
+fn sumAround(t : CpuTables, i : i64) : f32 {
+    let x : f32 = floatAt(t.sortedPlaces, i * 4);
+    let y : f32 = floatAt(t.sortedPlaces, i * 4 + 1);
+    let z : f32 = floatAt(t.sortedPlaces, i * 4 + 2);
+    let near : Around = around(t.tank, x, y, z);
+    var sum : f32 = 0.0;
+    for (cz of near.z0..(near.z1 + 1)) {
+        for (cy of near.y0..(near.y1 + 1)) {
+            let row : i32 = (cz * t.tank.sideY() + cy) * t.tank.sideX();
+            let end : i64 = intAt(t.starts, (row + near.x1 + 1) as i64) as i64;
+            for (j of (intAt(t.starts, (row + near.x0) as i64) as i64)..end) {
+                let dx : f32 = x - floatAt(t.sortedPlaces, j * 4);
+                let dy : f32 = y - floatAt(t.sortedPlaces, j * 4 + 1);
+                let dz : f32 = z - floatAt(t.sortedPlaces, j * 4 + 2);
+                let w : f32 = 1.0 - (dx * dx + dy * dy + dz * dz);
+                if (w > 0.0) {
+                    sum += w * w * w;
+                }
+            }
+        }
+    }
+    return sum;
+}
+
+/** What pushes a particle. */
+struct Force {
+    x : f32 = 0.0;
+    y : f32 = 0.0;
+    z : f32 = 0.0;
+}
+
+/** The pressure of water of density `density`. */
+fn pressureOf(density : f32) : f32 {
+    return density > 1.0 ? STIFF * (density - 1.0) : 0.0;
+}
+
+/** Move sorted particles `from` to `end` by one step. */
+pub(crate) fn moveDrops(t : CpuTables, from : i32, end : i32) : void {
+    for (i of (from as i64)..(end as i64)) {
+        let force : Force = forceOn(t, i);
+        let scale : f32 = SPIKY / floatAt(t.densities, i);
+        moveAlong(t, i, 0, force.x * scale, t.tank.sideX());
+        moveAlong(t, i, 1, force.y * scale, t.tank.sideY());
+        moveAlong(t, i, 2, force.z * scale, t.tank.sideZ());
+        putFloat(t.places, i * 4 + 3, floatAt(t.sortedPlaces, i * 4 + 3));
+    }
+}
+
+/** What the particles within reach of `i` do to it. */
+fn forceOn(t : CpuTables, i : i64) : Force {
+    let x : f32 = floatAt(t.sortedPlaces, i * 4);
+    let y : f32 = floatAt(t.sortedPlaces, i * 4 + 1);
+    let z : f32 = floatAt(t.sortedPlaces, i * 4 + 2);
+    let vx : f32 = floatAt(t.sortedSpeeds, i * 3);
+    let vy : f32 = floatAt(t.sortedSpeeds, i * 3 + 1);
+    let vz : f32 = floatAt(t.sortedSpeeds, i * 3 + 2);
+    let pressure : f32 = pressureOf(floatAt(t.densities, i));
+    let near : Around = around(t.tank, x, y, z);
+    var fx : f32 = 0.0;
+    var fy : f32 = 0.0;
+    var fz : f32 = 0.0;
+    for (cz of near.z0..(near.z1 + 1)) {
+        for (cy of near.y0..(near.y1 + 1)) {
+            let row : i32 = (cz * t.tank.sideY() + cy) * t.tank.sideX();
+            let end : i64 = intAt(t.starts, (row + near.x1 + 1) as i64) as i64;
+            for (j of (intAt(t.starts, (row + near.x0) as i64) as i64)..end) {
+                let dx : f32 = x - floatAt(t.sortedPlaces, j * 4);
+                let dy : f32 = y - floatAt(t.sortedPlaces, j * 4 + 1);
+                let dz : f32 = z - floatAt(t.sortedPlaces, j * 4 + 2);
+                let square : f32 = dx * dx + dy * dy + dz * dz;
+                if (square < 1.0 && square >= TOUCHING) {
+                    let far : f32 = square.sqrt();
+                    let w : f32 = 1.0 - far;
+                    let density : f32 = floatAt(t.densities, j);
+                    let room : f32 = 1.0 / density;
+                    let push : f32 = 0.5 * (pressure + pressureOf(density)) * w * w / far * room;
+                    let drag : f32 = VISCOUS * w * room;
+                    fx += push * dx + drag * (floatAt(t.sortedSpeeds, j * 3) - vx);
+                    fy += push * dy + drag * (floatAt(t.sortedSpeeds, j * 3 + 1) - vy);
+                    fz += push * dz + drag * (floatAt(t.sortedSpeeds, j * 3 + 2) - vz);
+                }
+            }
+        }
+    }
+    return Force { x: fx, y: fy, z: fz };
+}
+
+/**
+ * Speed particle `i` up along `axis`, by `push` and the pull there is, and keep it between walls
+ * `side` apart.
+ */
+fn moveAlong(t : CpuTables, i : i64, axis : i64, push : f32, side : i32) : void {
+    let pull : f32 = push + floatAt(t.pull, axis);
+    var speed : f32 = floatAt(t.sortedSpeeds, i * 3 + axis) + STEP * pull;
+    var to : f32 = floatAt(t.sortedPlaces, i * 4 + axis) + STEP * speed;
+    let top : f32 = (side as f32) - SKIN;
+    if (to < SKIN || to > top) {
+        to = to.max(SKIN).min(top);
+        speed = speed * BOUNCE;
+    }
+    putFloat(t.places, i * 4 + axis, to);
+    putFloat(t.speeds, i * 3 + axis, speed);
+}

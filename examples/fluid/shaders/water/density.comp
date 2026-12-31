@@ -1,0 +1,4 @@
+#version 450
+// density.glsl, for any GPU.
+#extension GL_GOOGLE_include_directive : require
+#include "density.glsl"

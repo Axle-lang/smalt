@@ -1,0 +1,75 @@
+// water_kernels — the kernels a GPU steps the water with, made once for tanks of any size.
+
+use smalt::{Access, Cap, GpuDevice, GpuError, KernelDesc, KernelHandle};
+
+use crate::gpu::shaders::Shaders;
+
+/** Bytes of `Params` in `water.glsl` and in `sums.glsl`. */
+const WATER_PUSH : i32 = 28;
+const SUMS_PUSH : i32 = 12;
+
+/** The kernels. */
+pub(crate) struct WaterKernels {
+    pub(crate) count   : KernelHandle;
+    pub(crate) sumUp   : KernelHandle;
+    pub(crate) sumDown : KernelHandle;
+    pub(crate) sort    : KernelHandle;
+    pub(crate) density : KernelHandle;
+    pub(crate) force   : KernelHandle;
+
+    /** Make them on `gpu`; with `halves`, those that compute in 16-bit floats. */
+    pub(crate) static fn on(mut gpu : GpuDevice, halves : bool) : WaterKernels ! GpuError {
+        let r : Access = Access::Read;
+        let w : Access = Access::Write;
+        let both : Access = Access::ReadWrite;
+        let count : KernelHandle = gpu.kernel(KernelDesc {
+            code: Shaders::count(),
+            bytes: Shaders::countBytes(),
+            pushBytes: WATER_PUSH,
+            access: [r, both, w],
+        });
+        let sumUp : KernelHandle = gpu.kernel(KernelDesc {
+            code: Shaders::sumUp(),
+            bytes: Shaders::sumUpBytes(),
+            pushBytes: SUMS_PUSH,
+            access: [both],
+        });
+        let sumDown : KernelHandle = gpu.kernel(KernelDesc {
+            code: Shaders::sumDown(),
+            bytes: Shaders::sumDownBytes(),
+            pushBytes: SUMS_PUSH,
+            access: [both],
+        });
+        let sort : KernelHandle = gpu.kernel(KernelDesc {
+            code: halves ? Shaders::sort16() : Shaders::sort(),
+            bytes: halves ? Shaders::sort16Bytes() : Shaders::sortBytes(),
+            pushBytes: WATER_PUSH,
+            access: [r, r, r, r, w, w, w],
+        });
+        let density : KernelHandle = gpu.kernel(KernelDesc {
+            code: halves ? Shaders::density16() : Shaders::density(),
+            bytes: halves ? Shaders::density16Bytes() : Shaders::densityBytes(),
+            pushBytes: WATER_PUSH,
+            access: [r, r, r, r, w, w],
+        });
+        let force : KernelHandle = gpu.kernel(KernelDesc {
+            code: halves ? Shaders::force16() : Shaders::force(),
+            bytes: halves ? Shaders::force16Bytes() : Shaders::forceBytes(),
+            pushBytes: WATER_PUSH,
+            access: [r, r, r, r, r, r, w, w, both, w],
+        });
+        return WaterKernels {
+            count: count,
+            sumUp: sumUp,
+            sumDown: sumDown,
+            sort: sort,
+            density: density,
+            force: force,
+        };
+    }
+
+    /** Whether `gpu` can take those that compute in 16-bit floats. */
+    pub(crate) static fn takesHalves(gpu : GpuDevice) : bool {
+        return gpu.has(Cap::Float16) && gpu.has(Cap::Storage16);
+    }
+}

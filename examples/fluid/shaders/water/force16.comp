@@ -1,0 +1,6 @@
+#version 450
+// force.glsl, for a GPU with 16-bit floats.
+#extension GL_GOOGLE_include_directive : require
+#pragma use_storage_buffer
+#define HALVES
+#include "force.glsl"

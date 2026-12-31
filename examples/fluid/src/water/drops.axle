@@ -1,0 +1,72 @@
+// drops — where the particles are and how fast they go, in memory of the CPU's.
+
+use smalt::Mem;
+
+use crate::water::memory::putFloat;
+use crate::water::tank::Tank;
+
+/** Bytes of a particle: three floats and its number, then three floats. */
+pub(crate) const PLACE_BYTES : i64 = 16;
+pub(crate) const SPEED_BYTES : i64 = 12;
+
+/** How far a particle is from the next, and the first from the walls. */
+const SPACING : f64 = 0.5;
+const FIRST_AT : f64 = 0.25;
+
+/** The particles of a tank. */
+pub(crate) class Drops : Closeable {
+    /** x, y, z and the number of each particle, which stays its own as they are sorted. */
+    pub(crate) places : i64;
+
+    /** x, y and z of the speed of each. */
+    pub(crate) speeds : i64;
+
+    pub(crate) count : i32;
+
+    /** The still block of `tank`. */
+    constructor(tank : Tank) {
+        self.count = tank.count();
+        self.places = Mem::take(self.placeBytes());
+        self.speeds = Mem::takeZeroed(self.speedBytes());
+        self.fill(tank);
+    }
+
+    pub(crate) fn placeBytes(self) : i64 {
+        return (self.count as i64) * PLACE_BYTES;
+    }
+
+    pub(crate) fn speedBytes(self) : i64 {
+        return (self.count as i64) * SPEED_BYTES;
+    }
+
+    /** Set the particles side by side in the corner of `tank`. */
+    pub(file) fn fill(mut self, tank : Tank) : void {
+        var i : i64 = 0;
+        for (z of 0..tank.alongZ()) {
+            for (y of 0..tank.alongY()) {
+                for (x of 0..tank.alongX()) {
+                    // A little out of line: water that falls all in line never leaves it.
+                    let off : f64 = (((i * 7919) % 101) as f64) * 0.0005;
+                    self.place(i, 0, (x as f64) * SPACING + FIRST_AT + off - 0.05);
+                    self.place(i, 1, (y as f64) * SPACING + FIRST_AT);
+                    self.place(i, 2, (z as f64) * SPACING + FIRST_AT - off);
+                    self.place(i, 3, i as f64);
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    /** Set number `part` of the place of particle `i`. */
+    pub(file) fn place(mut self, i : i64, part : i64, v : f64) : void {
+        putFloat(self.places, i * 4 + part, v as f32);
+    }
+
+    /** Free them. */
+    pub(crate) fn close(mut self) : void {
+        Mem::release(self.places);
+        Mem::release(self.speeds);
+        self.places = 0;
+        self.speeds = 0;
+    }
+}

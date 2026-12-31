@@ -504,7 +504,7 @@ Neither has been observed waking on a real event.
 
 ### 3.3b The GPU layer
 
-Held by the Axle programs below, by `device_check` and `compute_draw` for `GpuDevice`
+Held by the Axle programs below, by `device_check`, `compute_draw` and `fluid` for `GpuDevice`
 ([`doc/COMPUTE.md`](doc/COMPUTE.md)), by the seam script and by `tools/vulkan_check.sh` (§1.1).
 `examples/gpu_check` is the headless self-test —
 the mesh builder's vertex layout and what a vertex refuses, handles (and two tables seeded

@@ -1,0 +1,15 @@
+#version 450
+// Counts the particles of each cell, and gives each its place among those of its cell.
+#extension GL_GOOGLE_include_directive : require
+#include "water.glsl"
+
+layout(std430, set = 0, binding = 0) readonly buffer At { vec4 at[]; };
+layout(std430, set = 0, binding = 1) buffer Counts { int counts[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Slots { int slots[]; };
+
+void main() {
+    int i = int(gl_GlobalInvocationID.x);
+    if (i < p.count) {
+        slots[i] = atomicAdd(counts[cellNumber(cellOf(at[i].xyz))], 1);
+    }
+}

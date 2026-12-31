@@ -1,0 +1,108 @@
+// compare — the same water moved by both, and how long each takes.
+
+use calx::Vec3d;
+use smalt::{Clock, GpuBatch, GpuDevice, GpuError};
+
+use crate::check::likeness::Likeness;
+use crate::cpu::cpu_water::CpuWater;
+use crate::gpu::gpu_water::GpuWater;
+use crate::gpu::water_kernels::WaterKernels;
+use crate::options::Options;
+use crate::view::numbers::{grouped, hundredths};
+use crate::water::drops::Drops;
+use crate::water::physics::GRAVITY;
+use crate::water::tank::{TANKS, Tank};
+
+/** Steps before the clock starts: the water has fallen, and the GPU has left its idle speed. */
+const FALL : i32 = 500;
+
+/** Steps each is timed over. The shortest is kept: other programs take their share of the rest. */
+const GPU_STEPS : i32 = 50;
+const CPU_STEPS : i32 = 10;
+
+/** Seconds no step takes. */
+const NEVER : f64 = 1000000.0;
+
+/** The comparison. */
+pub(crate) class Compare {
+    /** Print a line for each tank. */
+    pub(crate) static fn run() : void ! GpuError {
+        let gpu = new GpuDevice(Options::device());
+        defer gpu.close();
+        let clock = new Clock();
+        defer clock.close();
+        let halves : bool = WaterKernels::takesHalves(gpu);
+        let kernels : WaterKernels = WaterKernels::on(mut gpu, halves);
+        println("GPU: ${gpu.identity().name}, 16-bit floats: ${halves}");
+        println("CPU: ${Options::threads()} threads (--threads=N)");
+        println("Milliseconds a step, sent and waited for, at best:");
+        for (level of 0..TANKS) {
+            Compare::on(mut gpu, mut clock, kernels, Tank::at(level));
+        }
+    }
+
+    /** Print the line of `tank`. */
+    static fn on(
+        mut gpu : GpuDevice,
+        mut clock : Clock,
+        kernels : WaterKernels,
+        tank : Tank
+    ) : void ! GpuError {
+        let mine = new Drops(tank);
+        defer mine.close();
+        let water = new GpuWater(mut gpu, tank, kernels);
+        water.load(mut gpu, mine);
+        stepOnGpu(mut gpu, mut water, mut clock, FALL);
+        // Right after the fall: a GPU that waited for the CPU would start from its idle speed.
+        let gpuMs : f64 = stepOnGpu(mut gpu, mut water, mut clock, GPU_STEPS);
+        water.fetch(mut gpu, mine);
+        let cpuMs : f64 = stepOnCpu(mine, tank, mut clock);
+        stepOnGpu(mut gpu, mut water, mut clock, CPU_STEPS);
+        let theirs = new Drops(tank);
+        defer theirs.close();
+        water.fetch(mut gpu, theirs);
+        water.release(mut gpu);
+        let ratio : i32 = (cpuMs / gpuMs + 0.5) as i32;
+        let times : string = "GPU ${hundredths(gpuMs)}, CPU ${hundredths(cpuMs)}";
+        let found : string = Likeness::between(mine, theirs, tank).text();
+        println("  ${grouped(tank.count())} particles: ${times}, ${ratio} times as long");
+        println("    after ${CPU_STEPS} steps: ${found}");
+    }
+}
+
+/** The pull of the ground. */
+fn down() : Vec3d {
+    return Vec3d::make(0.0, -GRAVITY, 0.0);
+}
+
+/** Move `water` by `steps` steps, each waited for; milliseconds the shortest took. */
+fn stepOnGpu(
+    mut gpu : GpuDevice,
+    mut water : GpuWater,
+    mut clock : Clock,
+    steps : i32
+) : f64 ! GpuError {
+    let batch = new GpuBatch();
+    var best : f64 = NEVER;
+    for (i of 0..steps) {
+        let from : f64 = clock.seconds();
+        batch.reset();
+        water.step(mut batch, down());
+        GpuWater::finish(mut gpu, batch);
+        best = best.min(clock.seconds() - from);
+    }
+    return best * 1000.0;
+}
+
+/** Move `drops`, in `tank`, by `CPU_STEPS` steps; milliseconds the shortest took. */
+fn stepOnCpu(drops : Drops, tank : Tank, mut clock : Clock) : f64 {
+    let water = new CpuWater(drops, tank, Options::threads());
+    defer water.close();
+    var best : f64 = NEVER;
+    for (i of 0..CPU_STEPS) {
+        let from : f64 = clock.seconds();
+        water.step(down());
+        best = best.min(clock.seconds() - from);
+    }
+    return best * 1000.0;
+}

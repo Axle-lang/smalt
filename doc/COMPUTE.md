@@ -267,6 +267,20 @@ keep it while the GPU works. To share one, hold it as `Shared<GpuDevice>` (`shar
 
 `submit` waits when 32 batches are unfinished, holding the lock until the oldest is over.
 
+## Fast kernels
+
+`examples/fluid` is a kernel program that was measured rather than guessed at: neighbours found among
+millions of particles that move, sixty times a second and more. What made the difference there, on an
+RX 6700 XT, is likely to elsewhere:
+
+* **Memory is what a kernel waits for.** Sort so that what is read together is stored together, and keep
+  what the inner loop reads small: 8 bytes a particle there, in 16-bit floats, beside the exact 16.
+* **Read several, then work on several.** The loops take four particles at a time.
+* **Write once all is read.** Nine words written one by one between the reads, rather than together at the
+  end, made a pass take up to twice as long.
+* **No read inside a `?:`.** It becomes a branch: read first, then choose.
+* **A GPU with little to do slows down.** Time it at work, with `mark` and `times`, not after a pause.
+
 ## The same result twice
 
 On one GPU, with one driver and one SPIR-V, a kernel whose own order is fixed gives the same bits every
