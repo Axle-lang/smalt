@@ -1,0 +1,197 @@
+// waits — a wait ends with the work, or when it was told to, whoever else is waiting.
+//
+// Three claims, on a device shared by several threads. A wait notices the end of its work as
+// soon as asking over and over does. A short wait beside a thread that waits for far longer is
+// not held back by it. And threads that send and wait, over and over, all see their work end,
+// though another sends so much that the device's few fences are used again under them.
+
+use smalt::{
+    BindingHandle, BufferDesc, BufferHandle, Clock, GpuBatch, GpuDesc, GpuDevice, GpuError,
+    GpuTicket, KernelHandle
+};
+
+use crate::kit::steps::Steps;
+use crate::kit::words::{Bench, PATIENCE};
+
+/** Words the work goes over. */
+const WAIT_WORDS : i32 = 1048576;
+
+/** The most steps a batch is given to make it last. */
+const WAIT_STEPS_MOST : i32 = 65536;
+
+/** Milliseconds of work whose end is looked for, how often, and how late it may be noticed. */
+const NOTICE_WORK : i64 = 3;
+const NOTICE_TRIES : i32 = 10;
+const NOTICE_SLACK_US : i64 = 4000;
+
+/** Batches sent at once: fewer than a device keeps, so that `submit` does not wait. */
+const LONG_BATCHES : i32 = 20;
+
+/** Milliseconds of work in each. */
+const LONG_WORK : i64 = 40;
+
+/** Milliseconds asked for beside them, and how much later a busy machine may answer. */
+const SHORT_WAIT : i32 = 50;
+const SHORT_SLACK : i64 = 100;
+
+/** Submissions of each thread that sends and waits, and of the one that only sends. */
+const TURN_ROUNDS : i32 = 400;
+const TURN_SENT : i32 = 4000;
+
+/** The check. */
+pub(crate) class Waits {
+    gpu   : Shared<GpuDevice>;
+    clock : Clock;
+
+    /** What the work is made of. */
+    kernel : KernelHandle;
+    bound  : BindingHandle;
+
+    /** Claims that failed. */
+    fails : i32 = 0;
+
+    /** On a device of its own, of `desc`. */
+    constructor(desc : GpuDesc) ! GpuError {
+        self.gpu = share new GpuDevice(desc);
+        self.clock = new Clock();
+        let words : BufferHandle = self.gpu.buffer(BufferDesc { bytes: (WAIT_WORDS as i64) * 4 });
+        self.bound = self.gpu.bind([words]);
+        self.kernel = self.gpu.kernel(Steps::desc(0));
+    }
+
+    /** Run it on a device of `desc`; how many claims failed. */
+    pub(crate) static fn run(desc : GpuDesc) : i32 ! GpuError {
+        let check = new Waits(desc);
+        defer check.clock.close();
+        defer check.gpu.close();
+        check.noticesTheEnd();
+        check.endsOnTime();
+        check.takesTurns();
+        return check.fails;
+    }
+
+    /** A wait is over as soon as asking without a pause finds the work over. */
+    fn noticesTheEnd(mut self) : void ! GpuError {
+        let batch : GpuBatch = self.lasting(NOTICE_WORK);
+        var asking : i64 = self.askingFor(batch);
+        var waiting : i64 = self.waitingFor(batch);
+        for (i of 1..NOTICE_TRIES) {
+            asking = asking.min(self.askingFor(batch));
+            waiting = waiting.min(self.waitingFor(batch));
+        }
+        self.expect(
+            waiting <= asking + NOTICE_SLACK_US,
+            "work of ${asking} us is over after a wait of ${waiting} us"
+        );
+    }
+
+    /** Microseconds until `isDone` says that `batch`, sent now, is over. */
+    fn askingFor(mut self, batch : GpuBatch) : i64 ! GpuError {
+        let start : i64 = self.clock.micros();
+        let ticket : GpuTicket = self.gpu.submit(batch);
+        while (!self.gpu.isDone(ticket)) {}
+        return self.clock.micros() - start;
+    }
+
+    /** Microseconds until `wait` says that `batch`, sent now, is over. */
+    fn waitingFor(mut self, batch : GpuBatch) : i64 ! GpuError {
+        let start : i64 = self.clock.micros();
+        self.gpu.wait(self.gpu.submit(batch), PATIENCE);
+        return self.clock.micros() - start;
+    }
+
+    /** Short waits beside a thread that waits for about a second of work. */
+    fn endsOnTime(mut self) : void ! GpuError {
+        let batch : GpuBatch = self.lasting(LONG_WORK);
+        var last : GpuTicket = GpuTicket { serial: 0 };
+        for (i of 0..LONG_BATCHES) {
+            last = self.gpu.submit(batch);
+        }
+        let other = spawn waitForAll(mut self.gpu, last);
+        self.clock.delay(5);
+        self.waitShort(last, SHORT_WAIT);
+        self.waitShort(last, 0);
+        self.expect(await other, "the other wait sees the work end");
+    }
+
+    /** Wait `ms` milliseconds for `ticket`, which takes longer, and see how long that was. */
+    fn waitShort(mut self, ticket : GpuTicket, ms : i32) : void ! GpuError {
+        let start : i64 = self.clock.ticks();
+        let done : bool = self.gpu.wait(ticket, ms);
+        let took : i64 = self.clock.ticks() - start;
+        if (done) {
+            println("  the GPU was too fast for a wait of ${ms} ms to be checked");
+        }
+        self.expect(
+            took <= (ms as i64) + SHORT_SLACK,
+            "a wait of ${ms} ms beside another took ${took} ms"
+        );
+    }
+
+    /** Threads that send and wait, beside one that only sends and so uses up the fences. */
+    fn takesTurns(mut self) : void ! GpuError {
+        let a = spawn sendAndWait(mut self.gpu, self.kernel, self.bound);
+        let b = spawn sendAndWait(mut self.gpu, self.kernel, self.bound);
+        let batch : GpuBatch = smallBatch(self.kernel, self.bound);
+        for (i of 0..TURN_SENT) {
+            self.gpu.submit(batch);
+        }
+        let missed : i32 = await a + await b;
+        self.expect(missed == 0, "${missed} waits of two threads did not see their work end");
+    }
+
+    /** A batch that lasts `ms` milliseconds at least. */
+    fn lasting(mut self, ms : i64) : GpuBatch ! GpuError {
+        let batch = new GpuBatch();
+        var steps : i32 = 1;
+        var took : i64 = 0;
+        while (took < ms * 1000 && steps < WAIT_STEPS_MOST) {
+            steps *= 2;
+            batch.reset();
+            for (i of 0..steps) {
+                Steps::add(mut batch, self.kernel, self.bound, 1, 3, WAIT_WORDS);
+            }
+            took = self.waitingFor(batch);
+        }
+        return batch;
+    }
+
+    /** Count a claim that is false. */
+    fn expect(mut self, ok : bool, what : string) : void {
+        self.fails += Bench::expect(ok, what);
+    }
+}
+
+/** Wait for the work of `ticket`; whether it ended. */
+fn waitForAll(mut gpu : Shared<GpuDevice>, ticket : GpuTicket) : bool {
+    try {
+        return gpu.wait(ticket, PATIENCE);
+    } catch e : GpuError {
+        println("  the other wait: ${e.message}");
+        return false;
+    }
+}
+
+/** A batch that is over almost at once. */
+fn smallBatch(kernel : KernelHandle, bound : BindingHandle) : GpuBatch {
+    let batch = new GpuBatch();
+    Steps::add(mut batch, kernel, bound, 1, 3, 1);
+    return batch;
+}
+
+/** Send a small batch and wait for it, `TURN_ROUNDS` times; how many waits were in vain. */
+fn sendAndWait(mut gpu : Shared<GpuDevice>, kernel : KernelHandle, bound : BindingHandle) : i32 {
+    var missed : i32 = 0;
+    try {
+        let batch : GpuBatch = smallBatch(kernel, bound);
+        for (i of 0..TURN_ROUNDS) {
+            if (!gpu.wait(gpu.submit(batch), PATIENCE)) {
+                missed += 1;
+            }
+        }
+    } catch e : GpuError {
+        println("  a thread that sends and waits: ${e.message}");
+        missed += 1;
+    }
+    return missed;
+}

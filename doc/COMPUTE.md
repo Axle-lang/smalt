@@ -60,7 +60,7 @@ It can be sent again and again, and changed right after it was sent.
 
 `dispatchIndirect` is how the GPU decides. An iterative solver can be sent as one batch of hundreds of
 iterations, whose kernels zero the counts once the residual is small: what is left costs almost
-nothing, and the CPU is never asked. `examples/device_check/src/gradient.axle` does this.
+nothing, and the CPU is never asked. `examples/device_check/src/numbers/gradient.axle` does this.
 
 ## Images
 

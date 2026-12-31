@@ -1,0 +1,90 @@
+// viewer — the waves, to look at.
+
+use calx::{Mat4d, Vec3d};
+use smalt::{
+    Camera, Clock, Color, EventKind, Events, FramePacer, GpuDevice, GpuError, GpuPresenter,
+    MouseButton, Renderer, Scancode, Scene, Window
+};
+
+use crate::options::Options;
+use crate::scene::relief::Relief;
+use crate::scene::waves::Waves;
+
+/** Frames a second. */
+const FRAME_RATE : i32 = 60;
+
+/** Radians turned for each pixel the mouse is dragged. */
+const TURN_SPEED : f64 = 0.01;
+
+/** Shows the waves until asked to stop. */
+pub(crate) class Viewer {
+    /** Draw with `gfx` on `win` until the window is closed or Escape is pressed. */
+    pub(crate) static fn run(
+        mut gfx : Renderer,
+        mut win : Window,
+        mut clock : Clock,
+        mut events : Events
+    ) : void ! GpuError {
+        let gpu : GpuDevice = gfx.device();
+        let waves = new Waves(mut gpu);
+        let relief = new Relief(mut gfx, mut gpu, waves);
+        let scene = new Scene(1);
+        let camera = new Camera();
+        let pacer = new FramePacer(FRAME_RATE);
+        var time : f64 = 0.0;
+        var angle : f64 = 0.6;
+        while (!Viewer::isOver(mut events)) {
+            time += pacer.tick(mut clock);
+            if (events.isButtonDown(MouseButton::Left)) {
+                angle += (events.mouseDX() as f64) * TURN_SPEED;
+            }
+            waves.advance(mut gpu, time);
+            scene.reset();
+            scene.setClear(Color::rgb(0.04, 0.05, 0.08));
+            camera.setViewport(win.width(), win.height());
+            Viewer::lookFrom(mut scene, mut camera, angle);
+            relief.addTo(mut scene, Mat4d::rotationX(-1.5707963));
+            gfx.render(mut scene, win);
+            events.pump(mut win, mut clock);
+        }
+    }
+
+    /** Show the picture alone on `win`, with no renderer, until the window is closed. */
+    pub(crate) static fn showPicture(
+        mut win : Window,
+        mut clock : Clock,
+        mut events : Events
+    ) : void ! GpuError {
+        let screen = new GpuPresenter(win, Options::device(), true);
+        defer screen.close();
+        let gpu : GpuDevice = screen.device();
+        let waves = new Waves(mut gpu);
+        let pacer = new FramePacer(FRAME_RATE);
+        var time : f64 = 0.0;
+        while (!Viewer::isOver(mut events)) {
+            time += pacer.tick(mut clock);
+            waves.advance(mut gpu, time);
+            screen.show(waves.picture, win);
+            events.pump(mut win, mut clock);
+        }
+    }
+
+    /** Look at the middle from above, `angle` radians around it. */
+    static fn lookFrom(mut scene : Scene, mut camera : Camera, angle : f64) : void {
+        camera.moveTo(Vec3d::make(angle.sin() * 2.2, 1.5, angle.cos() * 2.2));
+        camera.lookAt(Vec3d::zero());
+        scene.setCamera(camera);
+    }
+
+    /** Take the events of the last frame; whether one of them ends the program. */
+    static fn isOver(mut events : Events) : bool {
+        while (events.hasNext()) {
+            let e = events.next();
+            if (e.kind == EventKind::Quit
+                || (e.kind == EventKind::KeyDown && e.scancode == Scancode::Escape)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

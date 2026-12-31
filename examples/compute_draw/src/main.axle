@@ -12,13 +12,13 @@
 // them back and compares them with what the CPU works out. The exit code is the number of claims
 // that failed; 0 is green. On a machine with no GPU it says so and exits 0.
 //
-// Shaders: `shaders/`, compiled into `src/shaders.axle` by `build_shaders.sh`.
+// Shaders: `shaders/`, compiled into `src/scene/shaders.axle` by `build_shaders.sh`.
 
 use smalt::{Clock, Events, GpuError, Platform, PlatformError, Renderer};
 
+use crate::check::smoke::Smoke;
 use crate::options::Options;
-use crate::smoke::Smoke;
-use crate::viewer::Viewer;
+use crate::scene::viewer::Viewer;
 
 /** The window's size. */
 const WINDOW_W : i32 = 640;

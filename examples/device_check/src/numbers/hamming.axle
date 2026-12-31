@@ -1,0 +1,120 @@
+// hamming — the nearest of thousands of 256-bit words, on the GPU and on the CPU.
+//
+// Whole numbers and a rule for ties, so the two have to agree to the last bit.
+
+use smalt::{
+    Access, BufferHandle, Cap, Clock, GpuBatch, GpuDevice, GpuError, GpuTicket, KernelDesc,
+    KernelHandle
+};
+
+use crate::kit::kernels::Kernels;
+use crate::kit::timing::Timing;
+use crate::kit::words::{Bench, Words};
+
+/** Words searched for, and searched. */
+const HAMMING_QUERIES : i32 = 2048;
+const HAMMING_TARGETS : i32 = 2048;
+
+/** 32-bit parts of a 256-bit word. */
+const HAMMING_PARTS : i64 = 8;
+
+/** The check. */
+pub(crate) class Hamming {
+    /** Run it; how many claims failed. */
+    pub(crate) static fn run(mut gpu : GpuDevice, mut clock : Clock) : i32 ! GpuError {
+        let queries = Hamming::noise(HAMMING_QUERIES, 12345);
+        defer queries.close();
+        let targets = Hamming::noise(HAMMING_TARGETS, 67890);
+        defer targets.close();
+        let started : f64 = clock.seconds();
+        let wanted = Hamming::onCpu(queries, targets);
+        defer wanted.close();
+        let cpu : f64 = clock.seconds() - started;
+        let got = new Words(wanted.bytes);
+        defer got.close();
+        Hamming::onGpu(mut gpu, queries, targets, got);
+        println("  the CPU, one thread: ${cpu * 1000.0} ms");
+        return Bench::expect(got.same(wanted), "the GPU's nearest words are the CPU's");
+    }
+
+    /** `count` words of pseudo-random bits. */
+    static fn noise(count : i32, seed : i32) : Words {
+        let words = new Words((count as i64) * HAMMING_PARTS * 4);
+        var x : i32 = seed;
+        for (i of 0..((count as i64) * HAMMING_PARTS)) {
+            x = x ^ (x << 13);
+            x = x ^ (x >>> 17);
+            x = x ^ (x << 5);
+            words.setInt(i, x);
+        }
+        return words;
+    }
+
+    /** The search on the GPU. */
+    static fn onGpu(
+        mut gpu : GpuDevice,
+        queries : Words,
+        targets : Words,
+        into : Words
+    ) : void ! GpuError {
+        let kernel : KernelHandle = gpu.kernel(KernelDesc {
+            code: Kernels::hamming(),
+            bytes: Kernels::hammingBytes(),
+            access: [Access::Read, Access::Read, Access::Write],
+            pushBytes: 8,
+        });
+        let q : BufferHandle = Bench::deviceBuffer(mut gpu, queries.bytes);
+        let t : BufferHandle = Bench::deviceBuffer(mut gpu, targets.bytes);
+        let found : BufferHandle = Bench::deviceBuffer(mut gpu, into.bytes);
+        let timed : bool = gpu.has(Cap::Timestamps);
+        let batch = new GpuBatch();
+        Timing::mark(mut batch, timed, "start");
+        batch.upload(q, 0, queries.at, queries.bytes);
+        batch.upload(t, 0, targets.at, targets.bytes);
+        Timing::mark(mut batch, timed, "upload");
+        batch.pushI32(0, HAMMING_QUERIES);
+        batch.pushI32(4, HAMMING_TARGETS);
+        batch.dispatch(kernel, gpu.bind([q, t, found]), HAMMING_QUERIES / 64, 1, 1);
+        Timing::mark(mut batch, timed, "match");
+        let ticket : GpuTicket = Bench::finish(mut gpu, batch);
+        Timing::print(mut gpu, ticket);
+        Bench::fetch(mut gpu, found, into);
+    }
+
+    /** The same search, one query at a time. */
+    static fn onCpu(queries : Words, targets : Words) : Words {
+        let found = new Words((HAMMING_QUERIES as i64) * 16);
+        for (i of 0..(HAMMING_QUERIES as i64)) {
+            var best : i32 = 257;
+            var second : i32 = 257;
+            var which : i32 = -1;
+            for (k of 0..(HAMMING_TARGETS as i64)) {
+                let d : i32 = Hamming::distance(queries, i, targets, k);
+                if (d < best) {
+                    second = best;
+                    best = d;
+                    which = k as i32;
+                } else if (d < second) {
+                    second = d;
+                }
+            }
+            found.setInt(i * 4, which);
+            found.setInt(i * 4 + 1, best);
+            found.setInt(i * 4 + 2, second);
+        }
+        return found;
+    }
+
+    /** How many bits differ between word `i` of `a` and word `k` of `b`. */
+    static fn distance(a : Words, i : i64, b : Words, k : i64) : i32 {
+        var d : i32 = 0;
+        for (w of 0..HAMMING_PARTS) {
+            var x : i32 = a.int(i * HAMMING_PARTS + w) ^ b.int(k * HAMMING_PARTS + w);
+            x = x - ((x >>> 1) & 0x55555555);
+            x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+            x = (x + (x >>> 4)) & 0x0F0F0F0F;
+            d += ((x >>> 24) + (x >>> 16) + (x >>> 8) + x) & 0xFF;
+        }
+        return d;
+    }
+}

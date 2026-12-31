@@ -1,0 +1,180 @@
+// draw_refusals — mistakes in drawing, each refused before the GPU sees it.
+
+use smalt::{
+    Access, Blend, Bound, BufferHandle, BufferSpan, DrawArea, DrawDesc, GpuBatch, GpuDevice,
+    GpuError, GpuFault, ImageColor, ImageDesc, ImageFormat, ImageHandle, ImagePart, Load,
+    RasterDesc, RasterHandle, SamplerHandle, SamplingDesc, ShaderCode, TargetDesc
+};
+
+use crate::draws::draw_kit::{DrawKit, SIDE};
+use crate::kit::kernels::Kernels;
+use crate::kit::words::Bench;
+use crate::work::refusals::Refusals;
+
+/** Mistakes in drawing. */
+pub(crate) class DrawRefusals {
+    image  : ImageHandle;
+    raster : RasterHandle;
+
+    /** With a target, and a raster that fits it. */
+    constructor(mut gpu : GpuDevice) ! GpuError {
+        self.image = DrawKit::target(mut gpu, ImageFormat::Rgba8);
+        self.raster = gpu.raster(DrawKit::painter(ImageFormat::Rgba8));
+    }
+
+    /** Make them all; how many went through. */
+    pub(crate) static fn run(mut gpu : GpuDevice) : i32 ! GpuError {
+        let checks = new DrawRefusals(mut gpu);
+        var fails : i32 = DrawRefusals::shaders(mut gpu) + DrawRefusals::outputs(mut gpu);
+        fails += checks.order(mut gpu);
+        fails += checks.targets(mut gpu);
+        fails += checks.draws(mut gpu);
+        fails += checks.loops(mut gpu);
+        gpu.releaseImage(checks.image);
+        gpu.releaseRaster(checks.raster);
+        return fails;
+    }
+
+    /** `desc` has to be refused. */
+    static fn refused(mut gpu : GpuDevice, desc : RasterDesc, what : string) : i32 {
+        try {
+            gpu.raster(desc);
+        } catch e : GpuError {
+            return Bench::expect(e.kind == GpuFault::Invalid, "${what}: refused as invalid");
+        }
+        return Bench::expect(false, "${what}: refused");
+    }
+
+    /** Shaders that do not draw, or do more than that. */
+    static fn shaders(mut gpu : GpuDevice) : i32 {
+        let plain : RasterDesc = DrawKit::painter(ImageFormat::Rgba8);
+        let swapped : RasterDesc = RasterDesc { fragment: DrawKit::cover(), ..plain };
+        let writer : RasterDesc = RasterDesc { access: [Access::ReadWrite], ..plain };
+        let loader : RasterDesc = RasterDesc { access: [Access::ImageRead], ..plain };
+        let blind : RasterDesc = RasterDesc {
+            fragment: ShaderCode { code: [0], bytes: 0 },
+            ..plain
+        };
+        return DrawRefusals::refused(mut gpu, swapped, "a vertex shader for the fragments")
+            + DrawRefusals::refused(mut gpu, writer, "a shader that draws and writes a buffer")
+            + DrawRefusals::refused(mut gpu, loader, "an image without a sampler in a draw")
+            + DrawRefusals::refused(mut gpu, blind, "colours without a fragment shader");
+    }
+
+    /** Targets no GPU draws into. */
+    static fn outputs(mut gpu : GpuDevice) : i32 {
+        let plain : RasterDesc = DrawKit::painter(ImageFormat::Rgba8);
+        let nothing : RasterDesc = RasterDesc { colors: new ImageFormat[0], ..plain };
+        let mixed : RasterDesc = RasterDesc {
+            colors: [ImageFormat::Rgba8Uint],
+            blend: Blend::Over,
+            ..plain
+        };
+        let odd : RasterDesc = RasterDesc { samples: 3, ..plain };
+        return DrawRefusals::refused(mut gpu, nothing, "nothing to draw")
+            + DrawRefusals::refused(mut gpu, mixed, "whole numbers blended")
+            + DrawRefusals::refused(mut gpu, odd, "three samples a texel");
+    }
+
+    /** A draw that is right. */
+    fn good(self) : DrawDesc {
+        return DrawKit::triangle(self.raster);
+    }
+
+    /** `draw`, right in all but what is claimed, into the target. */
+    fn refusedDraw(self, mut gpu : GpuDevice, draw : DrawDesc, what : string) : i32 {
+        let batch = new GpuBatch();
+        batch.pushF32(16, 0.0);
+        batch.beginTarget(DrawKit::black(self.image));
+        batch.draw(draw);
+        batch.endTarget();
+        return Refusals::refused(mut gpu, batch, what);
+    }
+
+    /** `target`, with nothing drawn into it. */
+    fn refusedTarget(self, mut gpu : GpuDevice, target : TargetDesc, what : string) : i32 {
+        let batch = new GpuBatch();
+        batch.beginTarget(target);
+        batch.endTarget();
+        return Refusals::refused(mut gpu, batch, what);
+    }
+
+    /** Commands where they cannot be. */
+    fn order(self, mut gpu : GpuDevice) : i32 {
+        let batch = new GpuBatch();
+        batch.pushF32(16, 0.0);
+        batch.draw(self.good());
+        var fails : i32 = Refusals::refused(mut gpu, batch, "a draw into nothing");
+        batch.reset();
+        batch.beginTarget(DrawKit::black(self.image));
+        fails += Refusals::refused(mut gpu, batch, "a target without an end");
+        batch.clearImage(self.image, ImageColor { r: 1.0 });
+        batch.endTarget();
+        fails += Refusals::refused(mut gpu, batch, "a clear between draws");
+        batch.reset();
+        batch.beginTarget(DrawKit::black(self.image));
+        batch.beginTarget(DrawKit::black(self.image));
+        batch.endTarget();
+        return fails + Refusals::refused(mut gpu, batch, "a target inside another");
+    }
+
+    /** Images that cannot be drawn into, or not together. */
+    fn targets(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let desc : ImageDesc = DrawKit::desc(ImageFormat::Rgba8);
+        let plain : ImageHandle = gpu.image(ImageDesc { target: false, ..desc });
+        let small : ImageHandle = gpu.image(ImageDesc { width: SIDE / 2, ..desc });
+        let nothing : TargetDesc = DrawKit::black(ImageHandle::none());
+        var uneven : TargetDesc = DrawKit::black(self.image);
+        uneven.second = DrawKit::color(small, Load::Clear);
+        var twice : TargetDesc = DrawKit::black(self.image);
+        twice.second = twice.color;
+        var deep : TargetDesc = DrawKit::black(self.image);
+        deep.depth.part = ImagePart::first(small);
+        var fails : i32 = self.refusedTarget(mut gpu, nothing, "a target of nothing");
+        fails += self.refusedTarget(mut gpu, DrawKit::black(plain), "an image that is no target");
+        fails += self.refusedTarget(mut gpu, uneven, "images of two sizes");
+        fails += self.refusedTarget(mut gpu, twice, "the same image twice");
+        fails += self.refusedTarget(mut gpu, deep, "a colour for the depth");
+        gpu.releaseImage(plain);
+        gpu.releaseImage(small);
+        return fails + self.refusedTarget(mut gpu, DrawKit::black(small), "a released image");
+    }
+
+    /** Draws that do not fit. */
+    fn draws(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let other : RasterHandle = gpu.raster(DrawKit::painter(ImageFormat::Rgba16Float));
+        let few : BufferHandle = Bench::deviceBuffer(mut gpu, 8);
+        let span : BufferSpan = BufferSpan::whole(few);
+        let past : DrawArea = DrawArea { x: 8, y: 0, width: SIDE, height: 1 };
+        let foreign : DrawDesc = DrawKit::triangle(other);
+        let indexed : DrawDesc = DrawDesc { indices: span, ..self.good() };
+        let counted : DrawDesc = DrawDesc { counts: span, ..self.good() };
+        let outside : DrawDesc = DrawDesc { area: past, ..self.good() };
+        var fails : i32 = self.refusedDraw(mut gpu, foreign, "a raster for another format");
+        fails += self.refusedDraw(mut gpu, indexed, "more indices than there are");
+        fails += self.refusedDraw(mut gpu, counted, "counts past the end of their buffer");
+        fails += self.refusedDraw(mut gpu, outside, "an area past the edge");
+        gpu.releaseRaster(other);
+        gpu.releaseBuffer(few);
+        return fails + self.refusedDraw(mut gpu, foreign, "a released raster");
+    }
+
+    /** A shader that reads the image it draws into. */
+    fn loops(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let sampler : SamplerHandle = gpu.sampler(SamplingDesc { nearest: true });
+        let reader : RasterHandle = gpu.raster(RasterDesc {
+            fragment: ShaderCode { code: Kernels::shadow(), bytes: Kernels::shadowBytes() },
+            access: [Access::Sampled],
+            ..DrawKit::painter(ImageFormat::Rgba8)
+        });
+        let bound = gpu.bindAll([Bound::sampled(self.image, sampler)]);
+        let bare : DrawDesc = DrawKit::triangle(reader);
+        let looped : DrawDesc = DrawDesc { bindings: bound, ..bare };
+        var fails : i32 = self.refusedDraw(mut gpu, looped, "an image read while it is drawn into");
+        fails += self.refusedDraw(mut gpu, bare, "a shader given nothing");
+        gpu.releaseBindings(bound);
+        gpu.releaseSampler(sampler);
+        gpu.releaseRaster(reader);
+        return fails;
+    }
+}

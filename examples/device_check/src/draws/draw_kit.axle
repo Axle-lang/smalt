@@ -1,0 +1,175 @@
+// draw_kit — targets, shaders and readings that the drawing checks share.
+
+use smalt::{
+    Access, BufferDesc, BufferHandle, BufferMemory, ColorTarget, DrawArea, DrawDesc, GpuBatch,
+    GpuDevice, GpuError, ImageColor, ImageDesc, ImageFormat, ImageHandle, ImagePart, Load,
+    RasterDesc, RasterHandle, ShaderCode, TargetDesc
+};
+
+use crate::kit::kernels::Kernels;
+use crate::kit::words::{Bench, Words};
+
+/** The side of every target, in texels. */
+pub(crate) const SIDE : i32 = 32;
+
+/** Colours as `Rgba8` texels, red in the lowest byte. */
+pub(crate) const BLACK : i32 = -16777216;
+pub(crate) const WHITE : i32 = -1;
+pub(crate) const RED : i32 = -16776961;
+pub(crate) const GREEN : i32 = -16711936;
+
+/** One triangle over a whole area: the plainest draw there is. */
+pub(crate) struct Stroke {
+    pub color : ImageColor = ImageColor { a: 1.0 };
+    pub depth : f64 = 0.0;
+
+    /** Where in the target; left out, all of it. */
+    pub area : DrawArea = DrawArea { x: 0 };
+
+    /** A red one, everywhere. */
+    pub(crate) static fn red() : Stroke {
+        return Stroke { color: ImageColor { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } };
+    }
+
+    /** A green one, everywhere. */
+    pub(crate) static fn green() : Stroke {
+        return Stroke { color: ImageColor { r: 0.0, g: 1.0, b: 0.0, a: 1.0 } };
+    }
+}
+
+/** What the drawing checks share. */
+pub(crate) class DrawKit {
+    /** A square target of `format`. */
+    pub(crate) static fn target(
+        mut gpu : GpuDevice,
+        format : ImageFormat
+    ) : ImageHandle ! GpuError {
+        return gpu.image(DrawKit::desc(format));
+    }
+
+    /** What `target` makes. */
+    pub(crate) static fn desc(format : ImageFormat) : ImageDesc {
+        return ImageDesc { format: format, width: SIDE, height: SIDE, target: true };
+    }
+
+    /** `image` as the first colour of a target, starting as `load` says, from black. */
+    pub(crate) static fn color(image : ImageHandle, load : Load) : ColorTarget {
+        return ColorTarget {
+            part: ImagePart::first(image),
+            load: load,
+            clear: ImageColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 },
+        };
+    }
+
+    /** `image` alone, cleared to black. */
+    pub(crate) static fn black(image : ImageHandle) : TargetDesc {
+        return TargetDesc { color: DrawKit::color(image, Load::Clear) };
+    }
+
+    /** The shader that covers a target with a triangle. */
+    pub(crate) static fn cover() : ShaderCode {
+        return ShaderCode { code: Kernels::cover(), bytes: Kernels::coverBytes() };
+    }
+
+    /** The shader that gives every texel the colour that was pushed. */
+    pub(crate) static fn flat() : ShaderCode {
+        return ShaderCode { code: Kernels::flat(), bytes: Kernels::flatBytes() };
+    }
+
+    /** Covers a target of `format` with the colour that was pushed. */
+    pub(crate) static fn painter(format : ImageFormat) : RasterDesc {
+        return RasterDesc {
+            vertex: DrawKit::cover(),
+            fragment: DrawKit::flat(),
+            access: new Access[0],
+            pushBytes: 20,
+            colors: [format],
+        };
+    }
+
+    /** The three vertices of `cover.vert`. */
+    pub(crate) static fn triangle(raster : RasterHandle) : DrawDesc {
+        return DrawDesc { raster: raster, count: 3 };
+    }
+
+    /** Add `stroke`, drawn with `raster`: a `painter`, or one that is pushed the same. */
+    pub(crate) static fn paint(
+        mut batch : GpuBatch,
+        raster : RasterHandle,
+        stroke : Stroke
+    ) : void {
+        batch.pushF32(0, stroke.color.r);
+        batch.pushF32(4, stroke.color.g);
+        batch.pushF32(8, stroke.color.b);
+        batch.pushF32(12, stroke.color.a);
+        batch.pushF32(16, stroke.depth);
+        batch.draw(DrawDesc { area: stroke.area, ..DrawKit::triangle(raster) });
+    }
+
+    /** Add `target` with `stroke` in it and nothing else. */
+    pub(crate) static fn paintAlone(
+        mut batch : GpuBatch,
+        target : TargetDesc,
+        raster : RasterHandle,
+        stroke : Stroke
+    ) : void {
+        batch.beginTarget(target);
+        DrawKit::paint(mut batch, raster, stroke);
+        batch.endTarget();
+    }
+
+    /** The texels of a black target once `strokes` are drawn over it, with a raster of `desc`. */
+    pub(crate) static fn picture(
+        mut gpu : GpuDevice,
+        desc : RasterDesc,
+        strokes : Stroke[]
+    ) : Words ! GpuError {
+        let image : ImageHandle = DrawKit::target(mut gpu, ImageFormat::Rgba8);
+        let raster : RasterHandle = gpu.raster(desc);
+        let batch = new GpuBatch();
+        batch.beginTarget(DrawKit::black(image));
+        for (i of 0..strokes.length) {
+            DrawKit::paint(mut batch, raster, strokes[i]);
+        }
+        batch.endTarget();
+        let found = DrawKit::read(mut gpu, mut batch, image, 4);
+        gpu.releaseImage(image);
+        gpu.releaseRaster(raster);
+        return found;
+    }
+
+    /** Send `batch`, wait, and read the texels of `image`, of `bytes` bytes each. */
+    pub(crate) static fn read(
+        mut gpu : GpuDevice,
+        mut batch : GpuBatch,
+        image : ImageHandle,
+        bytes : i32
+    ) : Words ! GpuError {
+        let found = new Words((SIDE * SIDE * bytes) as i64);
+        let back : BufferHandle = gpu.buffer(BufferDesc {
+            bytes: found.bytes,
+            memory: BufferMemory::Readback,
+        });
+        batch.copyFromImage(ImagePart::first(image), back, 0);
+        Bench::finish(mut gpu, batch);
+        gpu.read(back, 0, found.at, found.bytes);
+        gpu.releaseBuffer(back);
+        return found;
+    }
+
+    /** The 32-bit texel at `x`, `y`. */
+    pub(crate) static fn texel(found : Words, x : i32, y : i32) : i32 {
+        return found.int((y * SIDE + x) as i64);
+    }
+
+    /** How many texels are `wanted`. */
+    pub(crate) static fn count(found : Words, wanted : i32) : i32 {
+        var n : i32 = 0;
+        for (i of 0..(found.bytes / 4)) {
+            if (found.int(i) == wanted) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+}
