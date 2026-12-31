@@ -1,0 +1,83 @@
+// picture_smoke — images shown with no renderer, read back and compared.
+
+use smalt::{
+    Clock, Events, GpuBatch, GpuDevice, GpuError, GpuPresenter, ImageColor, ImageDesc, ImageFormat,
+    ImageHandle, PlatformError, Window
+};
+
+use crate::check::pixels::{Pixels, Shown};
+use crate::check::smoke::{FRAMES, STEP};
+use crate::options::Options;
+use crate::scene::waves::Waves;
+
+/** The checks of what a presenter shows. */
+pub(crate) class PictureSmoke {
+    /** Run them all on `win`, which nothing draws in any more; how many claims failed. */
+    pub(crate) static fn run(
+        mut win : Window,
+        mut clock : Clock,
+        mut events : Events
+    ) : i32 ! PlatformError, GpuError {
+        let screen = new GpuPresenter(win, Options::device(), true);
+        defer screen.close();
+        events.pump(mut win, mut clock);
+        return PictureSmoke::showsLatest(mut screen, win)
+            + PictureSmoke::showsEncoded(mut screen, win)
+            + PictureSmoke::refusesNumbers(mut screen, win);
+    }
+
+    /** The picture fills the window, as the kernel sent right before made it; 1 when not. */
+    static fn showsLatest(mut screen : GpuPresenter, win : Window) : i32 ! GpuError {
+        let gpu : GpuDevice = screen.device();
+        let waves = new Waves(mut gpu);
+        for (i of 0..FRAMES) {
+            waves.advance(mut gpu, (i as f64) * STEP);
+            screen.show(waves.picture, win);
+        }
+        let time : f64 = (FRAMES as f64) * STEP;
+        waves.advance(mut gpu, time);
+        screen.captureNext();
+        screen.show(waves.picture, win);
+        // Nothing waits for this second frame: the picture has to outlive its own release.
+        screen.show(waves.picture, win);
+        gpu.releaseImage(waves.picture);
+        return Pixels::expect(
+            screen.captured(),
+            Shown::Picture,
+            time,
+            "a picture fills the window"
+        );
+    }
+
+    /** An image in sRGB looks as it was meant to, after one that is not; 1 when not. */
+    static fn showsEncoded(mut screen : GpuPresenter, win : Window) : i32 ! GpuError {
+        let gpu : GpuDevice = screen.device();
+        let light : ImageHandle = PictureSmoke::image(mut gpu, ImageFormat::Rgba8Srgb);
+        let batch = new GpuBatch();
+        batch.clearImage(light, ImageColor { r: 0.5, g: 0.5, b: 0.5 });
+        gpu.submit(batch);
+        screen.captureNext();
+        screen.show(light, win);
+        let claim : string = "an image in sRGB is shown in sRGB";
+        return Pixels::expect(screen.captured(), Shown::HalfLight, 0.0, claim);
+    }
+
+    /** An image of whole numbers is refused; 1 when not. */
+    static fn refusesNumbers(mut screen : GpuPresenter, win : Window) : i32 ! GpuError {
+        let gpu : GpuDevice = screen.device();
+        let numbers : ImageHandle = PictureSmoke::image(mut gpu, ImageFormat::R32Uint);
+        try {
+            screen.show(numbers, win);
+        } catch e : GpuError {
+            println("ok   an image of whole numbers is not shown");
+            return 0;
+        }
+        println("FAIL an image of whole numbers was shown");
+        return 1;
+    }
+
+    /** A small image of `format`. */
+    static fn image(mut gpu : GpuDevice, format : ImageFormat) : ImageHandle ! GpuError {
+        return gpu.image(ImageDesc { format: format, width: 4, height: 4 });
+    }
+}

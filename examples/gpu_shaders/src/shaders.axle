@@ -5,7 +5,7 @@
 
 /** gpu_shaders' compiled stages. */
 pub(crate) class Shaders {
-    /** The texture behind everything — `shaders/background.frag`, 532 words. */
+    /** The texture behind everything — `shaders/screen/background.frag`, 532 words. */
     pub(crate) static fn background() : i32[] {
         return [
             119734787, 65536, 524299, 44, 0, 131089, 1, 393227,
@@ -83,7 +83,7 @@ pub(crate) class Shaders {
         return 2128;
     }
 
-    /** The mesh shader's vertex stage — `shaders/tint.vert`, 866 words. */
+    /** The mesh shader's vertex stage — `shaders/mesh/tint.vert`, 866 words. */
     pub(crate) static fn tintVert() : i32[] {
         return [
             119734787, 65536, 524299, 95, 0, 131089, 1, 393227,
@@ -203,7 +203,7 @@ pub(crate) class Shaders {
         return 3464;
     }
 
-    /** The mesh shader's fragment stage — `shaders/tint.frag`, 124 words. */
+    /** The mesh shader's fragment stage — `shaders/mesh/tint.frag`, 124 words. */
     pub(crate) static fn tintFrag() : i32[] {
         return [
             119734787, 65536, 524299, 19, 0, 131089, 1, 393227,
@@ -230,7 +230,7 @@ pub(crate) class Shaders {
         return 496;
     }
 
-    /** A pass that inverts the frame before it — `shaders/invert.frag`, 590 words. */
+    /** A pass that inverts the frame before it — `shaders/screen/invert.frag`, 590 words. */
     pub(crate) static fn invert() : i32[] {
         return [
             119734787, 65536, 524299, 48, 0, 131089, 1, 393227,
@@ -315,7 +315,7 @@ pub(crate) class Shaders {
         return 2360;
     }
 
-    /** The last pass, choosing by depth — `shaders/choose.frag`, 701 words. */
+    /** The last pass, choosing by depth — `shaders/screen/choose.frag`, 701 words. */
     pub(crate) static fn choose() : i32[] {
         return [
             119734787, 65536, 524299, 69, 0, 131089, 1, 393227,

@@ -1,0 +1,80 @@
+// threads — several threads and one device.
+//
+// Each has a buffer, a kernel's bindings and a batch of its own, and sends it again and again;
+// only the device is shared. A lost or a mixed up submission shows in the numbers. It is a
+// device of its own, opened beside the first one.
+
+use smalt::{
+    BindingHandle, BufferDesc, BufferHandle, BufferMemory, GpuBatch, GpuDesc, GpuDevice, GpuError,
+    GpuTicket, KernelHandle
+};
+
+use crate::kit::steps::Steps;
+use crate::kit::words::{Bench, PATIENCE, Words};
+
+/** Submissions of each thread. */
+const THREAD_ROUNDS : i32 = 200;
+
+/** Words of each thread. */
+const THREAD_COUNT : i32 = 1024;
+
+/** The check. */
+pub(crate) class Threads {
+    /** Run it on the device of `desc`; how many claims failed. */
+    pub(crate) static fn run(desc : GpuDesc) : i32 ! GpuError {
+        let gpu : Shared<GpuDevice> = share new GpuDevice(desc);
+        defer gpu.close();
+        let a = spawn threadWork(mut gpu, 1);
+        let b = spawn threadWork(mut gpu, 2);
+        let c = spawn threadWork(mut gpu, 3);
+        let d = spawn threadWork(mut gpu, 4);
+        let wrong : i32 = await a + await b + await c + await d;
+        return Bench::expect(wrong == 0, "four threads on one device: ${wrong} words are wrong");
+    }
+}
+
+/** One thread's work: how many words are not what they should be, or -1 for an error. */
+fn threadWork(mut gpu : Shared<GpuDevice>, add : i32) : i32 {
+    try {
+        return threadRounds(mut gpu, add);
+    } catch e : GpuError {
+        println("  thread ${add}: ${e.message}");
+        return -1000000;
+    }
+}
+
+/** Add `add` to a buffer of zeros `THREAD_ROUNDS` times, and count the wrong words. */
+fn threadRounds(mut gpu : Shared<GpuDevice>, add : i32) : i32 ! GpuError {
+    let kernel : KernelHandle = gpu.kernel(Steps::desc(0));
+    let bytes : i64 = (THREAD_COUNT as i64) * 4;
+    let values : BufferHandle = gpu.buffer(BufferDesc {
+        bytes: bytes,
+        memory: BufferMemory::Readback,
+    });
+    let bound : BindingHandle = gpu.bind([values]);
+    let batch = new GpuBatch();
+    batch.fill(values, 0, bytes, 0);
+    gpu.submit(batch);
+    batch.reset();
+    Steps::add(mut batch, kernel, bound, 1, add, THREAD_COUNT);
+    var last : GpuTicket = GpuTicket { serial: 0 };
+    for (i of 0..THREAD_ROUNDS) {
+        last = gpu.submit(batch);
+    }
+    gpu.wait(last, PATIENCE);
+    return threadWrong(mut gpu, values, add * THREAD_ROUNDS);
+}
+
+/** How many words of `values` are not `wanted`. */
+fn threadWrong(mut gpu : Shared<GpuDevice>, values : BufferHandle, wanted : i32) : i32 ! GpuError {
+    let words = new Words((THREAD_COUNT as i64) * 4);
+    defer words.close();
+    gpu.read(values, 0, words.at, words.bytes);
+    var wrong : i32 = 0;
+    for (i of 0..THREAD_COUNT) {
+        if (words.int(i as i64) != wanted) {
+            wrong += 1;
+        }
+    }
+    return wrong;
+}

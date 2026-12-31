@@ -35,8 +35,8 @@ use smalt::{
     Bmp, RawVertex
 };
 
-use crate::crowd_check::checkCrowd;
-use crate::hud_check::checkHud;
+use crate::check::crowd_check::checkCrowd;
+use crate::check::hud_check::checkHud;
 use crate::shaders::Shaders;
 
 /** The window's size. */

@@ -22,28 +22,28 @@
 // The exit code is the number of claims that failed; 0 is green. On a machine with no GPU it
 // says so and exits 0, unless a certain GPU or a software Vulkan was asked for.
 //
-// Kernels: `shaders/`, compiled into `src/kernels.axle` by `build_shaders.sh`.
+// Kernels: `shaders/`, compiled into `src/kit/kernels.axle` by `build_shaders.sh`.
 
 use smalt::{Cap, CapSet, Clock, GpuDevice, GpuError, GpuFault, GpuInfo};
 
-use crate::basics::Basics;
-use crate::draw_refusals::DrawRefusals;
-use crate::draws::Draws;
-use crate::gradient::Gradient;
-use crate::grids::Grids;
-use crate::hamming::Hamming;
-use crate::image_kernels::ImageKernels;
-use crate::image_refusals::ImageRefusals;
-use crate::images::Images;
-use crate::lifetimes::Lifetimes;
-use crate::narrow::Narrow;
+use crate::draws::draw_refusals::DrawRefusals;
+use crate::draws::draws::Draws;
+use crate::draws::grids::Grids;
+use crate::draws::scenes::Scenes;
+use crate::images::image_kernels::ImageKernels;
+use crate::images::image_refusals::ImageRefusals;
+use crate::images::images::Images;
+use crate::numbers::gradient::Gradient;
+use crate::numbers::hamming::Hamming;
+use crate::numbers::narrow::Narrow;
 use crate::options::Options;
-use crate::pipeline_file::PipelineFile;
-use crate::refusals::Refusals;
-use crate::scenes::Scenes;
-use crate::shuffle::Shuffle;
-use crate::threads::Threads;
-use crate::waits::Waits;
+use crate::time::lifetimes::Lifetimes;
+use crate::time::threads::Threads;
+use crate::time::waits::Waits;
+use crate::work::basics::Basics;
+use crate::work::pipeline_file::PipelineFile;
+use crate::work::refusals::Refusals;
+use crate::work::shuffle::Shuffle;
 
 /** The exit code: how many claims failed. */
 fn main() : i32 {

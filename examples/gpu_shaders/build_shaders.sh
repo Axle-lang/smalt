@@ -11,8 +11,8 @@ cd "$here"
 "$python" ../../tools/spirv_tables.py --glslang "$glslang" --include shaders -I ../../shaders \
     --out src/shaders.axle --class Shaders --visibility "pub(crate)" \
     --header shaders/spirv_header.txt --doc "gpu_shaders' compiled stages." \
-    "background.frag:background:The texture behind everything" \
-    "tint.vert:tintVert:The mesh shader's vertex stage" \
-    "tint.frag:tintFrag:The mesh shader's fragment stage" \
-    "invert.frag:invert:A pass that inverts the frame before it" \
-    "choose.frag:choose:The last pass, choosing by depth"
+    "screen/background.frag:background:The texture behind everything" \
+    "mesh/tint.vert:tintVert:The mesh shader's vertex stage" \
+    "mesh/tint.frag:tintFrag:The mesh shader's fragment stage" \
+    "screen/invert.frag:invert:A pass that inverts the frame before it" \
+    "screen/choose.frag:choose:The last pass, choosing by depth"

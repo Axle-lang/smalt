@@ -15,9 +15,9 @@ use std::sys::process::{argc, argAt};
 
 use smalt::{Platform, PlatformError, Window, Renderer, RendererDesc, Backend};
 
-use crate::bench::benchmarks;
-use crate::render_checks::renderChecks;
-use crate::unit::unitChecks;
+use crate::check::bench::benchmarks;
+use crate::check::render_checks::renderChecks;
+use crate::check::unit::unitChecks;
 
 /** Whether `flag` is on the command line. */
 fn hasFlag(flag : string) : bool {

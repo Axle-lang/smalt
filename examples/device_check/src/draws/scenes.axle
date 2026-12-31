@@ -1,0 +1,138 @@
+// scenes — draws into several images, and draws that read what was drawn before.
+
+use smalt::{
+    Access, Bound, Compare, DepthTarget, DepthTest, DrawArea, DrawDesc, GpuBatch, GpuDevice,
+    GpuError, ImageColor, ImageFormat, ImageHandle, ImagePart, Load, RasterDesc, RasterHandle,
+    SamplerHandle, SamplingDesc, ShaderCode, TargetDesc
+};
+
+use crate::draws::draw_kit::{BLACK, DrawKit, SIDE, Stroke, WHITE};
+use crate::kit::kernels::Kernels;
+use crate::kit::words::{Bench, Words};
+
+/** How many columns of the shadow map something stands in front of. */
+const SHADED : i32 = 12;
+
+/** Draws that go to, or come from, more than one image. */
+pub(crate) class Scenes {
+    /** Run them all; how many claims failed. */
+    pub(crate) static fn run(mut gpu : GpuDevice) : i32 ! GpuError {
+        return Scenes::pairs(mut gpu) + Scenes::shadows(mut gpu);
+    }
+
+    /** Two images drawn at once, one of them of whole numbers; the last row is only cleared. */
+    static fn pairs(mut gpu : GpuDevice) : i32 ! GpuError {
+        let color : ImageHandle = DrawKit::target(mut gpu, ImageFormat::Rgba8);
+        let place : ImageHandle = DrawKit::target(mut gpu, ImageFormat::Rgba32Uint);
+        let raster : RasterHandle = gpu.raster(Scenes::pairRaster());
+        let rows : DrawArea = DrawArea { x: 0, y: 0, width: SIDE, height: SIDE - 1 };
+        let target : TargetDesc = Scenes::pairTarget(color, place);
+        let batch = new GpuBatch();
+        DrawKit::paintAlone(mut batch, target, raster, Stroke { area: rows });
+        let colors = DrawKit::read(mut gpu, mut batch, color, 4);
+        defer colors.close();
+        batch.reset();
+        let places = DrawKit::read(mut gpu, mut batch, place, 16);
+        defer places.close();
+        gpu.releaseImage(color);
+        gpu.releaseImage(place);
+        gpu.releaseRaster(raster);
+        let last : i32 = places.int(places.bytes / 4 - 1);
+        return Bench::expect(Scenes::isPair(colors, places), "two images are drawn at once")
+            + Bench::expect(last == 9, "whole numbers are cleared to whole numbers");
+    }
+
+    /** Gives a colour to one image and whole numbers to another. */
+    static fn pairRaster() : RasterDesc {
+        return RasterDesc {
+            fragment: ShaderCode { code: Kernels::pair(), bytes: Kernels::pairBytes() },
+            colors: [ImageFormat::Rgba8, ImageFormat::Rgba32Uint],
+            ..DrawKit::painter(ImageFormat::Rgba8)
+        };
+    }
+
+    /** `color` from black, and `place` from nines. */
+    static fn pairTarget(color : ImageHandle, place : ImageHandle) : TargetDesc {
+        var target : TargetDesc = DrawKit::black(color);
+        target.second = DrawKit::color(place, Load::Clear);
+        target.second.clear = ImageColor { r: 9.0, g: 9.0, b: 9.0, a: 9.0 };
+        return target;
+    }
+
+    /** Whether each texel that was drawn says where it is, in both images. */
+    static fn isPair(colors : Words, places : Words) : bool {
+        for (i of 0..(SIDE * (SIDE - 1))) {
+            let x : i32 = i % SIDE;
+            let y : i32 = i / SIDE;
+            let at : i64 = (i * 4) as i64;
+            let placed : bool = places.int(at) == x && places.int(at + 1) == y
+                && places.int(at + 2) == x * y;
+            if (!placed || DrawKit::texel(colors, x, y) != (BLACK | (y << 8) | x)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Depth drawn alone, then compared with by the shader of the next target. */
+    static fn shadows(mut gpu : GpuDevice) : i32 ! GpuError {
+        let map : ImageHandle = DrawKit::target(mut gpu, ImageFormat::Depth32);
+        let image : ImageHandle = DrawKit::target(mut gpu, ImageFormat::Rgba8);
+        let caster : RasterHandle = gpu.raster(Scenes::casterRaster());
+        let receiver : RasterHandle = gpu.raster(Scenes::receiverRaster());
+        let sampler : SamplerHandle = gpu.sampler(Scenes::shadowSampling());
+        let batch = new GpuBatch();
+        Scenes::cast(mut batch, map, caster);
+        batch.beginTarget(DrawKit::black(image));
+        batch.draw(DrawDesc {
+            bindings: gpu.bindAll([Bound::sampled(map, sampler)]),
+            ..DrawKit::triangle(receiver)
+        });
+        batch.endTarget();
+        let found = DrawKit::read(mut gpu, mut batch, image, 4);
+        defer found.close();
+        gpu.releaseImage(map);
+        gpu.releaseImage(image);
+        gpu.releaseSampler(sampler);
+        gpu.releaseRaster(caster);
+        gpu.releaseRaster(receiver);
+        let dark : i32 = DrawKit::count(found, BLACK);
+        let lit : i32 = DrawKit::count(found, WHITE);
+        return Bench::expect(
+            dark == SHADED * SIDE && lit == (SIDE - SHADED) * SIDE,
+            "what is behind the shadow map's depth is dark"
+        );
+    }
+
+    /** Add a wall at depth 0.25 in front of the first columns of `map`. */
+    static fn cast(mut batch : GpuBatch, map : ImageHandle, caster : RasterHandle) : void {
+        let target : TargetDesc = TargetDesc { depth: DepthTarget { part: ImagePart::first(map) } };
+        let columns : DrawArea = DrawArea { x: 0, y: 0, width: SHADED, height: SIDE };
+        DrawKit::paintAlone(mut batch, target, caster, Stroke { depth: 0.25, area: columns });
+    }
+
+    /** Draws depth and nothing else. */
+    static fn casterRaster() : RasterDesc {
+        return RasterDesc {
+            vertex: DrawKit::cover(),
+            access: new Access[0],
+            pushBytes: 20,
+            colors: new ImageFormat[0],
+            depth: DepthTest { on: true },
+        };
+    }
+
+    /** Compares depth 0.5 with a shadow map. */
+    static fn receiverRaster() : RasterDesc {
+        return RasterDesc {
+            fragment: ShaderCode { code: Kernels::shadow(), bytes: Kernels::shadowBytes() },
+            access: [Access::Sampled],
+            ..DrawKit::painter(ImageFormat::Rgba8)
+        };
+    }
+
+    /** Answers whether a depth is in front of the map's. */
+    static fn shadowSampling() : SamplingDesc {
+        return SamplingDesc { nearest: true, shadow: true, compare: Compare::LessEqual };
+    }
+}

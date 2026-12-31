@@ -1,0 +1,220 @@
+// basics — uploads, copies, fills, dispatches: the order of everything, checked with whole
+// numbers.
+
+use smalt::{
+    Access, BarrierMode, BindingHandle, BufferDesc, BufferHandle, BufferMemory, GpuBatch, GpuDevice,
+    GpuError, GpuTicket, KernelDesc, KernelHandle
+};
+
+use crate::kit::kernels::Kernels;
+use crate::kit::steps::Steps;
+use crate::kit::words::{Bench, PATIENCE, Words};
+
+/** Words in play. */
+const BASIC_COUNT : i32 = 10000;
+
+/** What the kernel's specialization constant is set to. */
+const BASIC_BIAS : i32 = 3;
+
+/** The checks. */
+pub(crate) class Basics {
+    step   : KernelHandle;
+    values : BufferHandle;
+    bound  : BindingHandle;
+
+    /** The kernel and the buffer they share. */
+    constructor(mut gpu : GpuDevice) ! GpuError {
+        self.step = gpu.kernel(Steps::desc(BASIC_BIAS));
+        self.values = Bench::deviceBuffer(mut gpu, (BASIC_COUNT as i64) * 4);
+        self.bound = gpu.bind([self.values]);
+    }
+
+    /** Run them all; how many failed. */
+    pub(crate) static fn run(mut gpu : GpuDevice) : i32 ! GpuError {
+        let all = new Basics(mut gpu);
+        var fails : i32 = all.moves(mut gpu);
+        fails += all.chain(mut gpu, BarrierMode::Auto);
+        fails += all.chain(mut gpu, BarrierMode::Full);
+        fails += all.manual(mut gpu);
+        fails += all.flights(mut gpu);
+        fails += all.indirect(mut gpu);
+        fails += all.mapped(mut gpu);
+        fails += Basics::pushes(mut gpu);
+        return fails;
+    }
+
+    /** Add v = v * `mul` + `add` + the bias to `batch`. */
+    fn addStep(self, mut batch : GpuBatch, mul : i32, add : i32) : void {
+        Steps::add(mut batch, self.step, self.bound, mul, add, BASIC_COUNT);
+    }
+
+    /** How many of the first `count` words are not `mul` * i + `add`; the buffer is read back. */
+    fn wrong(self, mut gpu : GpuDevice, mul : i32, add : i32) : i32 ! GpuError {
+        let got = new Words((BASIC_COUNT as i64) * 4);
+        defer got.close();
+        Bench::fetch(mut gpu, self.values, got);
+        var wrong : i32 = 0;
+        for (i of 0..BASIC_COUNT) {
+            if (got.int(i as i64) != i * mul + add) {
+                wrong += 1;
+            }
+        }
+        return wrong;
+    }
+
+    /** Add the upload of 0, 1, 2… to `batch`. */
+    fn addNumbers(self, mut batch : GpuBatch) : void {
+        let numbers = new Words((BASIC_COUNT as i64) * 4);
+        defer numbers.close();
+        for (i of 0..BASIC_COUNT) {
+            numbers.setInt(i as i64, i);
+        }
+        batch.upload(self.values, 0, numbers.at, numbers.bytes);
+    }
+
+    /** An upload, a fill over part of it, and a copy of one part onto another. */
+    fn moves(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let batch = new GpuBatch();
+        self.addNumbers(mut batch);
+        batch.fill(self.values, 40, 20, 7);
+        batch.copy(self.values, 40, self.values, 4000, 20);
+        Bench::finish(mut gpu, batch);
+        let got = new Words((BASIC_COUNT as i64) * 4);
+        defer got.close();
+        Bench::fetch(mut gpu, self.values, got);
+        var wrong : i32 = 0;
+        for (i of 0..BASIC_COUNT) {
+            let filled : bool = (i >= 10 && i < 15) || (i >= 1000 && i < 1005);
+            if ((filled && got.int(i as i64) != 7) || (!filled && got.int(i as i64) != i)) {
+                wrong += 1;
+            }
+        }
+        return Bench::expect(wrong == 0, "upload, fill and copy: ${wrong} words are wrong");
+    }
+
+    /** Three dispatches on the same buffer, each needing the one before. */
+    fn chain(self, mut gpu : GpuDevice, mode : BarrierMode) : i32 ! GpuError {
+        let batch = new GpuBatch();
+        batch.setBarriers(mode);
+        self.addNumbers(mut batch);
+        self.addStep(mut batch, 3, 1);
+        self.addStep(mut batch, 5, 2);
+        self.addStep(mut batch, 7, 4);
+        Bench::finish(mut gpu, batch);
+        // ((i * 3 + 4) * 5 + 5) * 7 + 7
+        let wrong : i32 = self.wrong(mut gpu, 105, 182);
+        return Bench::expect(wrong == 0, "three dependent dispatches: ${wrong} words are wrong");
+    }
+
+    /** The same with the program's own barriers. */
+    fn manual(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let batch = new GpuBatch();
+        batch.setBarriers(BarrierMode::Manual);
+        self.addNumbers(mut batch);
+        batch.barrier();
+        self.addStep(mut batch, 3, 1);
+        batch.barrier();
+        self.addStep(mut batch, 5, 2);
+        Bench::finish(mut gpu, batch);
+        let wrong : i32 = self.wrong(mut gpu, 15, 25);
+        return Bench::expect(wrong == 0, "barriers of the program's: ${wrong} words are wrong");
+    }
+
+    /** One batch sent many times without waiting, more than can be unfinished at once. */
+    fn flights(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let first = new GpuBatch();
+        self.addNumbers(mut first);
+        gpu.submit(first);
+        let again = new GpuBatch();
+        self.addStep(mut again, 1, 7);
+        var last : GpuTicket = GpuTicket { serial: 0 };
+        for (i of 0..100) {
+            last = gpu.submit(again);
+        }
+        var fails : i32 = Bench::expect(gpu.wait(last, PATIENCE), "100 batches end");
+        fails += Bench::expect(gpu.isDone(last), "and are then done");
+        let wrong : i32 = self.wrong(mut gpu, 1, 1000);
+        return fails + Bench::expect(wrong == 0, "100 batches in flight: ${wrong} words are wrong");
+    }
+
+    /** A dispatch whose size a kernel wrote just before: only the first 2 * 64 words change. */
+    fn indirect(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let counts : KernelHandle = gpu.kernel(KernelDesc {
+            code: Kernels::counts(),
+            bytes: Kernels::countsBytes(),
+            access: [Access::Read, Access::Write],
+        });
+        let groups : BufferHandle = Bench::deviceBuffer(mut gpu, 12);
+        let source : BufferHandle = Bench::deviceBuffer(mut gpu, 4);
+        let batch = new GpuBatch();
+        self.addNumbers(mut batch);
+        batch.fill(source, 0, 4, 2);
+        batch.dispatch(counts, gpu.bind([source, groups]), 1, 1, 1);
+        Steps::push(mut batch, 1, 1000, BASIC_COUNT);
+        batch.dispatchIndirect(self.step, self.bound, groups, 0);
+        Bench::finish(mut gpu, batch);
+        let got = new Words((BASIC_COUNT as i64) * 4);
+        defer got.close();
+        Bench::fetch(mut gpu, self.values, got);
+        var fails : i32 = Bench::expect(
+            got.int(127) == 127 + 1003,
+            "the last of two workgroups ran"
+        );
+        fails += Bench::expect(got.int(128) == 128, "and no third one did");
+        return fails;
+    }
+
+    /** Memory the CPU writes and memory it reads, with a kernel straight on them. */
+    fn mapped(self, mut gpu : GpuDevice) : i32 ! GpuError {
+        let bytes : i64 = (BASIC_COUNT as i64) * 4;
+        let up : BufferHandle = gpu.buffer(BufferDesc {
+            bytes: bytes,
+            memory: BufferMemory::Upload,
+        });
+        let down : BufferHandle = gpu.buffer(BufferDesc {
+            bytes: bytes,
+            memory: BufferMemory::Readback,
+        });
+        let words = new Words(bytes);
+        defer words.close();
+        words.setInt(5, 50);
+        gpu.write(up, 0, words.at, bytes);
+        let batch = new GpuBatch();
+        batch.copy(up, 0, down, 0, bytes);
+        Steps::add(mut batch, self.step, gpu.bind([down]), 2, 0, BASIC_COUNT);
+        Bench::finish(mut gpu, batch);
+        gpu.read(down, 0, words.at, bytes);
+        return Bench::expect(
+            words.int(5) == 100 + BASIC_BIAS && words.int(6) == BASIC_BIAS,
+            "a kernel's writes to readback memory are what the CPU reads"
+        );
+    }
+
+    /** Push constants of every type, read back as the words the kernel saw. */
+    static fn pushes(mut gpu : GpuDevice) : i32 ! GpuError {
+        let echo : KernelHandle = gpu.kernel(KernelDesc {
+            code: Kernels::echo(),
+            bytes: Kernels::echoBytes(),
+            access: [Access::Write],
+            pushBytes: 24,
+        });
+        let seen : BufferHandle = Bench::deviceBuffer(mut gpu, 24);
+        let batch = new GpuBatch();
+        batch.pushI32(0, -7);
+        batch.pushF32(4, 1.0);
+        batch.pushI64(8, 0x1122334455667788);
+        batch.pushF64(16, 1.0);
+        batch.dispatch(echo, gpu.bind([seen]), 1, 1, 1);
+        Bench::finish(mut gpu, batch);
+        let got = new Words(24);
+        defer got.close();
+        Bench::fetch(mut gpu, seen, got);
+        var fails : i32 = Bench::expect(got.int(0) == -7, "a 32-bit integer is pushed");
+        fails += Bench::expect(got.int(1) == 0x3F800000, "a 32-bit float is pushed");
+        fails += Bench::expect(
+            got.int(2) == 0x55667788 && got.int(3) == 0x11223344,
+            "a 64-bit integer is pushed"
+        );
+        return fails + Bench::expect(got.real(2) == 1.0, "a 64-bit float is pushed");
+    }
+}

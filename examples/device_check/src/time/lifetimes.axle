@@ -1,0 +1,98 @@
+// lifetimes — making and releasing, over and over, while the GPU works.
+//
+// Everything a round makes is released before the work that uses it is over. The validation
+// layer would report a thing destroyed too early; the memory in use at the end tells of one
+// never destroyed.
+
+use smalt::{
+    BindingHandle, BufferHandle, Cap, GpuBatch, GpuDevice, GpuError, GpuTicket, KernelHandle
+};
+
+use crate::kit::steps::Steps;
+use crate::kit::words::{Bench, PATIENCE, Words};
+
+/** Rounds: more than there are descriptor sets in a pool, or bindings in the device. */
+const LIFE_ROUNDS : i32 = 5000;
+
+/** Bytes of each buffer. A few hundred rounds of them would show. */
+const LIFE_BYTES : i64 = 1048576;
+
+/** Buffers alive at once: several times what the tables start with. */
+const LIFE_CROWD : i64 = 300;
+
+/** Memory that may be gone at the end: other programs use the GPU too. */
+const LIFE_SLACK : i64 = 536870912;
+
+/** The check. */
+pub(crate) class Lifetimes {
+    /** Run it; how many claims failed. */
+    pub(crate) static fn run(mut gpu : GpuDevice) : i32 ! GpuError {
+        let before : i64 = gpu.space().free;
+        var last : GpuTicket = GpuTicket { serial: 0 };
+        for (i of 0..LIFE_ROUNDS) {
+            last = Lifetimes::round(mut gpu, i % 50 == 0);
+        }
+        var fails : i32 = Bench::expect(gpu.wait(last, PATIENCE), "the last round ends");
+        fails += Lifetimes::crowd(mut gpu);
+        let after : i64 = gpu.space().free;
+        if (gpu.has(Cap::MemoryBudget)) {
+            let gone : i64 = before - after;
+            fails += Bench::expect(
+                gone < LIFE_SLACK,
+                "${LIFE_ROUNDS} rounds leave ${gone} bytes behind"
+            );
+        }
+        return fails;
+    }
+
+    /** Many buffers and bindings at once: each still names its own after the tables have grown. */
+    static fn crowd(mut gpu : GpuDevice) : i32 ! GpuError {
+        let step : KernelHandle = gpu.kernel(Steps::desc(0));
+        let buffers : BufferHandle[] = new BufferHandle[LIFE_CROWD];
+        let bound : BindingHandle[] = new BindingHandle[LIFE_CROWD];
+        for (i of 0..LIFE_CROWD) {
+            buffers[i] = Bench::deviceBuffer(mut gpu, 4);
+            bound[i] = gpu.bind([buffers[i]]);
+        }
+        let all : BufferHandle = Bench::deviceBuffer(mut gpu, LIFE_CROWD * 4);
+        let batch = new GpuBatch();
+        for (i of 0..LIFE_CROWD) {
+            batch.fill(buffers[i], 0, 4, i as i32);
+            Steps::add(mut batch, step, bound[i], 3, 1, 1);
+            batch.copy(buffers[i], 0, all, i * 4, 4);
+        }
+        Bench::finish(mut gpu, batch);
+        let got = new Words(LIFE_CROWD * 4);
+        defer got.close();
+        Bench::fetch(mut gpu, all, got);
+        var wrong : i32 = 0;
+        for (i of 0..LIFE_CROWD) {
+            if (got.int(i) != (i as i32) * 3 + 1) {
+                wrong += 1;
+            }
+            gpu.releaseBindings(bound[i]);
+            gpu.releaseBuffer(buffers[i]);
+        }
+        gpu.releaseBuffer(all);
+        gpu.releaseKernel(step);
+        return Bench::expect(wrong == 0, "${wrong} of ${LIFE_CROWD} buffers held something else");
+    }
+
+    /** Make a buffer, use it, release it; with a kernel of its own when `whole`. */
+    static fn round(mut gpu : GpuDevice, whole : bool) : GpuTicket ! GpuError {
+        let buffer : BufferHandle = Bench::deviceBuffer(mut gpu, LIFE_BYTES);
+        let bound : BindingHandle = gpu.bind([buffer]);
+        let batch = new GpuBatch();
+        batch.fill(buffer, 0, 4096, 1);
+        var kernel : KernelHandle = KernelHandle::none();
+        if (whole) {
+            kernel = gpu.kernel(Steps::desc(0));
+            Steps::add(mut batch, kernel, bound, 1, 1, 1024);
+        }
+        let ticket : GpuTicket = gpu.submit(batch);
+        gpu.releaseBindings(bound);
+        gpu.releaseBuffer(buffer);
+        gpu.releaseKernel(kernel);
+        return ticket;
+    }
+}

@@ -1,0 +1,144 @@
+// image_refusals — mistakes with images, each refused before the GPU sees it.
+
+use smalt::{
+    Access, Bound, BufferHandle, GpuBatch, GpuDevice, GpuError, GpuFault, ImageColor, ImageDesc,
+    ImageFormat, ImageHandle, ImagePart, KernelDesc, KernelHandle, SamplerHandle, SamplingDesc
+};
+
+use crate::kit::kernels::Kernels;
+use crate::kit::words::{Bench, Words};
+use crate::work::refusals::Refusals;
+
+/** Mistakes with images. */
+pub(crate) class ImageRefusals {
+    /** Make them all; how many went through. */
+    pub(crate) static fn run(mut gpu : GpuDevice) : i32 ! GpuError {
+        var fails : i32 = ImageRefusals::descriptions(mut gpu);
+        fails += ImageRefusals::copies(mut gpu);
+        fails += ImageRefusals::clears(mut gpu);
+        fails += ImageRefusals::bindings(mut gpu);
+        return fails + ImageRefusals::pairs(mut gpu);
+    }
+
+    /** An image of 8 by 8 texels and two levels. */
+    static fn small(format : ImageFormat) : ImageDesc {
+        return ImageDesc { format: format, width: 8, height: 8, mips: 2 };
+    }
+
+    /** `desc` has to be refused. */
+    static fn refused(mut gpu : GpuDevice, desc : ImageDesc, what : string) : i32 {
+        try {
+            gpu.image(desc);
+        } catch e : GpuError {
+            return Bench::expect(e.kind == GpuFault::Invalid, "${what}: refused as invalid");
+        }
+        return Bench::expect(false, "${what}: refused");
+    }
+
+    /** Images that cannot be. */
+    static fn descriptions(mut gpu : GpuDevice) : i32 {
+        let good : ImageDesc = ImageRefusals::small(ImageFormat::Rgba8);
+        let empty : ImageDesc = ImageDesc { width: 0, ..good };
+        let wide : ImageDesc = ImageDesc { width: 1 << 24, ..good };
+        let tall : ImageDesc = ImageDesc { mips: 5, ..good };
+        let deep : ImageDesc = ImageDesc { depth: 2, ..good };
+        let sampled : ImageDesc = ImageDesc { mips: 1, samples: 4, ..good };
+        return ImageRefusals::refused(mut gpu, empty, "an empty image")
+            + ImageRefusals::refused(mut gpu, wide, "an image too wide")
+            + ImageRefusals::refused(mut gpu, tall, "more levels than there are")
+            + ImageRefusals::refused(mut gpu, deep, "a flat image with a depth")
+            + ImageRefusals::refused(mut gpu, sampled, "several samples in what is no target");
+    }
+
+    /** Copies of parts that are not there, or do not fit. */
+    static fn copies(mut gpu : GpuDevice) : i32 ! GpuError {
+        let image : ImageHandle = gpu.image(ImageRefusals::small(ImageFormat::Rgba8));
+        let buffer : BufferHandle = Bench::deviceBuffer(mut gpu, 256);
+        let first : ImagePart = ImagePart::first(image);
+        let texels = new Words(256);
+        defer texels.close();
+        let batch = new GpuBatch();
+        batch.uploadImage(ImagePart { image: image, mip: 2 }, texels.at, 4);
+        var fails : i32 = Refusals::refused(mut gpu, batch, "a level that is not there");
+        batch.reset();
+        batch.uploadImage(first, texels.at, 128);
+        fails += Refusals::refused(mut gpu, batch, "half of a level");
+        batch.reset();
+        batch.copyFromImage(first, buffer, 4);
+        fails += Refusals::refused(mut gpu, batch, "a level past the end of a buffer");
+        batch.reset();
+        batch.copyImage(first, ImagePart { image: image, mip: 1 });
+        fails += Refusals::refused(mut gpu, batch, "a copy to a smaller level");
+        gpu.releaseImage(image);
+        gpu.releaseBuffer(buffer);
+        return fails;
+    }
+
+    /** Clears of what does not take a colour, or is gone. */
+    static fn clears(mut gpu : GpuDevice) : i32 ! GpuError {
+        let whole : ImageHandle = gpu.image(ImageRefusals::small(ImageFormat::Rgba8Uint));
+        let gone : ImageHandle = gpu.image(ImageRefusals::small(ImageFormat::Rgba8));
+        gpu.releaseImage(gone);
+        let batch = new GpuBatch();
+        batch.clearImage(whole, ImageColor { r: 1.0 });
+        var fails : i32 = Refusals::refused(mut gpu, batch, "a colour over whole numbers");
+        batch.reset();
+        batch.clearImage(gone, ImageColor { r: 1.0 });
+        fails += Refusals::refused(mut gpu, batch, "a released image");
+        gpu.releaseImage(whole);
+        return fails;
+    }
+
+    /** `list` has to be refused, whatever kernel it is for. */
+    static fn unbound(mut gpu : GpuDevice, list : Bound[], what : string) : i32 {
+        try {
+            gpu.bindAll(list);
+        } catch e : GpuError {
+            return Bench::expect(e.kind == GpuFault::Invalid, "${what}: refused as invalid");
+        }
+        return Bench::expect(false, "${what}: refused");
+    }
+
+    /** Images and samplers, or two uses of an image, that do not go together. */
+    static fn pairs(mut gpu : GpuDevice) : i32 ! GpuError {
+        let image : ImageHandle = gpu.image(ImageDesc {
+            storage: true,
+            ..ImageRefusals::small(ImageFormat::Rgba8)
+        });
+        let whole : ImageHandle = gpu.image(ImageRefusals::small(ImageFormat::Rgba8Uint));
+        let mixed : SamplerHandle = gpu.sampler(SamplingDesc { nearest: false });
+        let twice : Bound[] = [Bound::sampled(image, mixed), Bound::stored(image, 1)];
+        var fails : i32 = ImageRefusals::unbound(mut gpu, twice, "a level sampled and stored");
+        let numbers : Bound[] = [Bound::sampled(whole, mixed)];
+        fails += ImageRefusals::unbound(mut gpu, numbers, "whole numbers mixed");
+        // One level from the other is what `sampledAt` is for.
+        gpu.releaseBindings(gpu.bindAll([
+            Bound::sampledAt(image, mixed, 0),
+            Bound::stored(image, 1),
+        ]));
+        gpu.releaseImage(image);
+        gpu.releaseImage(whole);
+        gpu.releaseSampler(mixed);
+        return fails;
+    }
+
+    /** Things given to a kernel that takes others. */
+    static fn bindings(mut gpu : GpuDevice) : i32 ! GpuError {
+        let plain : ImageHandle = gpu.image(ImageRefusals::small(ImageFormat::Rgba32Uint));
+        let kernel : KernelHandle = gpu.kernel(KernelDesc {
+            code: Kernels::paint(),
+            bytes: Kernels::paintBytes(),
+            access: [Access::ImageWrite],
+        });
+        let stored : Bound[] = [Bound::stored(plain, 0)];
+        var fails : i32 = ImageRefusals::unbound(mut gpu, stored, "an image without storage");
+        let batch = new GpuBatch();
+        let sampler = gpu.sampler(SamplingDesc { nearest: true });
+        batch.dispatch(kernel, gpu.bindAll([Bound::sampled(plain, sampler)]), 1, 1, 1);
+        fails += Refusals::refused(mut gpu, batch, "a sampled image for a stored one");
+        gpu.releaseImage(plain);
+        gpu.releaseSampler(sampler);
+        gpu.releaseKernel(kernel);
+        return fails;
+    }
+}

@@ -14,11 +14,11 @@
 //
 // Build & run:  axle run            (nothing to ship — smalt is Win32)
 
-use config::frameRate;
-use config::screenH;
-use config::screenW;
-use game::World;
-use render::render;
+use crate::config::frameRate;
+use crate::config::screenH;
+use crate::config::screenW;
+use crate::world::game::World;
+use crate::view::render::render;
 
 use smalt::{
     Platform, PlatformError, Window, Clock, FramePacer, Events, Event, EventKind, Scancode,
