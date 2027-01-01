@@ -212,11 +212,11 @@ pub(crate) class SysBlit : Closeable {
             var cy0 : i32 = y0;
             var cx1 : i32 = x1;
             var cy1 : i32 = y1;
-            if ((*slot).dirtyW > 0 && (*slot).dirtyH > 0) {
-                cx0 = cx0.min((*slot).dirtyX);
-                cy0 = cy0.min((*slot).dirtyY);
-                cx1 = cx1.max((*slot).dirtyX + (*slot).dirtyW);
-                cy1 = cy1.max((*slot).dirtyY + (*slot).dirtyH);
+            if (slot[0].dirtyW > 0 && slot[0].dirtyH > 0) {
+                cx0 = cx0.min(slot[0].dirtyX);
+                cy0 = cy0.min(slot[0].dirtyY);
+                cx1 = cx1.max(slot[0].dirtyX + slot[0].dirtyW);
+                cy1 = cy1.max(slot[0].dirtyY + slot[0].dirtyH);
             }
             cx0 = cx0.max(0);
             cy0 = cy0.max(0);
@@ -224,7 +224,7 @@ pub(crate) class SysBlit : Closeable {
             cy1 = cy1.min(dstH);
 
             let rowBytes : i64 = ((cx1 - cx0) as i64) * WL_PIXEL_BYTES;
-            let into = (*slot).pixels;
+            let into = slot[0].pixels;
             let from = pixels as ptr;
             for (yy of cy0..cy1) {
                 let at : i64 = (((yy as i64) * (dstW as i64)) + (cx0 as i64)) * WL_PIXEL_BYTES;

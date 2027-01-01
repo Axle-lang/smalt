@@ -101,10 +101,10 @@ class SysDrain {
         unsafe {
             let m : ptr<MSG> = scratch.at() as ptr<MSG>;
             while (PeekMessageW(m, Raw::nil(), 0, 0, PM_REMOVE) != 0) {
-                let message = (*m).message as i32;
-                let wp = (*m).wParam as i64;
-                let lp = (*m).lParam;
-                handle((*m).hwnd, message, wp, lp, stamp, mut queue, mut keys, mut mouse);
+                let message = m[0].message as i32;
+                let wp = m[0].wParam as i64;
+                let lp = m[0].lParam;
+                handle(m[0].hwnd, message, wp, lp, stamp, mut queue, mut keys, mut mouse);
                 TranslateMessage(m);
                 DispatchMessageW(m);
             }

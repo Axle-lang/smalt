@@ -76,7 +76,7 @@ pub(crate) class SysVkSurface {
                 sType: VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
                 pNext: Raw::nil(),
                 flags: 0,
-                display: (*app).display,
+                display: app[0].display,
                 surface: win.handle(),
             };
             return f(instance, (&info) as ptr, Raw::nil(), Raw::at(out));

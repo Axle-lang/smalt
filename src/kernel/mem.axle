@@ -159,32 +159,32 @@ pub class Mem {
      */
     pub static fn wordOf(base : i64, index : i64) : i32 {
         unsafe {
-            let slot : ptr<i32> = (base + index * Mem::WORD_BYTES) as ptr<i32>;
-            return *slot;
+            let slot : ptr<i32> = base as ptr<i32>;
+            return slot[index];
         }
     }
 
     /** Store the 32-bit element `v` at `index`. */
     pub static fn putWordOf(base : i64, index : i64, v : i32) : void {
         unsafe {
-            var slot : ptr<i32> = (base + index * Mem::WORD_BYTES) as ptr<i32>;
-            *slot = v;
+            var slot : ptr<i32> = base as ptr<i32>;
+            slot[index] = v;
         }
     }
 
     /** The `f64` element at `index` — a depth, in a z-buffer. */
     pub static fn realOf(base : i64, index : i64) : f64 {
         unsafe {
-            let slot : ptr<f64> = (base + index * Mem::WIDE_BYTES) as ptr<f64>;
-            return *slot;
+            let slot : ptr<f64> = base as ptr<f64>;
+            return slot[index];
         }
     }
 
     /** Store the `f64` element `v` at `index`. */
     pub static fn putRealOf(base : i64, index : i64, v : f64) : void {
         unsafe {
-            var slot : ptr<f64> = (base + index * Mem::WIDE_BYTES) as ptr<f64>;
-            *slot = v;
+            var slot : ptr<f64> = base as ptr<f64>;
+            slot[index] = v;
         }
     }
 
@@ -196,32 +196,32 @@ pub class Mem {
      */
     pub static fn floatOf(base : i64, index : i64) : f64 {
         unsafe {
-            let slot : ptr<f32> = (base + index * Mem::FLOAT_BYTES) as ptr<f32>;
-            return (*slot) as f64;
+            let slot : ptr<f32> = base as ptr<f32>;
+            return slot[index] as f64;
         }
     }
 
     /** Store `v` at `index`, narrowed to 32 bits. */
     pub static fn putFloatOf(base : i64, index : i64, v : f64) : void {
         unsafe {
-            var slot : ptr<f32> = (base + index * Mem::FLOAT_BYTES) as ptr<f32>;
-            *slot = v as f32;
+            var slot : ptr<f32> = base as ptr<f32>;
+            slot[index] = v as f32;
         }
     }
 
     /** The `i64` element at `index`. */
     pub static fn qwordOf(base : i64, index : i64) : i64 {
         unsafe {
-            let slot : ptr<i64> = (base + index * Mem::WIDE_BYTES) as ptr<i64>;
-            return *slot;
+            let slot : ptr<i64> = base as ptr<i64>;
+            return slot[index];
         }
     }
 
     /** Store the `i64` element `v` at `index`. */
     pub static fn putQwordOf(base : i64, index : i64, v : i64) : void {
         unsafe {
-            var slot : ptr<i64> = (base + index * Mem::WIDE_BYTES) as ptr<i64>;
-            *slot = v;
+            var slot : ptr<i64> = base as ptr<i64>;
+            slot[index] = v;
         }
     }
 

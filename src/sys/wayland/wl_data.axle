@@ -325,8 +325,8 @@ pub(crate) fn openClipboard(app : ptr<WlApp>, mut args : WlArgs) : void {
             return;
         }
         let core : ptr<WlCore> = (*app).core as ptr<WlCore>;
-        if (Raw::isNil((*core).dataDevice) || Raw::isNil((*core).dataSource)
-            || Raw::isNil((*core).dataOffer)) {
+        if (Raw::isNil(core[0].dataDevice) || Raw::isNil(core[0].dataSource)
+            || Raw::isNil(core[0].dataOffer)) {
             return;
         }
         // A paste whose reader closes its end early would otherwise raise SIGPIPE on the write that
@@ -368,7 +368,7 @@ pub(crate) fn openClipboard(app : ptr<WlApp>, mut args : WlArgs) : void {
         (*clip).device = args.send(
             (*app).dataManager,
             WL_DATA_MANAGER_GET_DATA_DEVICE,
-            (*core).dataDevice,
+            core[0].dataDevice,
             1
         );
         if (Raw::isNil((*clip).device)) {
@@ -385,18 +385,18 @@ pub(crate) fn closeClipboard(app : ptr<WlApp>) : void {
             return;
         }
         let clip : ptr<WlClipboard> = (*app).clipboard as ptr<WlClipboard>;
-        destroyProxy((*clip).offer, WL_DATA_OFFER_DESTROY);
-        destroyProxy((*clip).pending, WL_DATA_OFFER_DESTROY);
-        destroyProxy((*clip).source, WL_DATA_SOURCE_DESTROY);
-        if (!Raw::isNil((*clip).sourceText)) {
-            Raw::release((*clip).sourceText);
+        destroyProxy(clip[0].offer, WL_DATA_OFFER_DESTROY);
+        destroyProxy(clip[0].pending, WL_DATA_OFFER_DESTROY);
+        destroyProxy(clip[0].source, WL_DATA_SOURCE_DESTROY);
+        if (!Raw::isNil(clip[0].sourceText)) {
+            Raw::release(clip[0].sourceText);
         }
         // The listener blocks go after the proxies they were given to: a block is what the library
         // would dispatch an in-flight event into. The device proxy has no destructor before
         // version 2; the connection's disconnect gives it back.
-        Raw::release((*clip).sourceListener);
-        Raw::release((*clip).offerListener);
-        Raw::release((*clip).deviceListener);
+        Raw::release(clip[0].sourceListener);
+        Raw::release(clip[0].offerListener);
+        Raw::release(clip[0].deviceListener);
         Raw::release((*app).clipboard);
         (*app).clipboard = Raw::nil();
     }
@@ -521,7 +521,7 @@ pub(crate) fn copyText(app : ptr<WlApp>, serial : u32, text : string) : bool {
         let source : ptr = args.send(
             (*app).dataManager,
             WL_DATA_MANAGER_CREATE_DATA_SOURCE,
-            (*core).dataSource,
+            core[0].dataSource,
             1
         );
         if (Raw::isNil(source)) {

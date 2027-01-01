@@ -44,7 +44,7 @@ pub(crate) fn pointerInClient(hwnd : ptr) : bool {
         if (ScreenToClient(hwnd, point) == 0 || GetClientRect(hwnd, rect) == 0) {
             return false;
         }
-        return (*point).x >= (*rect).left && (*point).x < (*rect).right && (*point).y >= (*rect).top
-            && (*point).y < (*rect).bottom;
+        return point[0].x >= rect[0].left && point[0].x < rect[0].right && point[0].y >= rect[0].top
+            && point[0].y < rect[0].bottom;
     }
 }

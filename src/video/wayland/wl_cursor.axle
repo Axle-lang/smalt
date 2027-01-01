@@ -107,7 +107,7 @@ fn makeKit(app : ptr<WlApp>, st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCu
         (*kit).surface = args.send(
             (*app).compositor,
             WL_COMPOSITOR_CREATE_SURFACE,
-            (*core).surface,
+            core[0].surface,
             1
         );
         if (Raw::isNil((*kit).surface)) {
@@ -134,7 +134,7 @@ fn makeKit(app : ptr<WlApp>, st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCu
         args.set(0, 0);
         args.set(1, fd as i64);
         args.set(2, bytes);
-        (*kit).pool = args.send((*app).shm, WL_SHM_CREATE_POOL, (*core).shmPool, 1);
+        (*kit).pool = args.send((*app).shm, WL_SHM_CREATE_POOL, core[0].shmPool, 1);
         if (Raw::isNil((*kit).pool)) {
             return refuse(st, mut args);
         }
@@ -150,7 +150,7 @@ fn makeKit(app : ptr<WlApp>, st : ptr<WlWinState>, mut args : WlArgs) : ptr<WlCu
             args.set(3, CURSOR_ART_SIDE as i64);
             args.set(4, stride);
             args.set(5, WL_SHM_FORMAT_ARGB8888);
-            let proxy : ptr = args.send((*kit).pool, WL_SHM_POOL_CREATE_BUFFER, (*core).buffer, 1);
+            let proxy : ptr = args.send((*kit).pool, WL_SHM_POOL_CREATE_BUFFER, core[0].buffer, 1);
             if (Raw::isNil(proxy)) {
                 return refuse(st, mut args);
             }

@@ -66,9 +66,9 @@ pub(crate) fn connect() : ptr {
             return abandon(app);
         }
         let xdg : ptr<XdgTables> = (*app).xdg as ptr<XdgTables>;
-        buildXdgTables(xdg, (*core).surface, (*core).seat, (*core).output);
-        buildDecorationTables((*app).decor as ptr<XdgDecorationTables>, (*xdg).toplevel);
-        buildCursorShapeTables((*app).cshape as ptr<CursorShapeTables>, (*core).pointer);
+        buildXdgTables(xdg, core[0].surface, core[0].seat, core[0].output);
+        buildDecorationTables((*app).decor as ptr<XdgDecorationTables>, xdg[0].toplevel);
+        buildCursorShapeTables((*app).cshape as ptr<CursorShapeTables>, core[0].pointer);
 
         let args = new WlArgs();
         defer args.close();
@@ -130,7 +130,7 @@ fn sweep(app : ptr<WlApp>, mut args : WlArgs) : bool {
         let registry = wl_proxy_marshal_array_flags(
             (*app).display,
             WL_DISPLAY_GET_REGISTRY,
-            (*core).registry,
+            core[0].registry,
             wl_proxy_get_version((*app).display),
             0,
             args.at()
@@ -161,15 +161,15 @@ fn bindShell(app : ptr<WlApp>, mut args : WlArgs) : bool {
             mut args,
             (*app).registry,
             (*app).compositorName,
-            (*core).compositor,
+            core[0].compositor,
             "wl_compositor"
         );
-        (*app).shm = bindGlobal(mut args, (*app).registry, (*app).shmName, (*core).shm, "wl_shm");
+        (*app).shm = bindGlobal(mut args, (*app).registry, (*app).shmName, core[0].shm, "wl_shm");
         (*app).wmBase = bindGlobal(
             mut args,
             (*app).registry,
             (*app).wmBaseName,
-            (*xdg).wmBase,
+            xdg[0].wmBase,
             "xdg_wm_base"
         );
         return !Raw::isNil((*app).compositor) && !Raw::isNil((*app).shm)
@@ -189,7 +189,7 @@ fn bindSeat(app : ptr<WlApp>, mut args : WlArgs) : void {
             return;
         }
         let core : ptr<WlCore> = (*app).core as ptr<WlCore>;
-        (*app).seat = bindGlobal(mut args, (*app).registry, (*app).seatName, (*core).seat, "wl_seat");
+        (*app).seat = bindGlobal(mut args, (*app).registry, (*app).seatName, core[0].seat, "wl_seat");
         if (Raw::isNil((*app).seat)) {
             return;
         }
@@ -219,7 +219,7 @@ fn openSeatDevices(app : ptr<WlApp>, mut args : WlArgs) : void {
             (*app).pointer = args.send(
                 (*app).seat,
                 WL_SEAT_GET_POINTER,
-                (*core).pointer,
+                core[0].pointer,
                 WL_BIND_VERSION
             );
         }
@@ -228,7 +228,7 @@ fn openSeatDevices(app : ptr<WlApp>, mut args : WlArgs) : void {
             (*app).keyboard = args.send(
                 (*app).seat,
                 WL_SEAT_GET_KEYBOARD,
-                (*core).keyboard,
+                core[0].keyboard,
                 WL_BIND_VERSION
             );
         }
@@ -251,7 +251,7 @@ fn bindOutput(app : ptr<WlApp>, mut args : WlArgs) : void {
             mut args,
             (*app).registry,
             (*app).outputName,
-            (*core).output,
+            core[0].output,
             "wl_output"
         );
         if (Raw::isNil((*app).output)) {
@@ -284,7 +284,7 @@ fn bindDecorations(app : ptr<WlApp>, mut args : WlArgs) : void {
             mut args,
             (*app).registry,
             (*app).decorationName,
-            (*decor).manager,
+            decor[0].manager,
             "zxdg_decoration_manager_v1"
         );
     }
@@ -307,7 +307,7 @@ fn bindCursorShape(app : ptr<WlApp>, mut args : WlArgs) : void {
             mut args,
             (*app).registry,
             (*app).cursorShapeName,
-            (*tables).manager,
+            tables[0].manager,
             "wp_cursor_shape_manager_v1"
         );
     }
@@ -320,14 +320,14 @@ fn bindDataManager(app : ptr<WlApp>, mut args : WlArgs) : void {
             return;
         }
         let core : ptr<WlCore> = (*app).core as ptr<WlCore>;
-        if (Raw::isNil((*core).dataDeviceManager)) {
+        if (Raw::isNil(core[0].dataDeviceManager)) {
             return;
         }
         (*app).dataManager = bindGlobal(
             mut args,
             (*app).registry,
             (*app).dataManagerName,
-            (*core).dataDeviceManager,
+            core[0].dataDeviceManager,
             "wl_data_device_manager"
         );
     }
@@ -345,7 +345,7 @@ fn openCursorDevice(app : ptr<WlApp>, mut args : WlArgs) : void {
         (*app).cursorDevice = args.send(
             (*app).cursorShapeManager,
             WP_CURSOR_SHAPE_MANAGER_GET_POINTER,
-            (*tables).device,
+            tables[0].device,
             1
         );
     }

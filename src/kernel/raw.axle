@@ -71,7 +71,7 @@ class Raw {
     pub(crate) static fn u8At(base : ptr, off : i64) : i32 {
         unsafe {
             let slot : ptr<u8> = ((base as i64) + off) as ptr<u8>;
-            return (*slot) as i32;
+            return slot[0] as i32;
         }
     }
 
@@ -93,7 +93,7 @@ class Raw {
     pub(crate) static fn u16At(base : ptr, off : i64) : i32 {
         unsafe {
             let slot : ptr<u16> = ((base as i64) + off) as ptr<u16>;
-            return (*slot) as i32;
+            return slot[0] as i32;
         }
     }
 
@@ -108,7 +108,7 @@ class Raw {
     pub(crate) static fn i16At(base : ptr, off : i64) : i32 {
         unsafe {
             let slot : ptr<i16> = ((base as i64) + off) as ptr<i16>;
-            return (*slot) as i32;
+            return slot[0] as i32;
         }
     }
 
@@ -124,7 +124,7 @@ class Raw {
     pub(crate) static fn i32At(base : ptr, off : i64) : i32 {
         unsafe {
             let slot : ptr<i32> = ((base as i64) + off) as ptr<i32>;
-            return *slot;
+            return slot[0];
         }
     }
 
@@ -140,7 +140,7 @@ class Raw {
     pub(crate) static fn i64At(base : ptr, off : i64) : i64 {
         unsafe {
             let slot : ptr<i64> = ((base as i64) + off) as ptr<i64>;
-            return *slot;
+            return slot[0];
         }
     }
 

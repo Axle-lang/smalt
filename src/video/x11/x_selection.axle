@@ -64,15 +64,15 @@ pub(crate) fn answerRequest(win : SysWindow, event : ptr) : void {
         let targets : i64 = XInternAtom(display, "TARGETS", X_FALSE);
         let utf8 : i64 = XInternAtom(display, "UTF8_STRING", X_FALSE);
         let plain : i64 = XInternAtom(display, "TEXT", X_FALSE);
-        var property : i64 = (*req).property;
+        var property : i64 = req[0].property;
         if (property == X_NONE) {
             // An old client that names no property means "the one named after the target".
-            property = (*req).target;
+            property = req[0].target;
         }
 
         var served : bool = false;
-        if ((*req).selection == clipboardAtom(win) && win.ownedText.byteLength > 0) {
-            let target : i64 = (*req).target;
+        if (req[0].selection == clipboardAtom(win) && win.ownedText.byteLength > 0) {
+            let target : i64 = req[0].target;
             if (target == targets) {
                 let list = new Blob(32);
                 defer list.close();
@@ -81,8 +81,8 @@ pub(crate) fn answerRequest(win : SysWindow, event : ptr) : void {
                 Raw::putI64(list.at(), 16, X_ATOM_STRING);
                 Raw::putI64(list.at(), 24, plain);
                 XChangeProperty(
-                    (*req).display,
-                    (*req).requestor,
+                    req[0].display,
+                    req[0].requestor,
                     property,
                     X_ATOM_ATOM,
                     32,
@@ -102,8 +102,8 @@ pub(crate) fn answerRequest(win : SysWindow, event : ptr) : void {
                     kind = X_ATOM_STRING;
                 }
                 XChangeProperty(
-                    (*req).display,
-                    (*req).requestor,
+                    req[0].display,
+                    req[0].requestor,
                     property,
                     kind,
                     8,
@@ -120,17 +120,17 @@ pub(crate) fn answerRequest(win : SysWindow, event : ptr) : void {
         var note : ptr<XSelectionEvent> = reply.at() as ptr<XSelectionEvent>;
         (*note).type_ = X_SELECTION_NOTIFY;
         (*note).send_event = X_TRUE;
-        (*note).display = (*req).display;
-        (*note).requestor = (*req).requestor;
-        (*note).selection = (*req).selection;
-        (*note).target = (*req).target;
+        (*note).display = req[0].display;
+        (*note).requestor = req[0].requestor;
+        (*note).selection = req[0].selection;
+        (*note).target = req[0].target;
         (*note).property = X_NONE;
         if (served) {
             (*note).property = property;
         }
-        (*note).time = (*req).time;
-        XSendEvent((*req).display, (*req).requestor, X_FALSE, 0, reply.at());
-        XFlush((*req).display);
+        (*note).time = req[0].time;
+        XSendEvent(req[0].display, req[0].requestor, X_FALSE, 0, reply.at());
+        XFlush(req[0].display);
     }
 }
 
@@ -172,10 +172,10 @@ pub(crate) fn askOwner(win : SysWindow) : string {
         if (XCheckTypedWindowEvent(display, win.window, X_SELECTION_NOTIFY, reply.at()) != 0) {
             unsafe {
                 let note : ptr<XSelectionEvent> = reply.at() as ptr<XSelectionEvent>;
-                if ((*note).property == X_NONE) {
+                if (note[0].property == X_NONE) {
                     return "";
                 }
-                return readProperty(win, (*note).property);
+                return readProperty(win, note[0].property);
             }
         }
         // `poll` with nothing to watch is a sleep that costs nothing while it lasts.

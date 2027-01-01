@@ -98,7 +98,7 @@ pub(crate) fn createWindow(
         let surface = args.send(
             (*app).compositor,
             WL_COMPOSITOR_CREATE_SURFACE,
-            (*core).surface,
+            core[0].surface,
             1
         );
         if (Raw::isNil(surface)) {
@@ -108,7 +108,7 @@ pub(crate) fn createWindow(
 
         args.set(0, 0);
         args.setObject(1, surface);
-        let xdgSurface = args.send((*app).wmBase, XDG_WM_BASE_GET_XDG_SURFACE, (*xdg).surface, 1);
+        let xdgSurface = args.send((*app).wmBase, XDG_WM_BASE_GET_XDG_SURFACE, xdg[0].surface, 1);
         if (Raw::isNil(xdgSurface)) {
             throw PlatformError("xdg_wm_base.get_xdg_surface produced no surface");
         }
@@ -118,7 +118,7 @@ pub(crate) fn createWindow(
         wl_proxy_add_listener(xdgSurface, (*st).surfaceListener, st as ptr);
 
         args.set(0, 0);
-        let toplevel = args.send(xdgSurface, XDG_SURFACE_GET_TOPLEVEL, (*xdg).toplevel, 1);
+        let toplevel = args.send(xdgSurface, XDG_SURFACE_GET_TOPLEVEL, xdg[0].toplevel, 1);
         if (Raw::isNil(toplevel)) {
             throw PlatformError("xdg_surface.get_toplevel produced no toplevel");
         }
@@ -200,7 +200,7 @@ fn requestDecoration(st : ptr<WlWinState>, app : ptr<WlApp>, mut args : WlArgs) 
         let decoration = args.send(
             (*app).decorationManager,
             ZXDG_DECORATION_GET_TOPLEVEL,
-            (*decor).decoration,
+            decor[0].decoration,
             1
         );
         if (Raw::isNil(decoration)) {

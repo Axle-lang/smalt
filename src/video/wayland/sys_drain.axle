@@ -57,9 +57,9 @@ class SysDrain {
     pub(crate) static fn waitReady(scratch : Blob, win : SysWindow, timeoutMs : i32) : bool {
         unsafe {
             let st : ptr<WlWinState> = winState(win) as ptr<WlWinState>;
-            let before = (*st).head;
+            let before = st[0].head;
             readAvailable(scratch, st, timeoutMs);
-            return (*st).head != before || (*st).closePending != 0;
+            return st[0].head != before || st[0].closePending != 0;
         }
     }
 
@@ -80,7 +80,7 @@ class SysDrain {
             bindInput(winApp(win) as ptr<WlApp>, st);
             readAvailable(scratch, st, 0);
             drainRing(st, stamp, mut queue, mut keys, mut mouse);
-            if ((*st).cursorDirty != 0) {
+            if (st[0].cursorDirty != 0) {
                 applyCursor(winApp(win) as ptr<WlApp>, st);
             }
         }

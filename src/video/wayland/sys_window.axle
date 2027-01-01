@@ -99,10 +99,10 @@ pub(crate) class SysWindow : Closeable {
             Raw::clear(self.token.at(), sizeof<WlDrawable>());
 
             let a : ptr<WlApp> = app as ptr<WlApp>;
-            let core : ptr<WlCore> = (*a).core as ptr<WlCore>;
+            let core : ptr<WlCore> = a[0].core as ptr<WlCore>;
             var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
-            (*st).display = (*a).display;
-            (*st).wmBase = (*a).wmBase;
+            (*st).display = a[0].display;
+            (*st).wmBase = a[0].wmBase;
             (*st).w = w;
             (*st).h = h;
             (*st).focused = 1;
@@ -111,11 +111,11 @@ pub(crate) class SysWindow : Closeable {
             createWindow(st, a, mut self.args, title, w, h, resizable);
 
             var target : ptr<WlDrawable> = self.token.at() as ptr<WlDrawable>;
-            (*target).display = (*a).display;
+            (*target).display = a[0].display;
             (*target).surface = (*st).surface;
-            (*target).shm = (*a).shm;
-            (*target).shmPoolIface = (*core).shmPool;
-            (*target).bufferIface = (*core).buffer;
+            (*target).shm = a[0].shm;
+            (*target).shmPoolIface = core[0].shmPool;
+            (*target).bufferIface = core[0].buffer;
             initDrawable(target);
             if (!ensureBuffers(target, mut self.args, w, h)) {
                 throw PlatformError("the compositor refused a shared-memory buffer");
@@ -140,7 +140,7 @@ pub(crate) class SysWindow : Closeable {
     pub(crate) fn handle(self) : ptr {
         unsafe {
             let st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
-            return (*st).surface;
+            return st[0].surface;
         }
     }
 
@@ -148,7 +148,7 @@ pub(crate) class SysWindow : Closeable {
     pub(crate) fn width(self) : i32 {
         unsafe {
             let st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
-            return (*st).w;
+            return st[0].w;
         }
     }
 
@@ -355,7 +355,7 @@ pub(crate) class SysWindow : Closeable {
         unsafe {
             var st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
             let a : ptr<WlApp> = self.app as ptr<WlApp>;
-            let core : ptr<WlCore> = (*a).core as ptr<WlCore>;
+            let core : ptr<WlCore> = a[0].core as ptr<WlCore>;
 
             if (!syncRoundTrip(st, core, mut self.args)) {
                 return 1;
@@ -382,7 +382,7 @@ pub(crate) class SysWindow : Closeable {
     pub(crate) fn close(self) : void {
         unsafe {
             let st : ptr<WlWinState> = self.mem.at() as ptr<WlWinState>;
-            if ((*st).destroyed != 0) {
+            if (st[0].destroyed != 0) {
                 return;
             }
             let target : ptr<WlDrawable> = self.token.at() as ptr<WlDrawable>;
