@@ -34,7 +34,7 @@ pub exception GpuError {
     pub kind : GpuFault;
 
     /** A failure of `kind`, said in words. */
-    constructor(kind : GpuFault, message : string) {
+    GpuError(kind : GpuFault, message : string) {
         super(message);
         self.kind = kind;
     }

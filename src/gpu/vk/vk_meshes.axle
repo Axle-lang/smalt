@@ -73,7 +73,7 @@ pub(crate) class VkMeshes {
     pub(crate) copies : MeshCopies = new MeshCopies();
 
     /** A table of `capacity` mesh slots; `direct`: `RendererDesc.mappedMeshes`. */
-    constructor(capacity : i32, direct : bool) {
+    VkMeshes(capacity : i32, direct : bool) {
         self.direct = direct;
         self.cap = capacity.max(1);
         let n : i64 = self.cap as i64;

@@ -24,7 +24,7 @@ pub class Texture {
     h      : i32;
 
     /** A `w` by `h` texture, black. */
-    constructor(w : i32, h : i32) {
+    Texture(w : i32, h : i32) {
         self.w = w.max(Texture::UNIT_SIZE);
         self.h = h.max(Texture::UNIT_SIZE);
         self.texels = new i32[(self.w as i64) * (self.h as i64)];

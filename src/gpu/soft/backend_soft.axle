@@ -82,7 +82,7 @@ pub(crate) class SoftBackend : GpuBackend, Closeable {
     readH    : i32 = 0;
 
     /** A software backend drawing at `w` by `h`, with room for the given resource counts. */
-    constructor(w : i32, h : i32, maxMeshes : i32, maxTextures : i32) {
+    SoftBackend(w : i32, h : i32, maxMeshes : i32, maxTextures : i32) {
         self.device = new SoftDevice(w, h);
         self.meshCap = maxMeshes.max(1);
         self.texCap = maxTextures.max(1);

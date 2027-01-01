@@ -30,7 +30,7 @@ pub(crate) class Crowd {
     pub(crate) over : AtomicBoolean = new AtomicBoolean(false);
 
     /** Nothing sent yet. */
-    constructor() {}
+    Crowd() {}
 
     /** Wait until the other thread has sent something. */
     pub(crate) fn awaitFirst(self) : void {

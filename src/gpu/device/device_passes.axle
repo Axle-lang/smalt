@@ -27,7 +27,7 @@ pub(crate) class DevicePasses {
     count   : i64 = 0;
 
     /** None. */
-    constructor() {
+    DevicePasses() {
         self.entries = new PassEntry[0];
     }
 

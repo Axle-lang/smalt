@@ -45,7 +45,7 @@ pub(crate) class FlagFilter : QueueFilter {
     flags : i32;
 
     /** For families with all of `flags`. */
-    constructor(flags : i32) {
+    FlagFilter(flags : i32) {
         self.flags = flags;
     }
 

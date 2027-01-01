@@ -34,7 +34,7 @@ pub(crate) class ImageEncoder {
     blit   : VkImageBlit[];
 
     /** Ready to record. */
-    constructor() {
+    ImageEncoder() {
         self.region = new VkBufferImageCopy[1];
         self.blit = new VkImageBlit[1];
     }

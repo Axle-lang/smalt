@@ -54,7 +54,7 @@ pub class Platform : Closeable {
     }
 
     /** Initialise the video and event subsystems. */
-    constructor() ! PlatformError {
+    Platform() ! PlatformError {
         self.instance = SysApp::instance();
         if (SysApp::isNil(self.instance)) {
             throw PlatformError("GetModuleHandleW returned no module handle");

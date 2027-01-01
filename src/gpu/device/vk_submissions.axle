@@ -39,7 +39,7 @@ pub(crate) class VkSubmissions {
     infos : VkSubmitInfo[];
 
     /** Nothing sent yet. */
-    constructor() {
+    VkSubmissions() {
         self.fences = new FenceRing();
         self.infos = new VkSubmitInfo[1];
     }

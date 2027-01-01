@@ -18,7 +18,7 @@ pub(crate) class RetryPace : Closeable {
     last : i64 = 0;
 
     /** The first try is due a pause after this. */
-    constructor() {
+    RetryPace() {
         self.last = self.clock.counter();
     }
 

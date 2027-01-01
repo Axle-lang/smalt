@@ -29,7 +29,7 @@ pub(crate) class Shuffle {
     state : i32 = 88675123;
 
     /** The kernel and the buffers, not written yet. */
-    constructor(mut gpu : GpuDevice) ! GpuError {
+    Shuffle(mut gpu : GpuDevice) ! GpuError {
         self.step = gpu.kernel(Steps::desc(0));
         self.buffers = new BufferHandle[SHUFFLE_BUFFERS];
         self.bound = new BindingHandle[SHUFFLE_BUFFERS];

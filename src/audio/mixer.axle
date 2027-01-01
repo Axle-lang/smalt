@@ -62,7 +62,7 @@ pub class Mixer : Closeable {
     alive : AtomicBoolean = new AtomicBoolean(true);
 
     /** Open the device, with nothing playing. */
-    constructor() {}
+    Mixer() {}
 
     /** Wait until this thread owns `lock`. */
     pub(file) static fn acquire(lock : AtomicBoolean) : void {

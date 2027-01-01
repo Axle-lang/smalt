@@ -68,7 +68,7 @@ pub(crate) class GpuWater {
     pushing   : BindingHandle[];
 
     /** Room for `tank` on `gpu`, stepped by `kernels`. It holds nothing before `load`. */
-    constructor(mut gpu : GpuDevice, tank : Tank, kernels : WaterKernels) ! GpuError {
+    GpuWater(mut gpu : GpuDevice, tank : Tank, kernels : WaterKernels) ! GpuError {
         let count : i64 = tank.count() as i64;
         self.tank = tank;
         self.kernels = kernels;

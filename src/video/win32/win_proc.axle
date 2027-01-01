@@ -203,7 +203,7 @@ pub(crate) class WinProcBlock : Closeable {
     mem : Blob = new Blob(sizeof<WinProcState>());
 
     /** A block with nothing pending and focus assumed. */
-    constructor() {
+    WinProcBlock() {
         unsafe {
             var st : ptr<WinProcState> = self.mem.at() as ptr<WinProcState>;
             (*st).focused = 1;

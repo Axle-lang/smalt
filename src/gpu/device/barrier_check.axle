@@ -46,7 +46,7 @@ pub(crate) class BarrierCheck {
     dice : Dice;
 
     /** For batches of up to `commands` commands, drawn from `seed`. */
-    constructor(seed : i32, commands : i32) {
+    BarrierCheck(seed : i32, commands : i32) {
         self.plan = new BarrierPlan();
         let n : i64 = commands as i64;
         self.uses = new ResourceUse[n * (JUDGE_USES as i64)];

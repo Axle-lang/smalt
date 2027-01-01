@@ -56,7 +56,7 @@ pub(crate) class SysAudio : Closeable {
     retry : RetryPace = new RetryPace();
 
     /** Open the default output device. */
-    constructor() {
+    SysAudio() {
         self.device.connect();
     }
 

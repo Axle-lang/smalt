@@ -104,7 +104,7 @@ class PoolCore {
     pub(file) nJobs : i32;
 
     /** Every slot holding the idle pass until something is attached there. */
-    constructor() {
+    PoolCore() {
         self.nJobs = 0;
         self.jobs = new Job[POOL_JOBS as i64];
         for (i of 0..POOL_JOBS) {
@@ -149,7 +149,7 @@ pub class WorkerPool : Closeable {
      * nothing else.
      * @param crew  workers to start, over and above the calling thread
      */
-    constructor(crew : i32) {
+    WorkerPool(crew : i32) {
         var want : i32 = crew;
         if (want < 0) {
             want = 0;

@@ -69,7 +69,7 @@ pub(crate) class SysBlit : Closeable {
      */
     args : WlArgs = new WlArgs();
 
-    constructor() {
+    SysBlit() {
         unsafe {
             Raw::clear(self.info.at(), sizeof<WlBlitHeader>());
             var header : ptr<WlBlitHeader> = self.info.at() as ptr<WlBlitHeader>;

@@ -29,7 +29,7 @@ pub(crate) class ShaderStage {
     special : VkSpecializationInfo[];
 
     /** Entry point `entry` of the `bytes` bytes of SPIR-V in `code`, as stage `stage`. */
-    constructor(
+    ShaderStage(
         ctx : VkContext,
         stage : i32,
         code : i32[],

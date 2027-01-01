@@ -158,7 +158,7 @@ pub(crate) class VkContext {
     desc : ContextDesc;
 
     /** Load Vulkan and make an instance with `extensions`. */
-    constructor(own desc : ContextDesc, extensions : VkNames) ! PlatformError {
+    VkContext(own desc : ContextDesc, extensions : VkNames) ! PlatformError {
         self.table = new VkTable(SysGpuLoader::entry());
         self.limits = VkLimits { kind: GpuKind::Other };
         self.features = VkFeatures { anisotropy: false };

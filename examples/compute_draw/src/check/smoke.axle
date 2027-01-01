@@ -31,7 +31,7 @@ pub(crate) class Smoke {
     scene  : Scene;
 
     /** Of `relief`, which shows `waves`, seen from straight above over black. */
-    constructor(own waves : Waves, own relief : Relief) {
+    Smoke(own waves : Waves, own relief : Relief) {
         self.waves = waves;
         self.relief = relief;
         self.scene = new Scene(1);

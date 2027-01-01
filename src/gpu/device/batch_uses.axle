@@ -26,7 +26,7 @@ pub(crate) class BatchUses {
     pub(crate) plan : BarrierPlan;
 
     /** With a planner that has seen nothing. */
-    constructor() {
+    BatchUses() {
         self.plan = new BarrierPlan();
     }
 

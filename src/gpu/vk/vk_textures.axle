@@ -108,7 +108,7 @@ pub(crate) class VkTextures {
     pub(crate) lastError : i32 = 0;
 
     /** A table of `capacity` texture slots. */
-    constructor(capacity : i32) {
+    VkTextures(capacity : i32) {
         self.cap = capacity.max(1);
         let n : i64 = self.cap as i64;
         self.live = new i32[n];

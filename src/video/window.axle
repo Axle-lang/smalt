@@ -132,7 +132,7 @@ pub class Window : Closeable {
      * booleans — a bit pattern crossing the seam would have to mean the
      * same thing on every platform, and what each flag costs does not.
      */
-    constructor(app : ptr, title : string, w : i32, h : i32, flags : i32) ! PlatformError {
+    Window(app : ptr, title : string, w : i32, h : i32, flags : i32) ! PlatformError {
         self.sys = new SysWindow(
             app,
             title,

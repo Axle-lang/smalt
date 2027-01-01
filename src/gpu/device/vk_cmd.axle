@@ -43,7 +43,7 @@ pub(crate) class VkCmd {
     memBarrier : VkMemoryBarrier[];
 
     /** Make the pool for `ctx`'s queue family; 0 in `pool` when the driver refused. */
-    constructor(ctx : VkContext) {
+    VkCmd(ctx : VkContext) {
         self.change = new VkImageMemoryBarrier[1];
         self.memBarrier = new VkMemoryBarrier[1];
         var info : VkCommandPoolCreateInfo = VkInit::commandPoolCreateInfo();

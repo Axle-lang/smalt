@@ -33,7 +33,7 @@ class Level {
     grid : i32[];
 
     /** A fresh level: all empty air, then the course is painted in. */
-    constructor() {
+    Level() {
         let n : i32 = levelCols * levelRows;
         self.grid = new i32[n];
         var i : i32 = 0;

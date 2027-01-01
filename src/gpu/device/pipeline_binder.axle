@@ -33,7 +33,7 @@ pub(crate) class PipelineBinder {
     sets : i64[];
 
     /** Nothing bound. */
-    constructor(point : i32, stages : i32) {
+    PipelineBinder(point : i32, stages : i32) {
         self.point = point;
         self.stages = stages;
         self.sets = new i64[1];

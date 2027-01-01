@@ -1,7 +1,7 @@
 [package]
 name = "bc_check"
 version = "0.1.0"
-axle = ">=0.25"
+axle = ">=0.26"
 
 [dependencies]
 smalt = { path = "../.." }

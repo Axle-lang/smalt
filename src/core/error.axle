@@ -14,7 +14,7 @@
 /** A platform call the library depends on did not succeed. */
 pub exception PlatformError {
     /** Carry the failing call and what it reported. */
-    constructor(message : string) {
+    PlatformError(message : string) {
         super(message);
     }
 }

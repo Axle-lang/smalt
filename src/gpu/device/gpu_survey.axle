@@ -57,7 +57,7 @@ pub(crate) class GpuSurvey : QueueFilter {
     pub(crate) lacked : bool = false;
 
     /** Look at every GPU of `ctx`'s instance, for `desc`. */
-    constructor(ctx : VkContext, probe : VkProbeTable, desc : GpuDesc) ! PlatformError {
+    GpuSurvey(ctx : VkContext, probe : VkProbeTable, desc : GpuDesc) ! PlatformError {
         self.physicals = VkAdapter::devicesOf(ctx.table, ctx.instance);
         self.infos = new GpuInfo[self.physicals.length];
         self.allowed = new i32[self.physicals.length];

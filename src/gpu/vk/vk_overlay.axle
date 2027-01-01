@@ -74,7 +74,7 @@ pub(crate) class VkOverlay {
     view    : ViewArea;
 
     /** No texture yet, no staging buffers. */
-    constructor() {
+    VkOverlay() {
         self.staging = new RoomyBuffer[FRAMES_IN_FLIGHT as i64];
         for (i of 0..self.staging.length) {
             self.staging[i] = new RoomyBuffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemUse::Staging);

@@ -33,7 +33,7 @@ pub(crate) class Fluid : Closeable {
     batch : GpuBatch;
 
     /** The water of `tank` at rest, on `gpu`, for `kernels` or `threads` threads to move. */
-    constructor(
+    Fluid(
         mut gpu : GpuDevice,
         tank : Tank,
         kernels : WaterKernels,

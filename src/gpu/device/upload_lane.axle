@@ -45,7 +45,7 @@ pub(crate) class UploadLane {
     pub(crate) lastError : i32 = 0;
 
     /** Nothing sent. */
-    constructor() {
+    UploadLane() {
         self.slots = new LaneSlot[LANE_SLOTS];
         self.sending = new i64[1];
     }

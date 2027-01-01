@@ -123,7 +123,7 @@ pub class VkTable {
     pCmdCopyImageToBuffer : ptr = Raw::nil();
 
     /** A table over the loader's `vkGetInstanceProcAddr`. */
-    constructor(getProc : ptr) {
+    VkTable(getProc : ptr) {
         self.getProc = getProc;
     }
 

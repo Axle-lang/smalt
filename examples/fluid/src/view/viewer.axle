@@ -40,7 +40,7 @@ pub(crate) class Viewer {
     cpuName : string;
 
     /** To show in `picture` water that is on `gpu`. */
-    constructor(own picture : Picture, mut gpu : GpuDevice) ! GpuError {
+    Viewer(own picture : Picture, mut gpu : GpuDevice) ! GpuError {
         self.level = Options::tank();
         self.kernels = WaterKernels::on(mut gpu, WaterKernels::takesHalves(gpu));
         self.fluid = Viewer::pour(gpu, self.level, self.kernels);

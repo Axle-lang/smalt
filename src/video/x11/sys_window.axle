@@ -156,7 +156,7 @@ pub(crate) class SysWindow : Closeable {
      * decoration *around* it, so the requested size is the drawable one
      * by construction.
      */
-    constructor(
+    SysWindow(
         app : ptr,
         title : string,
         w : i32,

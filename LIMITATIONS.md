@@ -30,7 +30,8 @@ account of what it does not do.
 
 **It runs on Windows on a GPU, and on Linux on a software one.** With axle 0.25.0, on Windows,
 `gpu_cube --smoke`, `gpu_shaders` and `bc_check` run on one AMD discrete GPU under the Khronos
-validation layer, synchronization checks included, without one message. The first two do the same
+validation layer, synchronization checks included, without one message; with 0.26.1 they pass there
+too, run without the layer. The first two do the same
 on Linux through X11 and through Wayland, on lavapipe, a Vulkan that runs on the CPU; CI repeats
 the X11 run on every push (`tools/vulkan_check.sh`). Not established: any NVIDIA or Intel driver,
 or a real GPU on Linux; that the built-in shading's picture is right (its pixels are compared between versions, not

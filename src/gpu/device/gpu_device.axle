@@ -69,7 +69,7 @@ pub class GpuDevice : Closeable {
     lent : bool = false;
 
     /** Open the best GPU that has what `desc` needs, or the one it names. */
-    constructor(desc : GpuDesc) ! GpuError {
+    GpuDevice(desc : GpuDesc) ! GpuError {
         let vulkan : GpuOpening = GpuOpening::begin(desc);
         let info : GpuInfo = vulkan.choose(desc);
         self.core = new DeviceCore(own vulkan, own info);
@@ -83,7 +83,7 @@ pub class GpuDevice : Closeable {
     }
 
     /** The device of `core`, whose maker closes it. */
-    constructor(own core : DeviceCore) {
+    GpuDevice(own core : DeviceCore) {
         self.core = core;
         self.lent = true;
     }

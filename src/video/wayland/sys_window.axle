@@ -81,7 +81,7 @@ pub(crate) class SysWindow : Closeable {
     /** This window's own argument block — see [`WlArgs`]. */
     args : WlArgs;
 
-    constructor(
+    SysWindow(
         app : ptr,
         title : string,
         w : i32,

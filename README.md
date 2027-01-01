@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://axle-lang.dev"><img alt="Powered by Axle" src="https://img.shields.io/badge/powered%20by-Axle-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
-  <a href="https://axle-lang.dev"><img alt="Axle 0.25.0+" src="https://img.shields.io/badge/axle-0.25.0%2B-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
+  <a href="https://axle-lang.dev"><img alt="Axle 0.26.0+" src="https://img.shields.io/badge/axle-0.26.0%2B-5B4BE1?style=for-the-badge&labelColor=1b1b2b"></a>
 </p>
 <p align="center">
   <img alt="Rendering: CPU or Vulkan" src="https://img.shields.io/badge/rendering-CPU%20%C2%B7%20Vulkan-FF7A45?style=flat-square&labelColor=1b1b2b">
@@ -182,13 +182,13 @@ That is the whole setup. No DLL beside the binary, no `[link]` section — `gdi3
 
 ### Prerequisite
 
-Only the Axle compiler, **v0.25.0 or newer**:
+Only the Axle compiler, **v0.26.0 or newer**:
 
 ```bash
-axle --version      # must print 0.25.0 or higher
+axle --version      # must print 0.26.0 or higher
 ```
 
-0.25 is a floor, not a preference: it is what CI builds with. The spellings came in 0.20:
+0.26 is a floor, not a preference: calx asks for it too. The spellings came in 0.20:
 annotations are values —
 `@layout(packed)`, `@link(symbol = "…")` — and an array is made with
 `new T[n]` (there is no `malloc<T>`); a shared object is `share new X(…)`;
@@ -200,15 +200,16 @@ memory released by hand is the statement `drop value;` (`free` is gone, and
 out of a place and then changed is copied on purpose, `var b = copy self.back;`, or the place
 itself is written. An enum's tag type follows `as` (`enum Level as i8 { … }`; `:` lists traits),
 `dyn` is not written (a trait name is the type of any value implementing it), and a lossy numeric
-conversion is never implicit. An older compiler does not know these spellings, so there is no
-version that builds both.
+conversion is never implicit. 0.26 names a constructor after its class (`Camera(…)` inside
+`class Camera`), and a method that takes no `self` is `static`. An older compiler does not know
+these spellings, so there is no version that builds both.
 
 <details>
 <summary><b>Missing or older? Install / upgrade Axle →</b></summary>
 
 <br>
 
-- **Windows** — install the x64 `.msi` from the `v0.25.0` (or newer) release; it puts `axle.exe` in `C:\Program Files (x86)\Axle\` and on your `PATH`.
+- **Windows** — install the x64 `.msi` from the `v0.26.0` (or newer) release; it puts `axle.exe` in `C:\Program Files (x86)\Axle\` and on your `PATH`.
 - **Other platforms** — see [axle-lang.dev](https://axle-lang.dev).
 
 On Linux, the X11 port needs `libx11-dev` and `libasound2-dev`; the

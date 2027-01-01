@@ -29,7 +29,7 @@ pub(crate) class GpuOpening : Closeable {
     pub(crate) survey : GpuSurvey;
 
     /** Make the instance, with `extensions`, and look at the GPUs. */
-    constructor(desc : GpuDesc, extensions : VkNames) ! PlatformError {
+    GpuOpening(desc : GpuDesc, extensions : VkNames) ! PlatformError {
         let ctx = new VkContext(
             ContextDesc {
                 appName: desc.appName,

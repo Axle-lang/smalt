@@ -30,7 +30,7 @@ pub(crate) class DeviceSamplers {
     entries : SamplerEntry[];
 
     /** None; the handles' generations start at `seed`. */
-    constructor(seed : i32) {
+    DeviceSamplers(seed : i32) {
         self.table = new HandleTable(DeviceSamplers::MAX, seed);
         self.entries = new SamplerEntry[0];
     }

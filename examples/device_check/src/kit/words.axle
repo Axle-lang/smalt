@@ -11,7 +11,7 @@ pub(crate) class Words : Closeable {
     pub(crate) bytes : i64;
 
     /** `bytes` zeroed bytes. */
-    constructor(bytes : i64) {
+    Words(bytes : i64) {
         self.at = Mem::takeZeroed(bytes);
         self.bytes = bytes;
     }

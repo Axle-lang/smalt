@@ -44,7 +44,7 @@ class Blob : Closeable {
     size : i64;
 
     /** Take `size` bytes and zero them. */
-    constructor(size : i64) {
+    Blob(size : i64) {
         if (size <= 0) {
             panicMsg("smalt: a Blob must be at least one byte");
         }

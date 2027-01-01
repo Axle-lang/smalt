@@ -179,7 +179,7 @@ pub class Scene {
     passN  : i32 = 0;
 
     /** An empty scene with room for `draws` draws to start with. */
-    constructor(draws : i32) {
+    Scene(draws : i32) {
         self.cap = draws.max(16).min(Scene::MAX_DRAWS);
         self.items = new DrawItem[self.cap as i64];
         self.order = new i32[self.cap as i64];

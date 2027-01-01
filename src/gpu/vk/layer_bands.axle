@@ -43,7 +43,7 @@ pub(crate) class LayerBands {
     count : i64 = 0;
 
     /** None. */
-    constructor() {
+    LayerBands() {
         self.bands = new LayerBand[0];
     }
 

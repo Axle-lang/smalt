@@ -39,7 +39,7 @@ pub(crate) class PcmDevice : Closeable {
     pub(crate) opened : bool = false;
 
     /** Not open yet. */
-    constructor() {}
+    PcmDevice() {}
 
     /** The `snd_pcm_t`. */
     pub(file) fn pcm(self) : ptr {

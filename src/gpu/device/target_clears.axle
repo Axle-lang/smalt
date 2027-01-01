@@ -22,7 +22,7 @@ pub(crate) class TargetClears {
     pub(crate) count : i32 = 0;
 
     /** For no image. */
-    constructor() {
+    TargetClears() {
         self.words = new i32[((PASS_COLORS + 1) as i64) * CLEAR_WORDS];
     }
 

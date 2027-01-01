@@ -17,7 +17,7 @@ pub class VkRasterTable {
     pCmdDrawIndexedIndirect : ptr = Raw::nil();
 
     /** An empty table; `load` fills it. */
-    constructor() {}
+    VkRasterTable() {}
 
     /** Resolve every command through `table` against `instance`; the first missing name, or "". */
     pub fn load(mut self, table : VkTable, instance : i64) : string {

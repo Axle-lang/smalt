@@ -52,7 +52,7 @@ pub class SoftDevice : RenderDevice, Closeable {
     light     : DirectionalLight = DirectionalLight::noon();
 
     /** A device drawing at `w` by `h`, with a default light and no camera. */
-    constructor(w : i32, h : i32) {
+    SoftDevice(w : i32, h : i32) {
         self.target = new RenderTarget(w, h);
     }
 

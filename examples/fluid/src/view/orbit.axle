@@ -24,7 +24,7 @@ pub(crate) class Orbit {
     above  : f64 = 0.35;
     away   : f64 = 0.95;
 
-    constructor() {
+    Orbit() {
         self.camera = new Camera();
     }
 

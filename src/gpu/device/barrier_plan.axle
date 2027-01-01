@@ -133,7 +133,7 @@ pub(crate) class BarrierPlan {
     hostWrites : i32 = 0;
 
     /** Nothing planned yet. */
-    constructor() {
+    BarrierPlan() {
         self.writes = new LastWrite[0];
         self.reads = new i64[0];
         self.ordered = new i64[(LANES * LANES) as i64];

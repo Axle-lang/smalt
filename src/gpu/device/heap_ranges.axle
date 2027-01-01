@@ -31,7 +31,7 @@ pub(crate) class HeapRanges {
     list : FreeRange[] = new FreeRange[0];
 
     /** The list of no block; `open` gives it one. */
-    constructor() {}
+    HeapRanges() {}
 
     /** Start over with a block of `size` bytes, all free. */
     pub(crate) fn open(mut self, size : i64) : void {

@@ -28,7 +28,7 @@ pub class Mesh {
     indexCount  : i32;
 
     /** Storage for `vertices` corners and `indices` index slots. */
-    constructor(vertices : i32, indices : i32) {
+    Mesh(vertices : i32, indices : i32) {
         self.vertexCount = vertices.max(1);
         self.indexCount = indices.max(Mesh::TRIANGLE_CORNERS);
         self.verts = new Vertex[self.vertexCount as i64];

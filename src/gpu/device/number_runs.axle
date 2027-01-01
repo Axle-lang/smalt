@@ -26,7 +26,7 @@ pub(crate) class NumberRuns {
     high : i32 = 0;
 
     /** None given out. */
-    constructor() {
+    NumberRuns() {
         self.shelves = new RunShelf[0];
         self.below = new i32[0];
     }

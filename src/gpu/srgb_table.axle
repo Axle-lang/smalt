@@ -29,7 +29,7 @@ pub(crate) class SrgbTable {
     starts : i32[];
 
     /** Empty: `fill` makes it answer. */
-    constructor() {
+    SrgbTable() {
         self.lights = new f64[0];
         self.least = new f64[0];
         self.starts = new i32[0];

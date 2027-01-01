@@ -52,7 +52,7 @@ pub class GpuPresenter : Closeable {
      * Open the best GPU that has what `desc` needs and can show `win`. With `vsync`, `show` keeps
      * pace with the display. One window has one presenter, or one renderer.
      */
-    constructor(win : Window, desc : GpuDesc, vsync : bool) ! GpuError {
+    GpuPresenter(win : Window, desc : GpuDesc, vsync : bool) ! GpuError {
         let screen = new WindowDevice(win, desc);
         self.frames = new WindowFrames(own screen, win.width(), win.height(), vsync);
         self.winId = Raw::addr(win.sys.handle());

@@ -54,7 +54,7 @@ pub(crate) class SysDir {
     }
 
     /** The UTF-8 text of the NUL-terminated UTF-16 `cFileName` of the record at `record`. */
-    fn nameOf(record : ptr) : string {
+    static fn nameOf(record : ptr) : string {
         let text : StringBuilder = new StringBuilder();
         var i : i64 = 0;
         while (i < DIR_FIND_NAME_UNITS) {

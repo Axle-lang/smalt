@@ -19,7 +19,7 @@ pub(crate) class SetShelf {
     count : i64 = 0;
 
     /** Empty. */
-    constructor() {
+    SetShelf() {
         self.ring = new ShelvedSet[0];
     }
 

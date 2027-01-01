@@ -39,7 +39,7 @@ pub(crate) class NarrowFeatures {
     pub(crate) first : i64 = 0;
 
     /** Ask for those of `caps`. */
-    constructor(caps : CapSet) ! PlatformError {
+    NarrowFeatures(caps : CapSet) ! PlatformError {
         let known : Cap[] = NarrowFeatures::known();
         var bytes : i64 = 0;
         for (i of 0..known.length) {

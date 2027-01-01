@@ -5,7 +5,7 @@ the design: what a game writes, what is behind it, who owns what, how it is chec
 because it is the reason the work was done — how a CPU-rasterised game such as
 [voxel-axle](https://github.com/Axle-lang/voxel-axle) moves onto it.
 
-> **Status.** It builds with `axle` 0.25.0 on Windows, `examples/gpu_check` passes,
+> **Status.** It builds with `axle` 0.26.1 on Windows, `examples/gpu_check` passes,
 > `examples/gpu_cube --gpu --smoke` draws, re-uploads, reads a frame back and tears down on a
 > discrete GPU through Vulkan (and `--software` on the CPU), and `examples/gpu_shaders` runs a
 > program's own mesh, background and pass shaders and checks the frame it reads back.

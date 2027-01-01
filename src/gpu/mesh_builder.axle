@@ -127,7 +127,7 @@ pub class MeshBuilder {
     extI    : i64 = 0;
 
     /** A builder with room for `vertices` corners and `indices` index slots to start with. */
-    constructor(vertices : i32, indices : i32) {
+    MeshBuilder(vertices : i32, indices : i32) {
         self.vcap = vertices.max(4).min(MeshBuilder::MAX_VERTICES);
         self.icap = indices.max(6).min(MeshBuilder::MAX_INDICES);
         self.verts = new i32[(self.vcap as i64) * (MeshBuilder::VERTEX_WORDS as i64)];

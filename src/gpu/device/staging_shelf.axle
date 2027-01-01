@@ -23,7 +23,7 @@ pub(crate) class StagingShelf {
     blocks : StagingBlock[];
 
     /** Room for `count`: as many as there can be unfinished batches. */
-    constructor(count : i64) {
+    StagingShelf(count : i64) {
         self.blocks = new StagingBlock[count];
     }
 

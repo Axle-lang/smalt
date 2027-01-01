@@ -14,7 +14,7 @@ pub(crate) class Dice {
     state : i64;
 
     /** The sequence that starts from `seed`. */
-    constructor(seed : i64) {
+    Dice(seed : i64) {
         self.state = seed | 1;
     }
 

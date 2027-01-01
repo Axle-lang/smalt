@@ -36,7 +36,7 @@ pub(crate) class KeptPipelines : Closeable {
     pub(crate) bytes : i64 = 0;
 
     /** Room for `bytes` bytes of data; for none when there is no memory. */
-    constructor(bytes : i64) {
+    KeptPipelines(bytes : i64) {
         self.file = Mem::takeZeroed(KEPT_HEAD + bytes);
         if (self.file != 0) {
             self.bytes = bytes;

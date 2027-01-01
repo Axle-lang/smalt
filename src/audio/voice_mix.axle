@@ -64,7 +64,7 @@ pub class VoiceMix : Closeable {
     sums : f64[];
 
     /** Every voice idle. */
-    constructor() {
+    VoiceMix() {
         self.voices = new Voice[VoiceMix::VOICES as i64];
         for (i of 0..self.voices.length) {
             self.voices[i] = Voice { active: false };

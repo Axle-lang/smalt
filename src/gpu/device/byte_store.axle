@@ -14,7 +14,7 @@ pub(crate) class ByteStore {
     used  : i64 = 0;
 
     /** Empty, with room for a little. */
-    constructor() {
+    ByteStore() {
         self.words = new i64[64];
     }
 

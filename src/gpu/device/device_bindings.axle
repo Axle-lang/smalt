@@ -35,7 +35,7 @@ pub(crate) class DeviceBindings {
     given : Bound[];
 
     /** None; the handles' generations start at `seed`. */
-    constructor(seed : i32) {
+    DeviceBindings(seed : i32) {
         self.table = new HandleTable(DeviceBindings::MAX, seed);
         self.entries = new BindingEntry[0];
         self.given = new Bound[0];

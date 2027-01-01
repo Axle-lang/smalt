@@ -41,7 +41,7 @@ pub(crate) class SysDir {
     }
 
     /** The text of the NUL-terminated UTF-8 `d_name` of the record at `entry`. */
-    fn nameOf(entry : ptr) : string {
+    static fn nameOf(entry : ptr) : string {
         let text : StringBuilder = new StringBuilder();
         var i : i64 = 0;
         while (i < DIRENT_NAME_BYTES) {

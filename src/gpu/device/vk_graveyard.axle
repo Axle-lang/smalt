@@ -73,7 +73,7 @@ pub(crate) class VkGraveyard {
     sets : i32 = 0;
 
     /** An empty graveyard. */
-    constructor() {
+    VkGraveyard() {
         let n : i64 = VkGraveyard::CAPACITY as i64;
         self.kinds = new i32[n];
         self.handles = new i64[n];

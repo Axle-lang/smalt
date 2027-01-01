@@ -36,7 +36,7 @@ pub(crate) class VkNames {
     base : i64 = 0;
 
     /** An empty list. */
-    constructor() {
+    VkNames() {
         self.base = Mem::takeZeroed(NAMES_TABLE_BYTES + (NAMES_MAX as i64) * NAMES_STRIDE);
     }
 

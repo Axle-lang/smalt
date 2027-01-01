@@ -24,7 +24,7 @@ pub(crate) class Drops : Closeable {
     pub(crate) count : i32;
 
     /** The still block of `tank`. */
-    constructor(tank : Tank) {
+    Drops(tank : Tank) {
         self.count = tank.count();
         self.places = Mem::take(self.placeBytes());
         self.speeds = Mem::takeZeroed(self.speedBytes());

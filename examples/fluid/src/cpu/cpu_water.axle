@@ -27,7 +27,7 @@ class PartJob : Job {
     tables : CpuTables;
     part   : Part;
 
-    constructor(tables : CpuTables, part : Part) {
+    PartJob(tables : CpuTables, part : Part) {
         self.tables = tables;
         self.part = part;
     }
@@ -81,7 +81,7 @@ pub(crate) class CpuWater : Closeable {
     parts : i32[];
 
     /** To step `drops`, which are in `tank` and outlive this, on `threads` threads. */
-    constructor(drops : Drops, tank : Tank, threads : i32) {
+    CpuWater(drops : Drops, tank : Tank, threads : i32) {
         self.tables = CpuTables::over(drops, tank, threads);
         putInt(self.tables.starts, tank.cubes() as i64, drops.count);
         self.shares = threads;

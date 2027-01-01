@@ -80,7 +80,7 @@ pub(crate) class VkReadback {
     copyArr : VkBufferImageCopy[];
 
     /** Nothing asked for, nothing read. */
-    constructor() {
+    VkReadback() {
         self.buffer = new RoomyBuffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemUse::Readback);
         self.copyArr = new VkBufferImageCopy[1];
     }

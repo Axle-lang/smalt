@@ -48,7 +48,7 @@ pub(crate) class WaveDevice : Closeable {
     pub(crate) opened : bool = false;
 
     /** Not open yet. */
-    constructor() {
+    WaveDevice() {
         self.describe();
     }
 

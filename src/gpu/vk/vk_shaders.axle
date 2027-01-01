@@ -58,7 +58,7 @@ pub(crate) class VkShaders {
     pipes : i64[];
 
     /** A table of `capacity` shader slots. */
-    constructor(capacity : i32) {
+    VkShaders(capacity : i32) {
         self.entries = new ShaderEntry[capacity as i64];
         self.pipes = new i64[(capacity * SHADER_PIPES) as i64];
     }

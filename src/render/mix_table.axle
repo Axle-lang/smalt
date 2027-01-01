@@ -16,7 +16,7 @@ pub(crate) class MixTable {
     parts : i32[];
 
     /** For pixels moved `num`/`den` of the way towards `packed`. */
-    constructor(packed : i32, num : i32, den : i32) {
+    MixTable(packed : i32, num : i32, den : i32) {
         self.parts = new i32[768];
         for (v of 0..256) {
             let mixed : i32 = Color::mix(Color::packBytes(v, v, v), packed, num, den);

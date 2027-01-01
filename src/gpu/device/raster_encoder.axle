@@ -37,7 +37,7 @@ pub(crate) class RasterEncoder {
     height : i32 = 0;
 
     /** Ready to record. */
-    constructor() {
+    RasterEncoder() {
         self.binder = new PipelineBinder(VK_PIPELINE_BIND_POINT_GRAPHICS, RASTER_STAGES);
         self.clears = new TargetClears();
         self.view = new ViewArea();

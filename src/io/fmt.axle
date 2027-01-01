@@ -436,7 +436,7 @@ pub class Scratch : Closeable {
     used  : i32 = 0;
 
     /** A scratch of `bytes`, or the default when that is not positive. */
-    constructor(bytes : i32) {
+    Scratch(bytes : i32) {
         var n : i32 = bytes;
         if (n < FMT_FIGURE_BYTES) {
             n = Scratch::DEFAULT_BYTES;

@@ -51,7 +51,7 @@ pub(crate) class MeshCopies {
     lane : UploadLane = new UploadLane();
 
     /** Nothing waiting. */
-    constructor() {
+    MeshCopies() {
         self.waiting = new MeshCopy[0];
         self.region = new VkBufferCopy[1];
     }

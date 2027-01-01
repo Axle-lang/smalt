@@ -60,7 +60,7 @@ pub(crate) class DeviceImages {
     pub(crate) views : ImageViews;
 
     /** None; the handles' generations start at `seed`. */
-    constructor(seed : i32) {
+    DeviceImages(seed : i32) {
         self.table = new HandleTable(DeviceImages::MAX, seed);
         self.entries = new ImageEntry[0];
         self.parts = new NumberRuns();
