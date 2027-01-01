@@ -45,7 +45,7 @@ pub(crate) class Smoke {
         mut clock : Clock,
         mut events : Events
     ) : i32 ! PlatformError, GpuError {
-        let gfx = new Renderer(win, Options::renderer());
+        let gfx : Shared<Renderer> = share new Renderer(win, Options::renderer());
         defer gfx.close();
         println("renderer: ${gfx.backendName()}");
         if (!gfx.isGpu()) {
@@ -77,7 +77,7 @@ pub(crate) class Smoke {
     /** One frame at `time`; then the bindings and the shader are remade while it is drawn. */
     fn step(
         mut self,
-        mut gfx : Renderer,
+        mut gfx : Shared<Renderer>,
         mut gpu : GpuDevice,
         win : Window,
         time : f64
@@ -89,7 +89,7 @@ pub(crate) class Smoke {
     }
 
     /** Draw a frame of nothing but the relief. */
-    fn draw(mut self, mut gfx : Renderer, win : Window) : void {
+    fn draw(mut self, mut gfx : Shared<Renderer>, win : Window) : void {
         self.scene.reset();
         self.relief.addTo(mut self.scene, Mat4d::identity());
         gfx.render(mut self.scene, win);
@@ -98,7 +98,7 @@ pub(crate) class Smoke {
     /** A frame has what the kernels sent right before it made; 1 when not. */
     fn showsLatest(
         mut self,
-        mut gfx : Renderer,
+        mut gfx : Shared<Renderer>,
         mut gpu : GpuDevice,
         win : Window
     ) : i32 ! GpuError {
@@ -112,13 +112,12 @@ pub(crate) class Smoke {
     /** Frames show their own waves while another thread sends its own; how many claims failed. */
     fn sharesDevice(
         mut self,
-        mut gfx : Renderer,
+        mut gfx : Shared<Renderer>,
         mut gpu : GpuDevice,
         win : Window
     ) : i32 ! GpuError {
-        let lent : GpuDevice = gfx.device();
         let crowd = new Crowd();
-        let other = spawn crowdWork(mut lent, crowd);
+        let other = spawn crowdWork(mut gfx, crowd);
         crowd.awaitFirst();
         let failed : i32 = self.framesBeside(crowd, mut gfx, mut gpu, win);
         crowd.over.set(true);
@@ -129,7 +128,7 @@ pub(crate) class Smoke {
     fn framesBeside(
         mut self,
         crowd : Crowd,
-        mut gfx : Renderer,
+        mut gfx : Shared<Renderer>,
         mut gpu : GpuDevice,
         win : Window
     ) : i32 ! GpuError {
@@ -167,7 +166,7 @@ pub(crate) class Smoke {
     /** A pass shows its texture, and is skipped once the image is released; how many are not so. */
     fn skipsPass(
         mut self,
-        mut gfx : Renderer,
+        mut gfx : Shared<Renderer>,
         mut gpu : GpuDevice,
         win : Window
     ) : i32 ! GpuError {
@@ -197,7 +196,7 @@ pub(crate) class Smoke {
     /** Draw the relief, then the pass `veil` with `cover` over it, and read the frame back. */
     fn drawUnder(
         mut self,
-        mut gfx : Renderer,
+        mut gfx : Shared<Renderer>,
         win : Window,
         veil : ShaderHandle,
         cover : TextureHandle
@@ -210,7 +209,7 @@ pub(crate) class Smoke {
     }
 
     /** A draw that reads a released buffer is not made, and the frame is; 1 when not. */
-    fn leavesOut(mut self, mut gfx : Renderer, mut gpu : GpuDevice, win : Window) : i32 {
+    fn leavesOut(mut self, mut gfx : Shared<Renderer>, mut gpu : GpuDevice, win : Window) : i32 {
         gpu.releaseBuffer(self.waves.heights);
         gfx.captureNext();
         self.draw(mut gfx, win);
@@ -219,7 +218,7 @@ pub(crate) class Smoke {
     }
 
     /** An image of whole numbers is refused as a texture, with a reason; 1 when not. */
-    static fn refusesNumbers(mut gfx : Renderer, mut gpu : GpuDevice) : i32 ! GpuError {
+    static fn refusesNumbers(mut gfx : Shared<Renderer>, mut gpu : GpuDevice) : i32 ! GpuError {
         let numbers : ImageHandle = gpu.image(ImageDesc {
             format: ImageFormat::R32Uint,
             width: 4,

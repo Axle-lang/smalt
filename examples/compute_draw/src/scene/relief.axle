@@ -51,7 +51,7 @@ pub(crate) class Relief {
     }
 
     /** Draw with the shader made anew; frames still on their way have the old one. */
-    pub(crate) fn reshade(mut self, mut gfx : Renderer) : void {
+    pub(crate) fn reshade(mut self, mut gfx : Shared<Renderer>) : void {
         gfx.releaseShader(self.shader);
         self.shader = gfx.uploadShader(Relief::shading());
     }

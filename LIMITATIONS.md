@@ -230,7 +230,8 @@ else, and cannot be that mistake.
 
 `Mixer` takes its own lock and is safe to `play` from one thread while
 `mixerLoop` pumps it from another. `GpuDevice` takes one too, and any thread
-may call it. **Nothing else here is.** A `Window`,
+may call it. A task cannot borrow a renderer's device (E0509 since 0.26): hold the renderer as
+`Shared<Renderer>` and let the task call `device()`. **Nothing else here is.** A `Window`,
 an `Events`, a `Surface`, a `SoftDevice` belong to one thread — the one
 that created the window — and the OS event path on both platforms
 requires it.

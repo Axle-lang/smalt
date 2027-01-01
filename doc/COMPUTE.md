@@ -264,6 +264,9 @@ turns on the Khronos layer, where it is installed.
 
 Any thread may call any method of a `GpuDevice`: each takes the device's lock, but `wait` does not
 keep it while the GPU works. To share one, hold it as `Shared<GpuDevice>` (`share new GpuDevice(…)`).
+The device of a renderer is lent, and a task may not borrow it: hold the renderer as `Shared<Renderer>`,
+give the task that, and call `device()` there. The functions it is passed to take a `Shared<Renderer>` too
+(`examples/compute_draw`).
 
 `submit` waits when 32 batches are unfinished, holding the lock until the oldest is over.
 

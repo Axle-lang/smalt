@@ -54,7 +54,7 @@ fn run() : i32 ! PlatformError, GpuError {
         Viewer::showPicture(mut win, mut clock, mut events);
         return 0;
     }
-    let gfx = new Renderer(win, Options::renderer());
+    let gfx : Shared<Renderer> = share new Renderer(win, Options::renderer());
     defer gfx.close();
     println("renderer: ${gfx.backendName()}");
     if (!gfx.isGpu()) {

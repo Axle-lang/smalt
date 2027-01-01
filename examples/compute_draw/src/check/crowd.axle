@@ -8,7 +8,7 @@ use std::concurrent::{AtomicBoolean, AtomicI32};
 
 use std::sys::sleep;
 
-use smalt::{BufferDesc, BufferHandle, BufferMemory, GpuBatch, GpuDevice, GpuError, Mem};
+use smalt::{BufferDesc, BufferHandle, BufferMemory, GpuBatch, GpuDevice, GpuError, Mem, Renderer};
 
 use crate::scene::waves::{GRID_SIDE, Waves};
 
@@ -40,9 +40,13 @@ pub(crate) class Crowd {
     }
 }
 
-/** Send waves to `gpu` until `crowd` is over; how many heights are wrong, or -1 for an error. */
-pub(crate) fn crowdWork(mut gpu : GpuDevice, crowd : Crowd) : i32 {
+/**
+ * Send waves to the device of `gfx` until `crowd` is over; how many heights are wrong, or -1 for an
+ * error. The handle keeps the renderer, and so its device, for as long as the thread works.
+ */
+pub(crate) fn crowdWork(mut gfx : Shared<Renderer>, crowd : Crowd) : i32 {
     try {
+        let gpu : GpuDevice = gfx.device();
         let waves = new Waves(mut gpu);
         var time : f64 = 0.0;
         for (i of 0..CROWD_ROUNDS_MOST) {
