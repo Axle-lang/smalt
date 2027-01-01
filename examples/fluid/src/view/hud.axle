@@ -25,7 +25,7 @@ pub(crate) class Hud {
     small : BitmapFont;
     large : BitmapFont;
 
-    constructor() {
+    Hud() {
         self.small = BitmapFont::baked(Face::Ui);
         self.large = BitmapFont::baked(Face::Headline);
     }

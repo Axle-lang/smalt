@@ -38,7 +38,7 @@ pub(crate) class DeviceRasters {
     facts : RasterFacts[];
 
     /** None; the handles' generations start at `seed`. */
-    constructor(seed : i32) {
+    DeviceRasters(seed : i32) {
         self.pipelines = new PipelineTable(DeviceRasters::MAX, seed);
         self.facts = new RasterFacts[0];
     }

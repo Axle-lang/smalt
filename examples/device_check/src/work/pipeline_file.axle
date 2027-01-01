@@ -36,7 +36,7 @@ pub(crate) class PipelineFile {
     fails : i32 = 0;
 
     /** On the GPU of `desc`. */
-    constructor(own desc : GpuDesc) {
+    PipelineFile(own desc : GpuDesc) {
         desc.pipelineFile = KEPT_FILE;
         self.desc = own desc;
         self.good = new Words(KEPT_MOST);

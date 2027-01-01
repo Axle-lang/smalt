@@ -42,7 +42,7 @@ class GridBuffers {
     pub counts  : BufferHandle;
 
     /** On `gpu`. */
-    constructor(mut gpu : GpuDevice) ! GpuError {
+    GridBuffers(mut gpu : GpuDevice) ! GpuError {
         let n : i64 = (GRID_SIDE as i64) * (GRID_SIDE as i64);
         self.x = Bench::deviceBuffer(mut gpu, n * 8);
         self.r = Bench::deviceBuffer(mut gpu, n * 8);
@@ -81,7 +81,7 @@ pub(crate) class Gradient {
     stages : GridStage[];
 
     /** The five kernels, bound, in the order of an iteration. */
-    constructor(mut gpu : GpuDevice) ! GpuError {
+    Gradient(mut gpu : GpuDevice) ! GpuError {
         self.on = new GridBuffers(mut gpu);
         self.stages = new GridStage[5];
         self.stages[0] = Gradient::stage(mut gpu, GridPlan {

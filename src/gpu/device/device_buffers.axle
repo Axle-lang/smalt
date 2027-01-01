@@ -45,7 +45,7 @@ pub(crate) class DeviceBuffers {
     entries : BufferEntry[];
 
     /** None; the handles' generations start at `seed`. */
-    constructor(seed : i32) {
+    DeviceBuffers(seed : i32) {
         self.table = new HandleTable(DeviceBuffers::MAX, seed);
         self.entries = new BufferEntry[0];
     }

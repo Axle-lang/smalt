@@ -51,7 +51,7 @@ pub(crate) class Waits {
     fails : i32 = 0;
 
     /** On a device of its own, of `desc`. */
-    constructor(desc : GpuDesc) ! GpuError {
+    Waits(desc : GpuDesc) ! GpuError {
         self.gpu = share new GpuDevice(desc);
         self.clock = new Clock();
         let words : BufferHandle = self.gpu.buffer(BufferDesc { bytes: (WAIT_WORDS as i64) * 4 });

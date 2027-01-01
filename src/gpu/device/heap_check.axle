@@ -26,7 +26,7 @@ pub(crate) class HeapCheck {
     dice : Dice;
 
     /** An empty block, and a generator started from `seed`. */
-    constructor(seed : i32) {
+    HeapCheck(seed : i32) {
         self.ranges = new HeapRanges();
         self.offsets = new i64[HEAPCHECK_PIECES as i64];
         self.sizes = new i64[HEAPCHECK_PIECES as i64];

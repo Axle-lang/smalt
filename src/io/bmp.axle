@@ -168,7 +168,7 @@ pub class Bmp {
         var start : i64 = 0;
         unsafe {
             let h : ptr<BMPHEADER> = data.at() as ptr<BMPHEADER>;
-            start = (*h).file.bfOffBits as i64;
+            start = h[0].file.bfOffBits as i64;
         }
         let needed : i64 = start + (rowBytes as i64) * (height as i64);
         if (needed > data.bytes()) {
@@ -345,11 +345,11 @@ pub class Bmp {
         var compression : i32 = 0;
         unsafe {
             let h : ptr<BMPHEADER> = data.at() as ptr<BMPHEADER>;
-            magic = (*h).file.bfType as i32;
-            compression = (*h).info.biCompression as i32;
-            bpp = (*h).info.biBitCount as i32;
-            width = (*h).info.biWidth;
-            rawHeight = (*h).info.biHeight;
+            magic = h[0].file.bfType as i32;
+            compression = h[0].info.biCompression as i32;
+            bpp = h[0].info.biBitCount as i32;
+            width = h[0].info.biWidth;
+            rawHeight = h[0].info.biHeight;
         }
 
         if (magic != Bmp::MAGIC) {

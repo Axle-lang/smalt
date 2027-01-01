@@ -42,7 +42,7 @@ pub class Clock : Closeable {
     sys    : SysClock = new SysClock();
 
     /** Start the clock. */
-    constructor() {
+    Clock() {
         let hz : i64 = self.sys.frequency();
         // Every later conversion divides by this. A zero would trap, so
         // a machine that answers nonsense gets a clock that runs slow
@@ -201,7 +201,7 @@ pub class FramePacer {
      * one place: the two spellings drifting apart would give a pacer
      * that targeted one rate until it was retargeted to the same one.
      */
-    constructor(fps : i32) {
+    FramePacer(fps : i32) {
         self.setRate(fps);
     }
 

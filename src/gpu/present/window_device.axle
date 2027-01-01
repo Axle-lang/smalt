@@ -24,7 +24,7 @@ pub(crate) class WindowDevice {
      * The best GPU that has what `desc` needs and can show `win`. An error leaves nothing open: a
      * window that still had a surface could not be drawn to by the CPU.
      */
-    constructor(win : Window, desc : GpuDesc) ! GpuError {
+    WindowDevice(win : Window, desc : GpuDesc) ! GpuError {
         let vulkan : GpuOpening = WindowDevice::instance(desc);
         let surface : VkSurface = WindowDevice::surfaceOf(mut vulkan, win);
         let info : GpuInfo = WindowDevice::choose(mut vulkan, mut surface, desc);

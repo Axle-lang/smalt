@@ -77,7 +77,7 @@ pub(crate) class VkTargets {
     sets : i64[];
 
     /** Nothing made yet. */
-    constructor() {
+    VkTargets() {
         let n : i64 = TARGET_COUNT as i64;
         self.colors = new GpuImage[n];
         self.colorViews = new i64[n];

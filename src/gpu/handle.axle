@@ -138,7 +138,7 @@ pub class HandleTable {
      * A table of at most `capacity` live entries (at least one), whose generations
      * start at `seed` (0 .. 2^30; see the module header).
      */
-    constructor(capacity : i32, seed : i32) {
+    HandleTable(capacity : i32, seed : i32) {
         self.cap = capacity.max(1);
         self.seed = seed & 0x3FFFFFFF;
         self.entries = new HandleEntry[0];

@@ -93,7 +93,7 @@ pub class Image {
      * so a caller's arithmetic going wrong should produce a small wrong image and
      * not a request for the address space.
      */
-    constructor(w : i32, h : i32, layers : i32) {
+    Image(w : i32, h : i32, layers : i32) {
         self.w = w.max(1).min(Image::MAX_SIDE);
         self.h = h.max(1).min(Image::MAX_SIDE);
         let plane : i64 = (self.w as i64) * (self.h as i64);

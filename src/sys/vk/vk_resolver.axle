@@ -13,7 +13,7 @@ pub class VkResolver {
     pub missing : string = "";
 
     /** For the commands of `instance`. */
-    constructor(instance : i64) {
+    VkResolver(instance : i64) {
         self.instance = instance;
     }
 

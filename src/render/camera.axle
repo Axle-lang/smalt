@@ -12,7 +12,7 @@
 // build from.
 
 use std::numeric::math;
-use calx::{Mat4d, Vec3d};
+use calx::{ClipSpace, Mat4d, Projectiond, Vec3d};
 
 /** A perspective viewer. */
 pub class Camera {
@@ -48,7 +48,7 @@ pub class Camera {
 
     /** Shift the camera by `d`, in world space. */
     pub fn translate(mut self, d : Vec3d) : void {
-        self.position = self.position.plus(d);
+        self.position = self.position.add(d);
     }
 
     /** The current yaw, in radians. */
@@ -111,7 +111,7 @@ pub class Camera {
     /** The view matrix — world space into camera space. */
     pub fn view(self) : Mat4d {
         let eye = self.eye();
-        let m = Mat4d::lookAtChecked(eye, eye.plus(self.forward()), Vec3d::unitY());
+        let m = Mat4d::lookAtChecked(eye, eye.add(self.forward()), Vec3d::unitY());
         if (m == null) {
             return Mat4d::identity();
         }
@@ -120,7 +120,13 @@ pub class Camera {
 
     /** The projection matrix — camera space into clip space. */
     pub fn projection(self) : Mat4d {
-        let m = Mat4d::perspectiveChecked(self.fov, self.aspect, self.near, self.far);
+        let m = Projectiond::perspectiveChecked(
+            ClipSpace::OpenGl,
+            self.fov,
+            self.aspect,
+            self.near,
+            self.far
+        );
         if (m == null) {
             return Mat4d::identity();
         }
@@ -129,12 +135,12 @@ pub class Camera {
 
     /** Projection times view — what a draw call multiplies the model by. */
     pub fn viewProjection(self) : Mat4d {
-        return self.projection().times(self.view());
+        return self.projection().mul(self.view());
     }
 
     /** Point the camera at `target` from where it is. */
     pub fn lookAt(mut self, target : Vec3d) : void {
-        let d = target.minus(self.eye());
+        let d = target.sub(self.eye());
         let flat = (d.x * d.x + d.z * d.z).sqrt();
         self.yaw = math::atan2(d.x, -d.z);
         self.pitch = Camera::clampPitch(math::atan2(d.y, flat));

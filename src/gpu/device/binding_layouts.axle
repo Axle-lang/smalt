@@ -44,7 +44,7 @@ class ShapeEntry {
     pub(file) shelf  : SetShelf;
 
     /** With no set yet. */
-    constructor(key : i64, layout : i64) {
+    ShapeEntry(key : i64, layout : i64) {
         self.key = key;
         self.layout = layout;
         self.shelf = new SetShelf();
@@ -63,7 +63,7 @@ pub(crate) class BindingLayouts {
     taken : i32 = 0;
 
     /** None yet. */
-    constructor() {
+    BindingLayouts() {
         self.shapes = new ShapeEntry[BINDING_SHAPES as i64];
         self.pools = new i64[BINDING_POOLS as i64];
     }

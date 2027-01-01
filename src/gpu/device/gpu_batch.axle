@@ -155,7 +155,7 @@ pub class GpuBatch {
     problem : string = "";
 
     /** An empty batch. */
-    constructor() {
+    GpuBatch() {
         self.ops = new BatchOp[0];
         self.data = new ByteStore();
         self.pushed = new PushState();

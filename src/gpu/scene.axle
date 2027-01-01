@@ -46,7 +46,7 @@
 // A scene is written by the program between `reset()` and `Renderer::render`; the
 // renderer writes the resolved slots and the order during `render` and nothing
 // else does; backends only read. The three never overlap.
-use calx::{Aabb3d, Containment, Frustumd, Mat4d, Vec3d, Vec4d};
+use calx::{Aabb3d, ClipSpace, Containment, Frustumd, Mat4d, Vec3d, Vec4d};
 
 use crate::gpu::device::gpu_handles::BindingHandle;
 use crate::gpu::handle::{MeshHandle, ShaderHandle, TextureHandle};
@@ -179,13 +179,13 @@ pub class Scene {
     passN  : i32 = 0;
 
     /** An empty scene with room for `draws` draws to start with. */
-    constructor(draws : i32) {
+    Scene(draws : i32) {
         self.cap = draws.max(16).min(Scene::MAX_DRAWS);
         self.items = new DrawItem[self.cap as i64];
         self.order = new i32[self.cap as i64];
         self.spare = new i32[self.cap as i64];
         self.lamps = new PointLight[Scene::MAX_POINT_LIGHTS as i64];
-        self.frustum = Frustumd::fromViewProjection(Mat4d::identity());
+        self.frustum = Frustumd::fromViewProjection(ClipSpace::OpenGl, Mat4d::identity());
         self.userVals = new f64[(Scene::USER_VECTORS * 4) as i64];
         for (i of 0..(Scene::USER_VECTORS * 4)) {
             self.userVals[i as i64] = 0.0;
@@ -353,7 +353,7 @@ pub class Scene {
     pub fn setCamera(mut self, camera : Camera) : void {
         self.viewProj = camera.viewProjection();
         self.eyePos = camera.eye();
-        self.frustum = Frustumd::fromViewProjection(self.viewProj);
+        self.frustum = Frustumd::fromViewProjection(ClipSpace::OpenGl, self.viewProj);
         self.hasCamera = true;
     }
 
@@ -361,7 +361,7 @@ pub class Scene {
     pub fn setViewProjection(mut self, viewProj : Mat4d, eye : Vec3d) : void {
         self.viewProj = viewProj;
         self.eyePos = eye;
-        self.frustum = Frustumd::fromViewProjection(viewProj);
+        self.frustum = Frustumd::fromViewProjection(ClipSpace::OpenGl, viewProj);
         self.hasCamera = true;
     }
 

@@ -23,7 +23,7 @@ pub(crate) class Basics {
     bound  : BindingHandle;
 
     /** The kernel and the buffer they share. */
-    constructor(mut gpu : GpuDevice) ! GpuError {
+    Basics(mut gpu : GpuDevice) ! GpuError {
         self.step = gpu.kernel(Steps::desc(BASIC_BIAS));
         self.values = Bench::deviceBuffer(mut gpu, (BASIC_COUNT as i64) * 4);
         self.bound = gpu.bind([self.values]);

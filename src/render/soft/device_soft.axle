@@ -52,7 +52,7 @@ pub class SoftDevice : RenderDevice, Closeable {
     light     : DirectionalLight = DirectionalLight::noon();
 
     /** A device drawing at `w` by `h`, with a default light and no camera. */
-    constructor(w : i32, h : i32) {
+    SoftDevice(w : i32, h : i32) {
         self.target = new RenderTarget(w, h);
     }
 
@@ -167,7 +167,7 @@ pub class SoftDevice : RenderDevice, Closeable {
      * nothing in the library produces one.
      */
     pub(file) static fn toClip(v : Vertex, mvp : Mat4d, model : Mat4d) : ClipVertex {
-        let clip = mvp.apply(Vec4d::fromVec3(v.position, 1.0));
+        let clip = mvp.mulVec(Vec4d::fromVec3(v.position, 1.0));
         let world = model.transformPoint(v.position);
         let normal = model.transformDirection(v.normal);
         return ClipVertex::make(
@@ -194,7 +194,7 @@ pub class SoftDevice : RenderDevice, Closeable {
         tex : Texture,
         material : Material
     ) : void {
-        let mvp = self.viewProj.times(model);
+        let mvp = self.viewProj.mul(model);
         let sh = Shading::make(material, self.light, Vec3d::make(self.eyeX, self.eyeY, self.eyeZ));
         let count = mesh.triangles();
         for (t of 0..count) {

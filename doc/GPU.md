@@ -5,7 +5,7 @@ the design: what a game writes, what is behind it, who owns what, how it is chec
 because it is the reason the work was done — how a CPU-rasterised game such as
 [voxel-axle](https://github.com/Axle-lang/voxel-axle) moves onto it.
 
-> **Status.** It builds with `axle` 0.25.0 on Windows, `examples/gpu_check` passes,
+> **Status.** It builds with `axle` 0.26.1 on Windows, `examples/gpu_check` passes,
 > `examples/gpu_cube --gpu --smoke` draws, re-uploads, reads a frame back and tears down on a
 > discrete GPU through Vulkan (and `--software` on the CPU), and `examples/gpu_shaders` runs a
 > program's own mesh, background and pass shaders and checks the frame it reads back.
@@ -428,9 +428,9 @@ ahead of its scene pass, and nothing waits.
 **Shaders** are GLSL in `shaders/`, committed as SPIR-V (`src/gpu/vk/spirv.axle`), so a consumer
 needs no glslang. See [Changing a shader](#changing-a-shader).
 
-**Clip space** is one matrix, once: Camera and `Mat4d::perspective` stay OpenGL-convention
-everywhere in the library, and `VkFrame::clipFix` (`y' = -y`, `z' = (z + w) / 2`) is applied to
-the view-projection when the frame block is written. Counter-clockwise stays the front face.
+**Clip space** is one matrix, once: Camera and the frustum stay OpenGL-convention
+(`ClipSpace::OpenGl`) everywhere in the library, and `VkFrame::clipFix` (`y' = -y`,
+`z' = (z + w) / 2`) is applied to the view-projection when the frame block is written. Counter-clockwise stays the front face.
 
 ### Changing a shader
 

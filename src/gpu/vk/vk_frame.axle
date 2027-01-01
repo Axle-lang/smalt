@@ -22,7 +22,7 @@
 //
 // # Clip space
 //
-// `Camera` and `Mat4d::perspective` follow OpenGL: Y up, depth in [-w, w]. Vulkan
+// `Camera` projects to `ClipSpace::OpenGl`: Y up, depth in [-w, w]. Vulkan
 // clips Y down and depth in [0, w]. The whole difference is one matrix applied once,
 // here — y' = -y, z' = (z + w) / 2 — so everything above this file, including every
 // matrix a program builds, stays in the convention the rest of the library uses. It
@@ -163,7 +163,7 @@ pub(crate) class VkFrame {
         if (reversed) {
             fix = VkFrame::clipFixReversed();
         }
-        let clip : Mat4d = fix.times(scene.viewProjection());
+        let clip : Mat4d = fix.mul(scene.viewProjection());
         VkFrame::putMat4(base, FRAME_VIEW_PROJ, clip);
         let inv = clip.inverseChecked();
         if (inv == null) {

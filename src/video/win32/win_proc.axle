@@ -203,7 +203,7 @@ pub(crate) class WinProcBlock : Closeable {
     mem : Blob = new Blob(sizeof<WinProcState>());
 
     /** A block with nothing pending and focus assumed. */
-    constructor() {
+    WinProcBlock() {
         unsafe {
             var st : ptr<WinProcState> = self.mem.at() as ptr<WinProcState>;
             (*st).focused = 1;
@@ -229,7 +229,7 @@ pub(crate) class WinProcBlock : Closeable {
     pub(crate) fn destroyed(self) : bool {
         unsafe {
             let st : ptr<WinProcState> = self.mem.at() as ptr<WinProcState>;
-            return (*st).destroyed != 0;
+            return st[0].destroyed != 0;
         }
     }
 
@@ -247,7 +247,7 @@ pub(crate) class WinProcBlock : Closeable {
     pub(crate) fn width(self) : i32 {
         unsafe {
             let st : ptr<WinProcState> = self.mem.at() as ptr<WinProcState>;
-            return (*st).width;
+            return st[0].width;
         }
     }
 
@@ -255,7 +255,7 @@ pub(crate) class WinProcBlock : Closeable {
     pub(crate) fn height(self) : i32 {
         unsafe {
             let st : ptr<WinProcState> = self.mem.at() as ptr<WinProcState>;
-            return (*st).height;
+            return st[0].height;
         }
     }
 
@@ -273,7 +273,7 @@ pub(crate) class WinProcBlock : Closeable {
     pub(crate) fn focused(self) : bool {
         unsafe {
             let st : ptr<WinProcState> = self.mem.at() as ptr<WinProcState>;
-            return (*st).focused != 0;
+            return st[0].focused != 0;
         }
     }
 
@@ -291,7 +291,7 @@ pub(crate) class WinProcBlock : Closeable {
     pub(crate) fn minimised(self) : bool {
         unsafe {
             let st : ptr<WinProcState> = self.mem.at() as ptr<WinProcState>;
-            return (*st).minimised != 0;
+            return st[0].minimised != 0;
         }
     }
 

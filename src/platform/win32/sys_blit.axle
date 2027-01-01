@@ -64,7 +64,7 @@ pub(crate) class SysBlit : Closeable {
     describedH : i32 = 0;
 
     /** A blit path with no format described yet. */
-    constructor() {
+    SysBlit() {
         unsafe {
             var bmi = self.header();
             // `biSize` is the header validating itself, and it is the

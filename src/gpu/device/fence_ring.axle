@@ -39,7 +39,7 @@ pub(crate) class FenceRing {
     returned : Semaphore[];
 
     /** No fence yet. */
-    constructor() {
+    FenceRing() {
         self.fences = Mem::takeZeroed(FenceRing::SIZE * 8);
         self.spent = new bool[FenceRing::SIZE];
         self.lent = new i32[FenceRing::SIZE];

@@ -17,7 +17,7 @@ pub(crate) class DrawRefusals {
     raster : RasterHandle;
 
     /** With a target, and a raster that fits it. */
-    constructor(mut gpu : GpuDevice) ! GpuError {
+    DrawRefusals(mut gpu : GpuDevice) ! GpuError {
         self.image = DrawKit::target(mut gpu, ImageFormat::Rgba8);
         self.raster = gpu.raster(DrawKit::painter(ImageFormat::Rgba8));
     }

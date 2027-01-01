@@ -61,7 +61,7 @@ class World {
     pub(crate) nEnemies : i32;
 
     /** Build the level, spawn the hero, and lay out coins and enemies. */
-    constructor() {
+    World() {
         self.level = new Level();
         self.camX = 0.0;
         self.state = GameState::Playing;

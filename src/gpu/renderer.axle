@@ -138,7 +138,7 @@ pub class Renderer : Closeable {
      * used; `Auto` and `Software` always produce a working renderer. A negative count
      * in `desc` is read as zero (one mesh, at least, is always room for).
      */
-    constructor(win : Window, desc : RendererDesc) ! PlatformError {
+    Renderer(win : Window, desc : RendererDesc) ! PlatformError {
         // The table sizes, decided once and handed to whichever backend opens: the
         // program's meshes, and its textures plus one — the white texel, the renderer's
         // own. What a backend needs for itself (the GPU's overlay) is its own business.

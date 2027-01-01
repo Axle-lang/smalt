@@ -22,8 +22,8 @@ pub(crate) fn measure(wantWidth : bool) : i32 {
             return 0;
         }
         let app : ptr<WlApp> = token as ptr<WlApp>;
-        let w = (*app).screenW;
-        let h = (*app).screenH;
+        let w = app[0].screenW;
+        let h = app[0].screenH;
         disconnect(token);
         if (wantWidth) {
             return w;

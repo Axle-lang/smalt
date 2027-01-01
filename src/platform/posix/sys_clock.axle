@@ -77,7 +77,7 @@ pub(crate) class SysClock : Closeable {
         unsafe {
             let out = self.now.at() as ptr<timespec>;
             clock_gettime(CLOCK_MONOTONIC, out);
-            return (*out).tv_sec * NANOS_PER_SEC + (*out).tv_nsec;
+            return out[0].tv_sec * NANOS_PER_SEC + out[0].tv_nsec;
         }
     }
 

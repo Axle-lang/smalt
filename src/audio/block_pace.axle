@@ -15,7 +15,7 @@ pub(crate) class BlockPace : Closeable {
     block : i64 = 0;
 
     /** The first block begins now. */
-    constructor() {
+    BlockPace() {
         self.block = self.clock.frequency() * (AUDIO_BLOCK_FRAMES as i64) / (AUDIO_RATE as i64);
         self.restart();
     }

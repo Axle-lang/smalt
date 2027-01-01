@@ -22,7 +22,7 @@ pub(crate) class VkFrameSlots {
     ubos : GpuBuffer[];
 
     /** Empty slots; `make` fills them. */
-    constructor() {
+    VkFrameSlots() {
         let n : i64 = FRAMES_IN_FLIGHT as i64;
         self.sets = new i64[n];
         self.ubos = new GpuBuffer[n];

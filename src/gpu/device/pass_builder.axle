@@ -44,7 +44,7 @@ pub(crate) class PassBuilder {
     subpass  : VkSubpassDescription[];
 
     /** No attachment. */
-    constructor() {
+    PassBuilder() {
         self.attachments = new VkAttachmentDescription[(PASS_COLORS * 2 + 1) as i64];
         self.colors = new VkAttachmentReference[PASS_COLORS as i64];
         self.resolves = new VkAttachmentReference[PASS_COLORS as i64];

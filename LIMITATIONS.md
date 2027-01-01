@@ -30,7 +30,8 @@ account of what it does not do.
 
 **It runs on Windows on a GPU, and on Linux on a software one.** With axle 0.25.0, on Windows,
 `gpu_cube --smoke`, `gpu_shaders` and `bc_check` run on one AMD discrete GPU under the Khronos
-validation layer, synchronization checks included, without one message. The first two do the same
+validation layer, synchronization checks included, without one message; with 0.26.1 they pass there
+too, run without the layer. The first two do the same
 on Linux through X11 and through Wayland, on lavapipe, a Vulkan that runs on the CPU; CI repeats
 the X11 run on every push (`tools/vulkan_check.sh`). Not established: any NVIDIA or Intel driver,
 or a real GPU on Linux; that the built-in shading's picture is right (its pixels are compared between versions, not
@@ -229,7 +230,8 @@ else, and cannot be that mistake.
 
 `Mixer` takes its own lock and is safe to `play` from one thread while
 `mixerLoop` pumps it from another. `GpuDevice` takes one too, and any thread
-may call it. **Nothing else here is.** A `Window`,
+may call it. A task cannot borrow a renderer's device (E0509 since 0.26): hold the renderer as
+`Shared<Renderer>` and let the task call `device()`. **Nothing else here is.** A `Window`,
 an `Events`, a `Surface`, a `SoftDevice` belong to one thread — the one
 that created the window — and the OS event path on both platforms
 requires it.
@@ -279,7 +281,7 @@ saying it is taken:
 
 ### 2.4 No operator overloading
 
-`a.plus(b)`, not `a + b`, for every value type, calx's included. More verbose
+`a.add(b)` on calx's types and `a.plus(b)` on `Color`, not `a + b`. More verbose
 to write; unambiguous to read. It is also why `Color` has both a struct
 form and a set of packed-integer statics rather than one type that could
 be used arithmetically in both.
@@ -410,7 +412,7 @@ Each of these is a deliberate language decision that shapes code here:
 
 - **Division by zero traps.** It does not produce an infinity. Calx's
   plain constructors answer the IEEE consequence (NaN) and its `…Checked` forms answer `null`; smalt's `Camera` uses the checked ones and
-  falls back to the identity, and uses `Vec3d::normalizedOrZero` where a zero length must answer the zero vector.
+  falls back to the identity, and uses `Vec3d::normalizeOrZero` where a zero length must answer the zero vector.
 - **Float → int: name the rounding.** On 0.22 `as` was rejected. On 0.24.0 `2.7 as i32` compiles
   and gives 2, so `as` truncates; the library still writes `.round()`, `.floorToInt()`,
   `.truncToInt()` or `.ceilToInt()`, because the call says which rounding is meant.

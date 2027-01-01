@@ -107,7 +107,7 @@ pub(crate) class WindowFrames {
     lost  : bool = false;
 
     /** On `screen`, whose window is `w` x `h`. Nothing is built before `make` and `rebuild`. */
-    constructor(own screen : WindowDevice, w : i32, h : i32, vsync : bool) {
+    WindowFrames(own screen : WindowDevice, w : i32, h : i32, vsync : bool) {
         self.screen = screen;
         self.swap = new VkSwapchain();
         self.readback = new VkReadback();

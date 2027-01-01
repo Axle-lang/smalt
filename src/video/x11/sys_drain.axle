@@ -123,7 +123,7 @@ class SysDrain {
             while (XPending(connection(win)) > 0) {
                 XNextEvent(connection(win), scratch.at());
                 let any : ptr<XAnyEvent> = scratch.at() as ptr<XAnyEvent>;
-                let kind : i32 = (*any).type_;
+                let kind : i32 = any[0].type_;
 
                 // The window's half first: a resize, a focus edge, a
                 // close request or a destroy is latched on it and is not

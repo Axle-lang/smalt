@@ -17,7 +17,7 @@ pub(crate) class RoomyBuffer {
     memory : MemUse;
 
     /** With no room yet. */
-    constructor(usage : i32, memory : MemUse) {
+    RoomyBuffer(usage : i32, memory : MemUse) {
         self.buffer = GpuBuffer::none();
         self.usage = usage;
         self.memory = memory;

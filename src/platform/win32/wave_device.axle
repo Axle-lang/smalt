@@ -48,7 +48,7 @@ pub(crate) class WaveDevice : Closeable {
     pub(crate) opened : bool = false;
 
     /** Not open yet. */
-    constructor() {
+    WaveDevice() {
         self.describe();
     }
 
@@ -117,7 +117,7 @@ pub(crate) class WaveDevice : Closeable {
     pub(crate) fn isFree(self, i : i32) : bool {
         unsafe {
             let h = headerAt(self.headers, i);
-            return ((*h).dwFlags & (WHDR_DONE as u32)) != 0;
+            return (h[0].dwFlags & (WHDR_DONE as u32)) != 0;
         }
     }
 

@@ -20,7 +20,7 @@ const TURN_SPEED : f64 = 0.01;
 pub(crate) class Viewer {
     /** Draw with `gfx` on `win` until the window is closed or Escape is pressed. */
     pub(crate) static fn run(
-        mut gfx : Renderer,
+        mut gfx : Shared<Renderer>,
         mut win : Window,
         mut clock : Clock,
         mut events : Events

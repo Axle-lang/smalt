@@ -185,7 +185,7 @@ pub(crate) class VkBackend : GpuBackend {
      * the overlay's texture and — last, see below — a swapchain. Raises `PlatformError`,
      * having released everything made so far, when any step cannot be done.
      */
-    constructor(
+    VkBackend(
         win : Window,
         desc : RendererDesc,
         meshSlots : i32,

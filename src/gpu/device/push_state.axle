@@ -25,7 +25,7 @@ pub(crate) class PushState {
     pub(crate) high : i32 = 0;
 
     /** All zero. */
-    constructor() {
+    PushState() {
         self.current = new i32[PUSH_BYTES / 4];
         self.kept = new ByteStore();
         self.clear();

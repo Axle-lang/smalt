@@ -35,7 +35,7 @@ pub(crate) class VkInstanceMaker {
     app : VkNames;
 
     /** Ready to make an instance. */
-    constructor() {
+    VkInstanceMaker() {
         self.layers = new VkNames();
         self.app = new VkNames();
     }

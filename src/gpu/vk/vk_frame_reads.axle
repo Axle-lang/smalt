@@ -29,7 +29,7 @@ pub(crate) class VkFrameReads {
     pub(crate) count : i64 = 0;
 
     /** For no frame yet. */
-    constructor() {
+    VkFrameReads() {
         self.seen = new i64[DeviceBindings::MAX as i64];
         self.used = new BindingHandle[DeviceBindings::MAX as i64];
     }

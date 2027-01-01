@@ -16,7 +16,7 @@ pub(crate) class Refusals {
     bound  : BindingHandle;
 
     /** Something sound to misuse. */
-    constructor(mut gpu : GpuDevice) ! GpuError {
+    Refusals(mut gpu : GpuDevice) ! GpuError {
         self.kernel = gpu.kernel(Steps::desc(0));
         self.buffer = Bench::deviceBuffer(mut gpu, 256);
         self.bound = gpu.bind([self.buffer]);

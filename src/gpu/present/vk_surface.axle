@@ -45,7 +45,7 @@ pub(crate) class VkSurface : QueueFilter {
     }
 
     /** The surface of `win`, on `ctx`'s instance. */
-    constructor(ctx : VkContext, win : Window) ! PlatformError {
+    VkSurface(ctx : VkContext, win : Window) ! PlatformError {
         self.table = new VkPresentTable();
         let layout : i32 = SysVkSurface::recordLayout();
         if (layout != 0) {

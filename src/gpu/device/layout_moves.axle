@@ -18,7 +18,7 @@ pub(crate) class LayoutMoves {
     count   : i64 = 0;
 
     /** None. */
-    constructor() {
+    LayoutMoves() {
         self.records = new VkImageMemoryBarrier[0];
     }
 

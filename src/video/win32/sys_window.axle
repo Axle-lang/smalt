@@ -84,7 +84,7 @@ pub(crate) class SysWindow : Closeable {
      * each one costs is platform-specific and a bit pattern would have
      * to mean the same thing on both.
      */
-    constructor(
+    SysWindow(
         app : ptr,
         title : string,
         w : i32,

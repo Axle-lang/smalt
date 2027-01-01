@@ -101,7 +101,7 @@ pub class BitmapFont {
      * of the program, and a caller keeping a second reference would be
      * holding storage the face's destructor reclaims.
      */
-    constructor(own glyphs : i32[], own widths : i32[], rows : i32, top : i32, first : i32) {
+    BitmapFont(own glyphs : i32[], own widths : i32[], rows : i32, top : i32, first : i32) {
         self.glyphs = glyphs;
         self.widths = widths;
         self.rows = rows.max(1);

@@ -23,7 +23,7 @@ pub(crate) class DeviceKernels {
     pipelines : PipelineTable;
 
     /** None; the handles' generations start at `seed`. */
-    constructor(seed : i32) {
+    DeviceKernels(seed : i32) {
         self.pipelines = new PipelineTable(DeviceKernels::MAX, seed);
     }
 

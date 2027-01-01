@@ -91,7 +91,7 @@ pub(crate) fn handleKey(
 ) : void {
     unsafe {
         let key : ptr<XKeyEvent> = event as ptr<XKeyEvent>;
-        let sc = XKeymap::lookup((*key).keycode as i32);
+        let sc = XKeymap::lookup(key[0].keycode as i32);
         if (!press) {
             keys.release(sc);
             queue.push(Event { kind: EventKind::KeyUp, timestamp: stamp, scancode: sc });
@@ -129,7 +129,7 @@ pub(crate) fn handleButton(
 ) : void {
     unsafe {
         let btn : ptr<XButtonEvent> = event as ptr<XButtonEvent>;
-        let number : i32 = (*btn).button as i32;
+        let number : i32 = btn[0].button as i32;
 
         if (isWheel(number)) {
             if (press) {
@@ -148,9 +148,9 @@ pub(crate) fn handleButton(
                 kind: EventKind::MouseButtonDown,
                 timestamp: stamp,
                 button: b,
-                x: (*btn).x,
-                y: (*btn).y,
-                clicks: mouse.countClick(b, stamp, (*btn).x, (*btn).y),
+                x: btn[0].x,
+                y: btn[0].y,
+                clicks: mouse.countClick(b, stamp, btn[0].x, btn[0].y),
             });
             return;
         }
@@ -159,8 +159,8 @@ pub(crate) fn handleButton(
             kind: EventKind::MouseButtonUp,
             timestamp: stamp,
             button: b,
-            x: (*btn).x,
-            y: (*btn).y,
+            x: btn[0].x,
+            y: btn[0].y,
         });
     }
 }
@@ -184,8 +184,8 @@ pub(crate) fn handleMotion(
 ) : void {
     unsafe {
         let motion : ptr<XMotionEvent> = event as ptr<XMotionEvent>;
-        let nx = (*motion).x;
-        let ny = (*motion).y;
+        let nx = motion[0].x;
+        let ny = motion[0].y;
         let known = mouse.isPrimed();
         let px = mouse.posX();
         let py = mouse.posY();
@@ -227,8 +227,8 @@ pub(crate) fn handleCrossing(
             queue.push(Event {
                 kind: EventKind::MouseEntered,
                 timestamp: stamp,
-                x: (*at).x,
-                y: (*at).y,
+                x: at[0].x,
+                y: at[0].y,
             });
             return;
         }

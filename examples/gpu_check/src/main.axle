@@ -12,7 +12,7 @@
 // (`gpu_cube --gpu --frames 120` draws two seconds and exits, and asks a closed renderer
 // to draw to show that it refuses).
 
-use calx::{Aabb3d, Mat4d, Vec2d, Vec3d, Vec4d};
+use calx::{Aabb3d, ClipSpace, Mat4d, Projectiond, Vec2d, Vec3d, Vec4d};
 use smalt::{
     Camera, Color, Mem, Mesh, Primitives, Texture, Material,
     DirectionalLight, MeshBuilder, Image, HandleTable, MeshHandle, TextureHandle, Scene, PointLight,
@@ -566,8 +566,8 @@ fn checkBlocks() : i32 {
 
     // OpenGL clip -> Vulkan clip: Y flips, depth [-1, 1] -> [0, 1].
     let fix = GpuCheck::clipFix();
-    let nearP = fix.apply(Vec4d::make(0.5, 0.25, -1.0, 1.0));
-    let farP = fix.apply(Vec4d::make(0.5, 0.25, 1.0, 1.0));
+    let nearP = fix.mulVec(Vec4d::make(0.5, 0.25, -1.0, 1.0));
+    let farP = fix.mulVec(Vec4d::make(0.5, 0.25, 1.0, 1.0));
     fails += expect(near(nearP.x, 0.5) && near(nearP.y, -0.25), "Y flips, X stays");
     fails += expect(near(nearP.z, 0.0) && near(farP.z, 1.0), "depth -1 maps to 0 and +1 to 1");
     fails += expect(near(nearP.w, 1.0), "w is untouched");
@@ -681,16 +681,16 @@ fn checkBlocks() : i32 {
 /** A matrix times its inverse is the identity — a projection as much as a rotation. */
 fn checkInverse() : i32 {
     var fails : i32 = 0;
-    let m = Mat4d::perspective(1.1, 1.6, 0.05, 300.0).times(Mat4d::lookAt(
+    let m = Projectiond::perspective(ClipSpace::OpenGl, 1.1, 1.6, 0.05, 300.0).mul(Mat4d::lookAt(
         Vec3d::make(3.0, 70.0, -2.0),
         Vec3d::make(5.0, 69.0, 4.0),
         Vec3d::make(0.0, 1.0, 0.0)
     ));
     fails += expect(
-        isIdentity(m.times(m.inverse())),
+        isIdentity(m.mul(m.inverse())),
         "a view-projection times its inverse is the identity"
     );
-    fails += expect(isIdentity(m.inverse().times(m)), "its inverse times it is the identity");
+    fails += expect(isIdentity(m.inverse().mul(m)), "its inverse times it is the identity");
     let flat = Mat4d { m00: 0.0, m11: 0.0 };
     fails += expect(flat.inverseChecked() == null, "a singular matrix has no inverse");
     return fails;

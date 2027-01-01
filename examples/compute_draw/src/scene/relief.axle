@@ -20,7 +20,7 @@ pub(crate) class Relief {
     heights : BindingHandle;
 
     /** To draw `waves`, which are on `gpu`, with `gfx`, whose device `gpu` is. */
-    constructor(mut gfx : Renderer, mut gpu : GpuDevice, waves : Waves) ! GpuError {
+    Relief(mut gfx : Shared<Renderer>, mut gpu : GpuDevice, waves : Waves) ! GpuError {
         self.grid = gfx.uploadMesh(Relief::flatGrid());
         self.shader = gfx.uploadShader(Relief::shading());
         self.picture = gfx.textureFrom(waves.picture, gpu.sampler(SamplingDesc { nearest: false }));
@@ -51,7 +51,7 @@ pub(crate) class Relief {
     }
 
     /** Draw with the shader made anew; frames still on their way have the old one. */
-    pub(crate) fn reshade(mut self, mut gfx : Renderer) : void {
+    pub(crate) fn reshade(mut self, mut gfx : Shared<Renderer>) : void {
         gfx.releaseShader(self.shader);
         self.shader = gfx.uploadShader(Relief::shading());
     }

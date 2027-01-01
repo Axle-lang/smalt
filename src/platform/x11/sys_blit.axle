@@ -149,7 +149,7 @@ pub(crate) class SysBlit : Closeable {
         }
         unsafe {
             let target : ptr<XSurface> = surface as ptr<XSurface>;
-            let display = (*target).display;
+            let display = target[0].display;
             if (Raw::isNil(display)) {
                 return;
             }
@@ -169,9 +169,9 @@ pub(crate) class SysBlit : Closeable {
             var img = self.header();
             (*img).data = source;
             XPutImage(
-                (*target).display,
-                (*target).window,
-                (*target).gc,
+                target[0].display,
+                target[0].window,
+                target[0].gc,
                 img,
                 0,
                 0,
@@ -223,7 +223,7 @@ pub(crate) class SysBlit : Closeable {
         }
         unsafe {
             let target : ptr<XSurface> = surface as ptr<XSurface>;
-            let display = (*target).display;
+            let display = target[0].display;
             if (Raw::isNil(display)) {
                 return;
             }
@@ -231,9 +231,9 @@ pub(crate) class SysBlit : Closeable {
             var img = self.header();
             (*img).data = Raw::pixelsOf(pixels);
             XPutImage(
-                (*target).display,
-                (*target).window,
-                (*target).gc,
+                target[0].display,
+                target[0].window,
+                target[0].gc,
                 img,
                 x0,
                 y0,

@@ -35,7 +35,7 @@ pub(crate) class DeviceObjects {
      * None of anything. `seed` tells this device's handles from another's: one given to the
      * wrong device is refused.
      */
-    constructor(seed : i32) {
+    DeviceObjects(seed : i32) {
         self.buffers = new DeviceBuffers(seed);
         self.kernels = new DeviceKernels(seed);
         self.rasters = new DeviceRasters(seed);

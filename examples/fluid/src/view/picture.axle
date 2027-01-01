@@ -50,7 +50,7 @@ pub(crate) class Picture {
     batch : GpuBatch;
 
     /** For frames of `gfx`, whose device `gpu` is. */
-    constructor(mut gfx : Renderer, mut gpu : GpuDevice) ! GpuError {
+    Picture(mut gfx : Renderer, mut gpu : GpuDevice) ! GpuError {
         self.balls = gpu.raster(RasterDesc {
             vertex: ShaderCode { code: Shaders::dropVertex(), bytes: Shaders::dropVertexBytes() },
             fragment: ShaderCode {

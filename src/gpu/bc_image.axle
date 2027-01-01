@@ -98,7 +98,7 @@ pub class BcImage {
      * Never aborts: a description that does not fit leaves `isValid()` false and
      * `problem()` says why.
      */
-    constructor(format : BcFormat, w : i32, h : i32, layers : i32, levels : i32) {
+    BcImage(format : BcFormat, w : i32, h : i32, layers : i32, levels : i32) {
         self.fmt = format;
         self.w = w;
         self.h = h;

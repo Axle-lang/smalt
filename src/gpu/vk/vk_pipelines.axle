@@ -244,7 +244,7 @@ pub(crate) class VkPipelines {
      * Returns with something unmade (and everything made so far still to be destroyed)
      * when the driver refused a step; `isReady` says whether it all worked.
      */
-    constructor(
+    VkPipelines(
         ctx : VkContext,
         textureLayout : i64,
         colorFormat : i32,

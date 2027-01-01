@@ -55,7 +55,7 @@ pub(crate) class VkUploads {
     copyArr : VkBufferImageCopy[];
 
     /** Nothing waiting. */
-    constructor() {
+    VkUploads() {
         let m : i64 = UPLOAD_MAX as i64;
         self.slots = new i32[m];
         self.widths = new i32[m];

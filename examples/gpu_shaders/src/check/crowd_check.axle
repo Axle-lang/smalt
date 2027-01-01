@@ -37,7 +37,7 @@ fn placeOf(i : i32, group : i32) : Mat4d {
     let y : f64 = ((i * 53 + group * 29) % 67) as f64;
     let z : f64 = ((i * 71 + group * 17) % 89) as f64;
     let at = Mat4d::translation(Vec3d::make(x * 0.08 - 4.0, y * 0.08 - 2.7, -4.0 - z * 0.05));
-    return at.times(Mat4d::rotationY((i as f64) * 0.7)).times(Mat4d::rotationZ((i as f64) * 0.3));
+    return at.mul(Mat4d::rotationY((i as f64) * 0.7)).mul(Mat4d::rotationZ((i as f64) * 0.3));
 }
 
 /** The materials of the groups: opaque, seen through, and with both faces and a cutoff. */

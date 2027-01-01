@@ -40,7 +40,7 @@ pub(crate) class BatchEncoder {
     staging : i64 = 0;
 
     /** Ready to record. */
-    constructor() {
+    BatchEncoder() {
         self.uses = new BatchUses();
         self.moves = new LayoutMoves();
         self.images = new ImageEncoder();

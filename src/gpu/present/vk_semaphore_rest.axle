@@ -18,7 +18,7 @@ pub(crate) class VkSemaphoreRest {
     count   : i32 = 0;
 
     /** None resting. */
-    constructor() {
+    VkSemaphoreRest() {
         self.handles = new i64[REST_MAX as i64];
         self.until = new i64[REST_MAX as i64];
     }

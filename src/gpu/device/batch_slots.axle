@@ -41,7 +41,7 @@ pub(crate) class BatchSlot {
     nFrames : i64 = 0;
 
     /** An unused slot. */
-    constructor() {
+    BatchSlot() {
         self.frames = new i64[0];
         self.names = new string[GpuBatch::MAX_MARKS as i64];
     }
@@ -114,7 +114,7 @@ pub(crate) class BatchSlots {
     slots : BatchSlot[];
 
     /** Unused ones. */
-    constructor() {
+    BatchSlots() {
         self.slots = new BatchSlot[SLOTS_MAX];
         for (i of 0..SLOTS_MAX) {
             self.slots[i] = new BatchSlot();

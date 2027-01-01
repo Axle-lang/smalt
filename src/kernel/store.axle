@@ -73,7 +73,7 @@ pub class BytePool : Closeable {
     fill  : i64 = 0;
 
     /** A pool of `capacity` bytes, or a default megabyte when that is not positive. */
-    constructor(capacity : i64) {
+    BytePool(capacity : i64) {
         var n : i64 = capacity;
         if (n <= 0) {
             n = STORE_POOL_BYTES;
@@ -228,7 +228,7 @@ pub class SlotIndex : Closeable {
     fill      : i32 = 0;
 
     /** A table sized to the next power of two at or above `capacity`. */
-    constructor(capacity : i32) {
+    SlotIndex(capacity : i32) {
         var n : i32 = STORE_MIN_SLOTS;
         while (n < capacity && n < 1073741824) {
             n = n * 2;

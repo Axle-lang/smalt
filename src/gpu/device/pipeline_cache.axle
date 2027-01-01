@@ -26,7 +26,7 @@ pub(crate) class PipelineCache {
     start : i64 = 0;
 
     /** Kept in `path`, and not made yet. */
-    constructor(path : string) {
+    PipelineCache(path : string) {
         self.path = path;
     }
 

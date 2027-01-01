@@ -148,20 +148,20 @@ pub(crate) fn adoptBlankCursor(mut win : SysWindow, cursor : i64) : void {
 pub(crate) fn absorb(mut win : SysWindow, event : ptr) : bool {
     unsafe {
         let any : ptr<XAnyEvent> = event as ptr<XAnyEvent>;
-        let kind : i32 = (*any).type_;
+        let kind : i32 = any[0].type_;
 
         match kind {
             X_CLIENT_MESSAGE => {
                 let msg : ptr<XClientMessageEvent> = event as ptr<XClientMessageEvent>;
                 // Any other client message is somebody else's protocol.
-                if ((*msg).data[0] == win.deleteAtom) {
+                if (msg[0].data[0] == win.deleteAtom) {
                     win.closePending = true;
                 }
                 return true;
             },
             X_CONFIGURE_NOTIFY => {
                 let cfg : ptr<XConfigureEvent> = event as ptr<XConfigureEvent>;
-                noteResize(mut win, (*cfg).width, (*cfg).height);
+                noteResize(mut win, cfg[0].width, cfg[0].height);
                 return true;
             },
             X_DESTROY_NOTIFY => {
@@ -282,7 +282,7 @@ pub(crate) fn roundTrip(mut win : SysWindow, scratch : Blob, kind : i32, w : i32
         while (XPending(win.display) > 0) {
             XNextEvent(win.display, scratch.at());
             let back : ptr<XAnyEvent> = scratch.at() as ptr<XAnyEvent>;
-            let seen : i32 = (*back).type_;
+            let seen : i32 = back[0].type_;
             absorb(mut win, scratch.at());
             if (seen == kind) {
                 return true;

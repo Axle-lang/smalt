@@ -32,7 +32,7 @@ pub(crate) class VkInstances {
     count : i64 = 0;
 
     /** With no room yet: a program that repeats nothing never takes any. */
-    constructor() {
+    VkInstances() {
         self.buffers = new RoomyBuffer[FRAMES_IN_FLIGHT as i64];
         for (i of 0..self.buffers.length) {
             self.buffers[i] = new RoomyBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, MemUse::Stream);

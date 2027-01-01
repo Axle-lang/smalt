@@ -24,7 +24,7 @@ pub(crate) class Orbit {
     above  : f64 = 0.35;
     away   : f64 = 0.95;
 
-    constructor() {
+    Orbit() {
         self.camera = new Camera();
     }
 
@@ -49,7 +49,7 @@ pub(crate) class Orbit {
             tank.sideY() as f64,
             tank.sideZ() as f64
         );
-        let middle : Vec3d = far.scaled(0.5);
+        let middle : Vec3d = far.scale(0.5);
         let across : f64 = far.length();
         let flat : f64 = self.above.cos();
         let from : Vec3d = Vec3d::make(
@@ -59,7 +59,7 @@ pub(crate) class Orbit {
         );
         self.camera.setRange(across * 0.02, across * 6.0);
         self.camera.setViewport(width, height);
-        self.camera.moveTo(middle.plus(from.scaled(self.away * across)));
+        self.camera.moveTo(middle.add(from.scale(self.away * across)));
         self.camera.lookAt(middle);
     }
 

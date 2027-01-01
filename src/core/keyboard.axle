@@ -130,7 +130,7 @@ pub class KeyboardState {
     firstHalf : i32 = 0;
 
     /** All keys released. */
-    constructor() {
+    KeyboardState() {
         self.releaseAll();
     }
 

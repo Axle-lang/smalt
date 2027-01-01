@@ -43,7 +43,7 @@ class SysClipboard {
     pub(crate) static fn setText(win : SysWindow, text : string) : bool {
         unsafe {
             let st : ptr<WlWinState> = winState(win) as ptr<WlWinState>;
-            return copyText(winApp(win) as ptr<WlApp>, (*st).inputSerial, text);
+            return copyText(winApp(win) as ptr<WlApp>, st[0].inputSerial, text);
         }
     }
 }

@@ -11,7 +11,7 @@ pub(crate) class ViewArea {
     cut  : VkRect2D[];
 
     /** Nothing set. */
-    constructor() {
+    ViewArea() {
         self.view = new VkViewport[1];
         self.cut = new VkRect2D[1];
     }

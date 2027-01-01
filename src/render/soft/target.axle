@@ -46,7 +46,7 @@ pub class RenderTarget {
     h     : i32;
 
     /** Buffers for a `w` by `h` frame. */
-    constructor(w : i32, h : i32) {
+    RenderTarget(w : i32, h : i32) {
         self.w = w;
         self.h = h;
         let count = (w as i64) * h;

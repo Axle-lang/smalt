@@ -52,7 +52,7 @@ pub(crate) class DeviceCore {
     pub(crate) lost   : bool = false;
 
     /** On the GPU `vulkan` has opened, which is `info`. */
-    constructor(own vulkan : GpuOpening, own info : GpuInfo) {
+    DeviceCore(own vulkan : GpuOpening, own info : GpuInfo) {
         self.info = info;
         self.heap = new GpuHeap(vulkan.ctx);
         self.cmd = new VkCmd(vulkan.ctx);

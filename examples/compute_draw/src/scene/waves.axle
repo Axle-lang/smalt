@@ -37,7 +37,7 @@ pub(crate) class Waves {
     batch : GpuBatch;
 
     /** On `gpu`, holding nothing before the first `advance`. */
-    constructor(mut gpu : GpuDevice) ! GpuError {
+    Waves(mut gpu : GpuDevice) ! GpuError {
         self.heights = gpu.buffer(BufferDesc { bytes: ((GRID_SIDE * GRID_SIDE) as i64) * 4 });
         self.picture = gpu.image(ImageDesc {
             format: ImageFormat::Rgba8,

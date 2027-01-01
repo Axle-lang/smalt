@@ -109,7 +109,7 @@ pub(crate) class VkSwapchain {
     rest : VkSemaphoreRest;
 
     /** An empty swapchain: nothing built yet. */
-    constructor() {
+    VkSwapchain() {
         self.images = new i64[SWAP_MAX_IMAGES as i64];
         self.views = new i64[SWAP_MAX_IMAGES as i64];
         self.frames = new i64[SWAP_MAX_IMAGES as i64];

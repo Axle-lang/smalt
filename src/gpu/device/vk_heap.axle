@@ -98,7 +98,7 @@ class HeapBlock {
     pub(file) ranges : HeapRanges;
 
     /** A free slot. */
-    constructor() {
+    HeapBlock() {
         self.kind = BlockKind { memType: 0, linear: 0 };
         self.ranges = new HeapRanges();
     }
@@ -139,7 +139,7 @@ pub(crate) class GpuHeap {
     high : i32 = 0;
 
     /** A heap over the memory types `ctx` reported. */
-    constructor(ctx : VkContext) {
+    GpuHeap(ctx : VkContext) {
         self.typeCount = ctx.memoryTypeCount();
         self.typeFlags = new i32[self.typeCount.max(1) as i64];
         self.typeBytes = new i64[self.typeCount.max(1) as i64];

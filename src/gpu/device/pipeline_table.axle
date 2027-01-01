@@ -106,7 +106,7 @@ pub(crate) class PipelineTable {
     entries : PipelineEntry[];
 
     /** None, and never more than `max`; the generations start at `seed`. */
-    constructor(max : i32, seed : i32) {
+    PipelineTable(max : i32, seed : i32) {
         self.max = max;
         self.table = new HandleTable(max, seed);
         self.entries = new PipelineEntry[0];
