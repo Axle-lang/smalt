@@ -405,13 +405,13 @@ fn checkCapture(px : FramePixels) : i32 {
 /** The crate's transform: turning about Y, nodding about X, held above the floor. */
 fn cubeModel(spin : f64) : Mat4d {
     return Mat4d::translation(Vec3d::make(0.0, 1.1, 0.0))
-        .times(Mat4d::rotationY(spin))
-        .times(Mat4d::rotationX(spin * 0.55));
+        .mul(Mat4d::rotationY(spin))
+        .mul(Mat4d::rotationX(spin * 0.55));
 }
 
 /** The glass pane: standing on the floor beside the crate, turned to face the start. */
 fn paneModel() : Mat4d {
-    return Mat4d::translation(Vec3d::make(2.2, 1.25, 1.2)).times(Mat4d::rotationX(1.5707963));
+    return Mat4d::translation(Vec3d::make(2.2, 1.25, 1.2)).mul(Mat4d::rotationX(1.5707963));
 }
 
 /** Move the camera from the held keys, framerate-independently. */
@@ -422,22 +422,22 @@ fn walk(mut camera : Camera, events : Events, dt : f64) : void {
     var move = Vec3d::zero();
 
     if (events.isKeyDown(Scancode::W)) {
-        move = move.plus(forward);
+        move = move.add(forward);
     }
     if (events.isKeyDown(Scancode::S)) {
-        move = move.minus(forward);
+        move = move.sub(forward);
     }
     if (events.isKeyDown(Scancode::D)) {
-        move = move.plus(right);
+        move = move.add(right);
     }
     if (events.isKeyDown(Scancode::A)) {
-        move = move.minus(right);
+        move = move.sub(right);
     }
     if (events.isKeyDown(Scancode::Space)) {
-        move = move.plus(Vec3d::unitY());
+        move = move.add(Vec3d::unitY());
     }
     if (events.isKeyDown(Scancode::LeftShift)) {
-        move = move.minus(Vec3d::unitY());
+        move = move.sub(Vec3d::unitY());
     }
-    camera.translate(move.normalizedOrZero().scaled(step));
+    camera.translate(move.normalizeOrZero().scale(step));
 }

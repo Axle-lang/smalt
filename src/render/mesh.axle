@@ -151,13 +151,13 @@ pub class Primitives {
             let normal = Primitives::faceNormal(face);
             let right = Primitives::faceRight(face);
             let up = normal.cross(right);
-            let centre = normal.scaled(h);
+            let centre = normal.scale(h);
             let base = face * 4;
 
-            let a = centre.minus(right.scaled(h)).minus(up.scaled(h));
-            let b = centre.plus(right.scaled(h)).minus(up.scaled(h));
-            let c = centre.plus(right.scaled(h)).plus(up.scaled(h));
-            let d = centre.minus(right.scaled(h)).plus(up.scaled(h));
+            let a = centre.sub(right.scale(h)).sub(up.scale(h));
+            let b = centre.add(right.scale(h)).sub(up.scale(h));
+            let c = centre.add(right.scale(h)).add(up.scale(h));
+            let d = centre.sub(right.scale(h)).add(up.scale(h));
 
             m.setVertex(base, Vertex::make(a, normal, Vec2d::make(0.0, 1.0)));
             m.setVertex(base + 1, Vertex::make(b, normal, Vec2d::make(1.0, 1.0)));
@@ -191,7 +191,7 @@ pub class Primitives {
                 let theta = 2.0 * pi * (seg as f64) / (segs as f64);
                 let normal = Vec3d::make(sp * theta.cos(), cp, sp * theta.sin());
                 let uv = Vec2d::make((seg as f64) / (segs as f64), (row as f64) / (rows as f64));
-                m.setVertex(row * (segs + 1) + seg, Vertex::make(normal.scaled(r), normal, uv));
+                m.setVertex(row * (segs + 1) + seg, Vertex::make(normal.scale(r), normal, uv));
             }
         }
 

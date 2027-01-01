@@ -5,7 +5,7 @@
 // picture is visibly wrong. Nothing on screen exercises quaternions,
 // frustum culling or bounding boxes, and nothing on screen proves that
 // a degenerate input answers safely rather than trapping — Axle's
-// division traps, so `normalizedOrZero()` on a zero vector and a perspective
+// division traps, so `normalizeOrZero()` on a zero vector and a perspective
 // with a zero field of view are real crash paths, not theoretical ones.
 //
 // Nor does a picture prove the frame pacer: a loop that never sleeps
@@ -17,7 +17,7 @@
 // unattended. Exit code is the number of failures; zero means green.
 
 use smalt::AssetFile;
-use calx::{Aabb3d, Containment, Frustumd, Mat4d, Quatd, Sphere3d, Vec3d};
+use calx::{Aabb3d, ClipSpace, Containment, Frustumd, Mat4d, Quatd, Sphere3d, Vec3d};
 use smalt::{
     Camera, Clock, EventQueue, Frame, FramePacer, Surface, Rect, Color, BitmapFont,
     Face, Scratch, Mem, BytePool, SlotIndex};
@@ -98,7 +98,7 @@ fn main() : i32 {
         println("FAIL degenerate axis");
         fails += 1;
     }
-    if (!sameVec(Vec3d::zero().normalizedOrZero(), Vec3d::zero())) {
+    if (!sameVec(Vec3d::zero().normalizeOrZero(), Vec3d::zero())) {
         println("FAIL zero normalize");
         fails += 1;
     }
@@ -108,7 +108,7 @@ fn main() : i32 {
     cam.moveTo(Vec3d::make(0.0, 0.0, 5.0));
     cam.lookAt(Vec3d::zero());
     cam.setViewport(1024, 640);
-    let f = Frustumd::fromViewProjection(cam.viewProjection());
+    let f = Frustumd::fromViewProjection(ClipSpace::OpenGl, cam.viewProjection());
     if (f.classifySphere(Sphere3d::make(Vec3d::zero(), 0.5)) == Containment::Outside) {
         println("FAIL frustum rejects a visible sphere");
         fails += 1;
@@ -121,15 +121,16 @@ fn main() : i32 {
         println("FAIL frustum accepts a sphere far to the side");
         fails += 1;
     }
-    if (f.classifyAabb(Aabb3d::fromCenterExtents(Vec3d::zero(), Vec3d::splat(0.5))) == Containment::Outside) {
+    let unitBox = Aabb3d::fromCenterHalfExtents(Vec3d::zero(), Vec3d::splat(0.5));
+    if (f.classifyAabb(unitBox) == Containment::Outside) {
         println("FAIL frustum rejects a visible box");
         fails += 1;
     }
 
     // AABB overlap and containment.
-    let boxA = Aabb3d::fromCenterExtents(Vec3d::zero(), Vec3d::splat(1.0));
-    let boxB = Aabb3d::fromCenterExtents(Vec3d::make(1.5, 0.0, 0.0), Vec3d::splat(1.0));
-    let boxC = Aabb3d::fromCenterExtents(Vec3d::make(9.0, 0.0, 0.0), Vec3d::splat(1.0));
+    let boxA = Aabb3d::fromCenterHalfExtents(Vec3d::zero(), Vec3d::splat(1.0));
+    let boxB = Aabb3d::fromCenterHalfExtents(Vec3d::make(1.5, 0.0, 0.0), Vec3d::splat(1.0));
+    let boxC = Aabb3d::fromCenterHalfExtents(Vec3d::make(9.0, 0.0, 0.0), Vec3d::splat(1.0));
     if (!boxA.intersects(boxB)) {
         println("FAIL aabb overlap");
         fails += 1;
@@ -148,15 +149,15 @@ fn main() : i32 {
     // of sixteen positional arguments used to be able to hide.
     let rot = Mat4d::rotationAxis(axis, angle);
     let there = rot.transformPoint(v);
-    if (!sameVec(rot.transposed().transformPoint(there), v)) {
+    if (!sameVec(rot.transpose().transformPoint(there), v)) {
         println("FAIL a rotation's transpose is not its inverse");
         fails += 1;
     }
 
     // And composing with the identity leaves a matrix alone, in both
     // orders — which pins `mul`'s row/column convention.
-    if (!sameVec(rot.times(Mat4d::identity()).transformPoint(v), there)
-        || !sameVec(Mat4d::identity().times(rot).transformPoint(v), there)) {
+    if (!sameVec(rot.mul(Mat4d::identity()).transformPoint(v), there)
+        || !sameVec(Mat4d::identity().mul(rot).transformPoint(v), there)) {
         println("FAIL multiplying by the identity is not a no-op");
         fails += 1;
     }

@@ -66,10 +66,10 @@ pub class Shader {
             albedo = albedo.times(Color::unpack(tex.sampleNearest(u, v)));
         }
 
-        let n = normal.normalizedOrZero();
+        let n = normal.normalizeOrZero();
         // The light *travels* along `direction`, so the vector towards
         // the light is its opposite.
-        let toLight : Vec3d = sh.light.direction.negated();
+        let toLight : Vec3d = sh.light.direction.neg();
         var diffuse = n.dot(toLight);
         if (diffuse < 0.0) {
             diffuse = 0.0;
@@ -80,8 +80,8 @@ pub class Shader {
         var out = albedo.times(ambient.plus(lit));
 
         if (sh.material.specular > Shader::MIN_SPECULAR && diffuse > 0.0) {
-            let toEye : Vec3d = sh.eye.minus(world).normalizedOrZero();
-            let half = toLight.plus(toEye).normalizedOrZero();
+            let toEye : Vec3d = sh.eye.sub(world).normalizeOrZero();
+            let half = toLight.add(toEye).normalizeOrZero();
             let cosine = n.dot(half);
             if (cosine > 0.0) {
                 let power = cosine.pow(sh.material.shininess);

@@ -280,7 +280,7 @@ saying it is taken:
 
 ### 2.4 No operator overloading
 
-`a.plus(b)`, not `a + b`, for every value type, calx's included. More verbose
+`a.add(b)` on calx's types and `a.plus(b)` on `Color`, not `a + b`. More verbose
 to write; unambiguous to read. It is also why `Color` has both a struct
 form and a set of packed-integer statics rather than one type that could
 be used arithmetically in both.
@@ -411,7 +411,7 @@ Each of these is a deliberate language decision that shapes code here:
 
 - **Division by zero traps.** It does not produce an infinity. Calx's
   plain constructors answer the IEEE consequence (NaN) and its `…Checked` forms answer `null`; smalt's `Camera` uses the checked ones and
-  falls back to the identity, and uses `Vec3d::normalizedOrZero` where a zero length must answer the zero vector.
+  falls back to the identity, and uses `Vec3d::normalizeOrZero` where a zero length must answer the zero vector.
 - **Float → int: name the rounding.** On 0.22 `as` was rejected. On 0.24.0 `2.7 as i32` compiles
   and gives 2, so `as` truncates; the library still writes `.round()`, `.floorToInt()`,
   `.truncToInt()` or `.ceilToInt()`, because the call says which rounding is meant.

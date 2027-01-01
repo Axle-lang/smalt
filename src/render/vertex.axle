@@ -217,7 +217,7 @@ pub struct DirectionalLight {
 
     /** A light of `color` travelling along `direction`. */
     pub static fn make(direction : Vec3d, color : Color) : DirectionalLight {
-        return DirectionalLight { direction: direction.normalizedOrZero(), color: color };
+        return DirectionalLight { direction: direction.normalizeOrZero(), color: color };
     }
 
     /** A plain white light from above and slightly to the front-left. */

@@ -428,9 +428,9 @@ ahead of its scene pass, and nothing waits.
 **Shaders** are GLSL in `shaders/`, committed as SPIR-V (`src/gpu/vk/spirv.axle`), so a consumer
 needs no glslang. See [Changing a shader](#changing-a-shader).
 
-**Clip space** is one matrix, once: Camera and `Mat4d::perspective` stay OpenGL-convention
-everywhere in the library, and `VkFrame::clipFix` (`y' = -y`, `z' = (z + w) / 2`) is applied to
-the view-projection when the frame block is written. Counter-clockwise stays the front face.
+**Clip space** is one matrix, once: Camera and the frustum stay OpenGL-convention
+(`ClipSpace::OpenGl`) everywhere in the library, and `VkFrame::clipFix` (`y' = -y`,
+`z' = (z + w) / 2`) is applied to the view-projection when the frame block is written. Counter-clockwise stays the front face.
 
 ### Changing a shader
 
